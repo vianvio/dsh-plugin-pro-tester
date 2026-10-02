@@ -3,7 +3,7 @@
  *
  * 三个挂载点：
  *
- * * 会话头部**右上角工具区**的「🧪 测试专家」按钮（`conversation.session.header.utilities`）——开/关右侧面板；
+ * * 会话头部**右上角工具区**的「测试专家」按钮（`conversation.session.header.utilities`）——开/关右侧面板；
  * * 右侧那根**共享的栏**（`shell.overlay` → `DockHost`）——面板本体；输入框旁还兜底挂一份宿主，
  *   因为 `shell.overlay` 在别人的 DSH 版本里可能不存在（那会变成"设置能用、面板打不开"）；
  * * 设置里的「测试专家」（`settings.section`）——面板的同一份，外加怎么用的说明。

@@ -45,7 +45,7 @@ export function ProTesterToggle({ call, session, cwd, sessionId }: { call: Call;
         cursor: 'pointer',
       }}
     >
-      🧪 测试专家
+      测试专家
     </button>
   );
 }

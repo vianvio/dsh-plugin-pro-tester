@@ -290,7 +290,7 @@ for (const [file, element, height, allowClip] of shots) {
   const dom = chrome(['--virtual-time-budget=500', '--dump-dom', `file://${htmlPath}`]);
   const metrics = /<div id="metrics">([^<]*)<\/div>/.exec(dom)?.[1];
   console.log(`docs/assets/${file}  ${metrics ?? '(没有读到自检数据)'}`);
-  if (metrics && JSON.parse(metrics).clipped && !allowClip) console.warn(`  ⚠️ ${file} 内容超出视口，可能被裁——调大 height 再跑`);
+  if (metrics && JSON.parse(metrics).clipped && !allowClip) console.warn(`  [警告] ${file} 内容超出视口，可能被裁——调大 height 再跑`);
 }
 
 console.log(`\n截图完成（${shots.length} 张）。复核结论（脚本机械化重跑取证）：`);

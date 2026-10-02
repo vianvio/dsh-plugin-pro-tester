@@ -34,7 +34,7 @@ export function FindingCard({
           {open ? '▾ ' : '▸ '}
           {finding.title}
         </button>
-        {chip(verified ? '✅ 已跑过' : '⚠️ 仅静态', verified ? COLORS.ok : COLORS.warn, verified ? '有真跑过的命令与输出' : '只读过代码：属于怀疑，不是 bug 列表')}
+        {chip(verified ? '已跑过' : '仅静态', verified ? COLORS.ok : COLORS.warn, verified ? '有真跑过的命令与输出' : '只读过代码：属于怀疑，不是 bug 列表')}
       </div>
       <div style={{ marginTop: 4 }}>
         {chip(severityLabel(finding.severity), severityColor(finding.severity))}

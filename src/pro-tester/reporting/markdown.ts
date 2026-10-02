@@ -40,7 +40,7 @@ function findingBlock(finding: Finding, evidence: Evidence[], index: number): st
   const lines: string[] = [];
   const where = finding.where ? ` · \`${finding.where}\`` : '';
   lines.push(`### ${index}. [${severityLabel(finding.severity)}] ${finding.title}`);
-  lines.push(`*类别*：${kindLabel(finding.kind)} · *区域*：${finding.area}${where} · *证据*：${finding.evidenceLevel === 'verified' ? '✅ 已跑过' : '⚠️ 仅静态'}`);
+  lines.push(`*类别*：${kindLabel(finding.kind)} · *区域*：${finding.area}${where} · *证据*：${finding.evidenceLevel === 'verified' ? '已跑过' : '仅静态'}`);
   if (finding.repro.length) {
     lines.push('', '**复现**：');
     finding.repro.forEach((step, order) => lines.push(`${order + 1}. ${step}`));
