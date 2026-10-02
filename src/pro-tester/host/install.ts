@@ -11,9 +11,9 @@
  * 整个插件装不上。读不到时面板与工具会明说"这台宿主不能并行"，而不是安静地退化成假的并行。
  */
 import type { Context } from '@deepseek-ai/cordis';
-import { installRpcChannel } from '../../../vendor/plugin-shared/rpc-channel.js';
-import { scopedToServices } from '../../../vendor/plugin-shared/host-scope.js';
-import { logRpc } from '../../../vendor/plugin-shared/diag.js';
+import { installRpcChannel } from '../../utils/rpc-channel.js';
+import { scopedToServices } from '../../utils/host-scope.js';
+import { logRpc } from '../../utils/diag.js';
 import { handlePanelEndpoint } from '../panel-rpc/router.js';
 import { parallelism } from '../dispatch/provider.js';
 import { SKILL_BODY, PHASES } from '../method/skill.js';

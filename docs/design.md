@@ -239,4 +239,4 @@ Strategy = { id, label, whenToUse, skill, facts[], kinds[] }
 * 跨仓库 target 不归并；探针之间只按 `标题 + 位置` 去重，没有语义去重。
 * 失败的探针不能只重跑失败的；报告不能导出成文件/PR 评论。
 * 一次只有一个当前 run（清空即丢），没有历史 run 列表。
-* `vendor/plugin-shared` 是符号链接，指回开发仓库；单独 clone 构建时需要它在场。
+* 共享代码以**最小集合**内联在 `src/utils/`（从 plugin-shared 复制，带 `vendored：` 出处标记；同步纪律见 `src/utils/README.md`）——仓库 clone 下来即可构建，不再依赖外部路径。

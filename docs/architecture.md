@@ -17,6 +17,7 @@
 呈现      reporting/ 报告 / 状态 / 详情 / 跨方向汇总
 领域      domain/ 纯类型 + 证据纪律 + 策略类型 + 标签 + 阶段
 方法      method/ 方法论：总纲 + 每个分析方向的 skill
+共享      utils/  从 plugin-shared 复制进来的最小集合（vendored，见 src/utils/README.md）
 ```
 
 ## 二、依赖规则
@@ -34,8 +35,9 @@
 | `reporting/` | 无 | domain、method、reporting |
 | `tools/` | `@deepseek-ai/dsh-tools` | domain、persistence、git、dispatch、reporting、method、analysis、tools |
 | `panel-rpc/` | 无 | 同上 + panel-rpc |
-| `host/`（含 `src/index.ts`） | `node:*`、`@deepseek-ai/*` | 全部内部层 + vendor |
-| `panel/`（含 `src/client.tsx`） | `react`、`react-dom` | domain、method、panel + vendor |
+| `host/`（含 `src/index.ts`） | `node:*`、`@deepseek-ai/*` | 全部内部层 + utils |
+| `panel/`（含 `src/client.tsx`） | `react`、`react-dom` | domain、method、panel + utils |
+| `utils/`（vendored 共享代码） | `node:*`、`react`、`react-dom` | 仅 utils（不参与业务分层） |
 
 两条补充规则：
 
@@ -111,7 +113,7 @@ src/pro-tester/
     types.ts / theme.ts / labels.ts / parts.tsx
     finding-card.tsx / repo-picker.tsx / new-run-form.tsx / direction-picker.tsx / toggle.tsx
     tabs/process.tsx / findings.tsx / checks.tsx / plan.tsx / report.tsx
-vendor/plugin-shared            三个插件共用的源码（符号链接；构建时打进产物）
+src/utils/                     从 plugin-shared 复制进来的最小集合（vendored；见 src/utils/README.md）
 ```
 
 ## 四、数据流
@@ -157,7 +159,8 @@ vendor/plugin-shared            三个插件共用的源码（符号链接；构
 3. **文件预算 260 行**——源文件与测试文件都算；超了会红；
 4. **同一张表只有一份定义**——`KIND_LABEL` / `SEVERITY_LABEL` / `PHASES` / `COLORS` 各只能声明一次；
    另按**形状**（`bug: '…'`、`blocker: '…'`）再查一遍，映射改名也算重复；
-5. **分层目录完整**——domain / method / analysis / persistence / git / dispatch / reporting /
+5. **仓库自包含**——源码不许再引用 `vendor/plugin-shared`；`src/utils/` 下每个文件必须带 `// vendored：` 出处标记；
+6. **分层目录完整**——domain / method / analysis / persistence / git / dispatch / reporting /
    tools / panel-rpc / host / panel 少一个就红；新增一层必须先在规则表里登记。
 
 ## 六、扩展点
@@ -170,7 +173,9 @@ vendor/plugin-shared            三个插件共用的源码（符号链接；构
 * **加一个页签** → `panel/tabs/<名字>.tsx` + `panel/view.tsx` 的 `tabButton` 处登记；
 * **改一条证据规则** → 只改 `domain/evidence.ts`；记录、报告、面板、分派四处同时跟着变；
 * **改方法论** → 只改 `method/skill.ts`（总纲）或 `method/strategies.ts`（方向）：skill 正文与
-  子代理提示词会自动同步（一份源、两个出口）。
+  子代理提示词会自动同步（一份源、两个出口）；
+* **同步 vendored 共享代码** → 先改共享仓库的 `plugin-shared`，再把用到的文件同步进 `src/utils/`
+  （只同步 `src/utils/README.md` 那张表里的文件，并保留 `// vendored：` 出处标记——守卫会检查）。
 
 ## 七、构建与产物
 
@@ -183,4 +188,4 @@ vendor/plugin-shared            三个插件共用的源码（符号链接；构
 
 只有 DSH 运行环境提供的包（`@deepseek-ai/*`、react 三件套）保持 external；解析不到的一律打进产物
 （判据是运行期解析，不是猜测）。发布物只含 `lib`、`cordis.patch.yml`、`README.md`、`docs`——
-`test/` 与 `vendor/` 不进包。
+`test/` 与 `scripts/` 不进包；`src/utils/` 的代码会被打进 `lib/`。

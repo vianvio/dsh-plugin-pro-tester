@@ -195,6 +195,7 @@ src/pro-tester/
   panel-rpc/    面板通道：router + handlers（端点清单一份）
   panel/        浏览器界面：hooks + 各页签 + 小件
   host/         装配：skill + 工具 + RPC 通道
+  utils/        从 plugin-shared 复制进来的最小集合（vendored；出处与同步见 utils/README.md）
 ```
 
 边界由 `test/architecture.test.ts` 每次跑测试核对：依赖方向、客户端半不许带宿主依赖、
@@ -220,4 +221,4 @@ npm run dev          # 监听重建
 * 失败的探针不能只重跑失败的：要人工再派一次。
 * 报告只能在面板里看/复制，没有导出文件或 PR 评论的路径。
 * 一次只有一个当前 run（清空即丢），没有历史 run 列表。
-* `vendor/plugin-shared` 是符号链接，指回开发仓库；单独 clone 构建时需要它在场。
+* 共享代码以**最小集合**内联在 `src/utils/`（从 plugin-shared 复制，带 `vendored：` 出处标记；同步纪律见 `src/utils/README.md`）——仓库 clone 下来即可构建，不再依赖外部路径。

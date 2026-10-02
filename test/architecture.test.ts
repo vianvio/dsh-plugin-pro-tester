@@ -28,15 +28,17 @@ const LAYER_RULES: Record<string, { external: RegExp[]; internal: string[]; vend
   method: { external: [], internal: [] },
   // 事实层：宿主机械地看代码（读文件、跑命令）。依赖领域类型与方法论文本。
   analysis: { external: [/^node:/], internal: ['domain', 'method', 'analysis'] },
+  // vendored 的共享代码（见 src/utils/README.md）：框架级小工具，不参与业务分层。
+  utils: { external: [/^node:/, /^react$/, /^react-dom(\/.*)?$/], internal: ['utils'] },
   persistence: { external: [/^node:/, /^@deepseek-ai\/dsh-atomic-write$/], internal: ['domain', 'persistence'] },
   git: { external: [/^node:/], internal: ['domain', 'analysis', 'git'] },
   dispatch: { external: [], internal: ['domain', 'persistence', 'method', 'analysis', 'dispatch'] },
   reporting: { external: [], internal: ['domain', 'method', 'reporting'] },
   tools: { external: [/^@deepseek-ai\/dsh-tools$/], internal: ['domain', 'persistence', 'git', 'dispatch', 'reporting', 'method', 'analysis', 'tools'] },
   'panel-rpc': { external: [], internal: ['domain', 'persistence', 'git', 'dispatch', 'reporting', 'method', 'analysis', 'panel-rpc'] },
-  host: { external: [/^node:/, /^@deepseek-ai\//], internal: ['domain', 'persistence', 'git', 'dispatch', 'method', 'tools', 'panel-rpc', 'reporting', 'analysis', 'host'], vendor: true },
-  // 客户端半（含入口 client.tsx）：只能 import react 与内部纯层。
-  panel: { external: [/^react$/, /^react-dom(\/.*)?$/], internal: ['domain', 'method', 'panel'], vendor: true },
+  host: { external: [/^node:/, /^@deepseek-ai\//], internal: ['domain', 'persistence', 'git', 'dispatch', 'method', 'tools', 'panel-rpc', 'reporting', 'analysis', 'utils', 'host'] },
+  // 客户端半（含入口 client.tsx）：只能 import react、内部纯层与 vendored utils。
+  panel: { external: [/^react$/, /^react-dom(\/.*)?$/], internal: ['domain', 'method', 'panel', 'utils'] },
 };
 
 function walk(dir: string): string[] {
@@ -50,6 +52,8 @@ function walk(dir: string): string[] {
 function layerOf(file: string): string {
   const rel = relative(SRC, file).split(sep);
   if (rel.length === 1) return rel[0] === 'index.ts' ? 'host' : 'panel';
+  // vendored 的共享代码整棵子树算一层（见 src/utils/README.md）。
+  if (rel[0] === 'utils') return 'utils';
   return rel[1]!;
 }
 
@@ -89,10 +93,6 @@ test('依赖方向：domain 是纯的，上层只依赖下层，客户端半不�
         const target = resolve(dirname(file), specifier);
         const relToSrc = relative(SRC, target);
         const parts = relToSrc.split(sep);
-        if (parts.includes('vendor')) {
-          if (!rule.vendor) violations.push(`${relative(SRC, file)}:${line} 用了 vendor（${specifier}），这一层不允许`);
-          continue;
-        }
         if (relToSrc.startsWith('..')) {
           violations.push(`${relative(SRC, file)}:${line} 引用了 src 之外的路径（${specifier}）`);
           continue;
@@ -151,6 +151,22 @@ test('同一张表只有一份定义：类别 / 严重度 / 阶段', () => {
   // 就能绕开按名字的检查。
   assert.equal(count(/\bbug\s*:\s*['"]/).length, 1, '类别标签表只能有一份（按形状查，改名也算重复）');
   assert.equal(count(/\bblocker\s*:\s*['"]/).length, 1, '严重度标签表只能有一份（按形状查）');
+});
+
+test('仓库自包含：源码不许再引用 vendor/plugin-shared', () => {
+  const offenders = sourceFiles()
+    .filter((file) => readFileSync(file, 'utf8').includes('vendor/plugin-shared'))
+    .map((file) => relative(SRC, file));
+  assert.deepEqual(offenders, [], `这些文件还在引用 vendor/plugin-shared（应改用 src/utils/*）：${offenders.join(', ')}`);
+});
+
+test('vendored 共享代码带着出处标记（同步纪律的锚点）', () => {
+  const vendored = sourceFiles().filter((file) => relative(SRC, file).startsWith(`utils${sep}`));
+  assert.ok(vendored.length >= 10, `src/utils 下的 vendored 文件不该少于 10 个，实际 ${vendored.length}`);
+  for (const file of vendored) {
+    const first = readFileSync(file, 'utf8').split('\n')[0] ?? '';
+    assert.match(first, /^\/\/ vendored：/, relative(SRC, file) + ' 缺 vendored 出处标记——同步纪律靠它');
+  }
 });
 
 test('分层目录本身是结构的一部分：少一个都要红', () => {

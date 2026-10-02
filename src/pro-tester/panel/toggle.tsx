@@ -6,7 +6,7 @@
  * 它决定"按提交记录"那一栏列出谁。
  */
 import { useEffect, useState } from 'react';
-import { dockStore } from '../../../vendor/plugin-shared/dock/dock-store.js';
+import { dockStore } from '../../utils/dock/dock-store.js';
 import { ProTesterPanel } from './view.js';
 import { COLORS } from './theme.js';
 import type { Call } from './types.js';

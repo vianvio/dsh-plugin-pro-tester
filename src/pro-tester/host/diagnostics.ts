@@ -9,8 +9,8 @@
  * * `hostBuild()` —— 产物路径与 mtime，"装了但没生效"时先看这一行。
  */
 import { fileURLToPath } from 'node:url';
-import { bundleMtime, describeHostBuild } from '../../../vendor/plugin-shared/host-build.js';
-import { sharedLog } from '../../../vendor/plugin-shared/diag.js';
+import { bundleMtime, describeHostBuild } from '../../utils/host-build.js';
+import { sharedLog } from '../../utils/diag.js';
 
 /** 构建期由 `build.mjs` 从 package.json 注入；源码直跑（测试）时不存在。 */
 declare const __PLUGIN_VERSION__: string;

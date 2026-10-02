@@ -14,10 +14,10 @@
  */
 import React from 'react';
 import { ProTesterPanel, ProTesterToggle } from './pro-tester/panel/index.js';
-import { DockHost } from '../vendor/plugin-shared/dock/dock.js';
-import { yieldRightPanel } from '../vendor/plugin-shared/right-panel.js';
-import { describeRpcFailure } from '../vendor/plugin-shared/rpc-error.js';
-import { logRpc, sharedLog } from '../vendor/plugin-shared/diag.js';
+import { DockHost } from './utils/dock/dock.js';
+import { yieldRightPanel } from './utils/right-panel.js';
+import { describeRpcFailure } from './utils/rpc-error.js';
+import { logRpc, sharedLog } from './utils/diag.js';
 
 /** 构建期由 `build.mjs` 注入；源码直跑（测试）时不存在。 */
 declare const __PLUGIN_VERSION__: string;
