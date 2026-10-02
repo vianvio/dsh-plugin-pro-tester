@@ -40,12 +40,20 @@ export interface PanelProps {
   initialTab?: PanelTab;
   /** 已知的报告文本（同 `state`：先画一屏；静态渲染不跑 effect）。 */
   initialReport?: string;
+  /** **活读取**当前会话：面板每次渲染现取，所以切会话时它跟着切（`cwd`/`sessionId` 是静态回退）。 */
+  session?: () => PanelSession;
   /** 当前会话的工作区：找仓库要按它找，不能按宿主进程的 cwd（那常常是 app 自己的目录）。 */
   cwd?: string;
   /** 当前会话 id：面板上的「开始修复」用它把清单投回这个会话。 */
   sessionId?: string;
   /** 已知的仓库列表（同 `state`：先画一屏，再去问宿主；也让面板能被静态渲染）。 */
   repos?: RepoScan[];
+}
+
+/** 当前会话：面板要靠它找仓库（"按提交记录"列谁）。 */
+export interface PanelSession {
+  id?: string;
+  cwd?: string;
 }
 
 /** 勾选项的唯一键：同一个仓库的同一类选择只能勾一次。 */

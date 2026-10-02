@@ -44,7 +44,7 @@
   },
   "dsh": {
     "id": "pro-tester",
-    "name": "测试工程",
+    "name": "测试专家",
     "version": "0.1.0",
     "permissions": "宿主侧：注册 pro-tester skill、八个 tester_* 工具（含按分析策略并行与事实采集）、挂一条 /pro-tester 面板通道；只读执行 git（rev-parse/status/branch/log/diff）以列出提交记录；在本机读取测试范围内的源码与跑只读命令（wc/grep 等）以采集客观事实；状态落在 ~/.agent-mesh/pro-tester/。",
     "bundle": {

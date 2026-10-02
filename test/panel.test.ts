@@ -21,7 +21,7 @@ test('面板能渲染：空状态的引导（两种入口都在）', () => {
   // 空状态也带一份已知状态：静态渲染不跑 effect，不喂它就只能显示"读取中…"。
   const state = { run: null, parallelism: { available: false, providers: [], reason: '宿主没有 subagents 服务' } };
   const html = renderToStaticMarkup(createElement(ProTesterPanel, { call: emptyCall, state } as never));
-  assert.match(html, /测试工程/);
+  assert.match(html, /测试专家/);
   assert.match(html, /还没有测试/);
   // **两种入口**都要在空状态上看得见，且默认是"按提交记录"那条。
   assert.match(html, /按提交记录/);

@@ -33,6 +33,11 @@ const ALL_DIRECTIONS = STRATEGY_TEXT_LIST.map((strategy) => strategy.id);
 
 export function ProTesterPanel(props: PanelProps) {
   const { call } = props;
+  // 当前会话：**活读取**（面板开着时切会话也跟着切）；静态的 `cwd`/`sessionId` 是回退
+  // （测试与截图直接喂值）。两者都没有时，仓库列表由宿主按 app 的 cwd 兜底。
+  const liveSession = props.session?.() ?? {};
+  const cwd = props.cwd ?? liveSession.cwd;
+  const sessionId = props.sessionId ?? liveSession.id;
   const { state, error, busy, refresh, act, setError } = useRunState(call, props.state ?? null);
   const [tab, setTab] = useState<Tab>(props.initialTab ?? 'process');
   /** 两种入口：按提交记录（默认）/ 按描述。 */
@@ -45,7 +50,7 @@ export function ProTesterPanel(props: PanelProps) {
   const [dispatchChoice, setDispatchChoice] = useState<string[] | null>(null);
   const [openFinding, setOpenFinding] = useState('');
   const { report, reload: loadReport } = useReport(call, tab === 'report', state?.run?.updatedAt, setError, props.initialReport ?? '');
-  const { repos, error: reposError, loading: loadingRepos, load: loadRepos } = useRepos(call, props.cwd, newMode === 'git', props.repos ?? null, setError);
+  const { repos, error: reposError, loading: loadingRepos, load: loadRepos } = useRepos(call, cwd, newMode === 'git', props.repos ?? null, setError);
 
   const toggleSelection = useCallback((selection: Selection) => {
     setSelections((current) => (current.some((item) => selectionKey(item) === selectionKey(selection)) ? current.filter((item) => selectionKey(item) !== selectionKey(selection)) : [...current, selection]));
@@ -56,10 +61,10 @@ export function ProTesterPanel(props: PanelProps) {
   /** 两种入口共用一个"新建"：选了东西走提交记录，否则走描述（描述为空 = 模型自行判断）。 */
   const createRun = useCallback(async () => {
     const strategies = newDirections.length === ALL_DIRECTIONS.length ? {} : { strategies: newDirections };
-    const payload = newMode === 'git' ? { mode: 'git', targets: selections, cwd: props.cwd, ...strategies } : { mode: 'describe', description: newTitle.trim(), cwd: props.cwd, ...strategies };
+    const payload = newMode === 'git' ? { mode: 'git', targets: selections, cwd, ...strategies } : { mode: 'describe', description: newTitle.trim(), cwd, ...strategies };
     await act('pro-tester/new', payload);
     setSelections([]);
-  }, [newMode, selections, newTitle, newDirections, props.cwd, act]);
+  }, [newMode, selections, newTitle, newDirections, cwd, act]);
 
   const run = state?.run ?? null;
   const cards = useMemo(() => {
@@ -111,7 +116,7 @@ export function ProTesterPanel(props: PanelProps) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, padding: 12, fontSize: 13 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <strong style={{ fontSize: 13 }}>测试工程</strong>
+        <strong style={{ fontSize: 13 }}>测试专家</strong>
         <span style={{ color: COLORS.muted, fontSize: 11 }}>
           {state ? (state.parallelism.available ? `并行可用（${state.parallelism.providers.join('/') || '—'}）` : `不可并行：${state.parallelism.reason ?? ''}`) : '读取中…'}
         </span>
@@ -204,7 +209,7 @@ export function ProTesterPanel(props: PanelProps) {
           <div style={{ flex: 1, minHeight: 0, overflow: 'auto', marginTop: 8, paddingRight: 2 }}>
             {tab === 'process' && <ProcessTab run={run} />}
             {tab === 'findings' && <FindingsTab run={run} openFinding={openFinding} onToggle={(id) => setOpenFinding((current) => (current === id ? '' : id))} />}
-            {tab === 'checks' && <ChecksTab run={run} sessionId={props.sessionId} busy={busy} act={act} />}
+            {tab === 'checks' && <ChecksTab run={run} sessionId={sessionId} busy={busy} act={act} />}
             {tab === 'plan' && <PlanTab run={run} />}
             {tab === 'report' && <ReportTab report={report} onReload={() => void loadReport()} />}
           </div>

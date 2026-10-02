@@ -70,7 +70,7 @@ const evidenceBefore = {
 };
 
 // ── 3. run + 事实 + 任务（走插件自己的回收路径）────────────────────────────────
-const run = createRun('示例审计：一次真实跑的测试工程 run', {
+const run = createRun('示例审计：一次真实跑的测试 run', {
   repo: fixture,
   paths: [srcDir],
   mode: 'describe',

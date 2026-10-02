@@ -108,7 +108,7 @@ export function fixRequestText(run: Run, limit = 40): string {
     return parts.filter(Boolean).join('\n');
   });
   return [
-    `【测试工程】「${run.title}」有 ${items.length} 条待检查项（按主次排序${items.length > limit ? `，这里列出前 ${limit} 条` : ''}）：`,
+    `【测试专家】「${run.title}」有 ${items.length} 条待检查项（按主次排序${items.length > limit ? `，这里列出前 ${limit} 条` : ''}）：`,
     '',
     ...lines,
     '',

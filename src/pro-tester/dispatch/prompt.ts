@@ -26,7 +26,7 @@ export function childPrompt(input: {
   facts?: string;
 }): string {
   const lines = [
-    `你是这次测试工程里的一个**独立探针**。整次测试叫「${input.runTitle}」，你负责的范围是：${input.taskArea}。`,
+    `你是这次测试里的一个**独立探针**。整次测试叫「${input.runTitle}」，你负责的范围是：${input.taskArea}。`,
     `你的任务：${input.taskLabel}。`,
     '',
     '## 你的具体指令',
