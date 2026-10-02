@@ -9,16 +9,17 @@
  *   面板打不开"）；
  * * 设置里的「测试工程」（`settings.section`）——面板的同一份，外加怎么用的说明。
  *
- * RPC 一律经 `call`：宿主半没上线时 DSH 抛的是一句 HTTP 405，这里把它翻译成"哪一半没上线、去哪看原因"。
+ * 面板本体在 `pro-tester/panel/`（按页签与小件分开）；这里只负责把三个挂载点接上，
+ * 并把 RPC 失败翻译成人能看懂的话。
  */
 import React from 'react';
-import { ProTesterPanel, ProTesterToggle } from './panel.js';
+import { ProTesterPanel, ProTesterToggle } from './pro-tester/panel/index.js';
 import { DockHost } from '../vendor/plugin-shared/dock/dock.js';
 import { yieldRightPanel } from '../vendor/plugin-shared/right-panel.js';
 import { describeRpcFailure } from '../vendor/plugin-shared/rpc-error.js';
 import { logRpc, sharedLog } from '../vendor/plugin-shared/diag.js';
 
-/** 构建期由 `scripts/build.mjs` 注入；源码直跑（测试）时不存在。 */
+/** 构建期由 `build.mjs` 注入；源码直跑（测试）时不存在。 */
 declare const __PLUGIN_VERSION__: string;
 const PLUGIN_VERSION = typeof __PLUGIN_VERSION__ === 'string' ? __PLUGIN_VERSION__ : '0.0.0-dev';
 
@@ -64,7 +65,7 @@ export function apply(ctx: any) {
         name: 'conversation.input.left',
         id: 'pro-tester-toggle',
         order: -98,
-        inject: (sessionId: string) => ({ call, cwd: cwdOf(sessionId), closeDetails: () => yieldRightPanel(ctx) }),
+        inject: (sessionId: string) => ({ call, cwd: cwdOf(sessionId), sessionId, closeDetails: () => yieldRightPanel(ctx) }),
       },
       ProTesterToggle,
     ),

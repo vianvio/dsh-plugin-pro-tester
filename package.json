@@ -20,10 +20,12 @@
   "scripts": {
     "build": "node build.mjs",
     "dev": "node build.mjs --watch",
+    "pretest": "node build.mjs",
     "test": "node --import tsx --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && npm test",
-    "prepare": "node build.mjs"
+    "prepare": "node build.mjs",
+    "screenshots": "node --import tsx scripts/screenshots.mjs"
   },
   "keywords": [
     "deepseek",
@@ -44,7 +46,7 @@
     "id": "pro-tester",
     "name": "测试工程",
     "version": "0.1.0",
-    "permissions": "宿主侧：注册 pro-tester skill、七个 tester_* 工具、挂一条 /pro-tester 面板通道；只读执行 git（rev-parse/status/branch/log/diff）以列出提交记录；状态落在 ~/.agent-mesh/pro-tester/。",
+    "permissions": "宿主侧：注册 pro-tester skill、八个 tester_* 工具（含按分析策略并行与事实采集）、挂一条 /pro-tester 面板通道；只读执行 git（rev-parse/status/branch/log/diff）以列出提交记录；在本机读取测试范围内的源码与跑只读命令（wc/grep 等）以采集客观事实；状态落在 ~/.agent-mesh/pro-tester/。",
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
@@ -60,13 +62,19 @@
     "@deepseek-ai/cordis": "4.0.2",
     "@deepseek-ai/dsh-agent": "0.1.5-rc.2",
     "@deepseek-ai/dsh-client-connection": "0.1.5-rc.2",
+    "@deepseek-ai/dsh-llm": "0.1.5-rc.2",
+    "@deepseek-ai/dsh-session": "0.1.5-rc.2",
     "@deepseek-ai/dsh-skill": "0.1.5-rc.2",
     "@deepseek-ai/dsh-subagent": "0.1.5-rc.2",
     "@deepseek-ai/dsh-tools": "0.1.5-rc.2",
     "react-dom": ">=18 <20"
   },
   "peerDependenciesMeta": {
-    "@deepseek-ai/dsh-skill": { "optional": true },
-    "@deepseek-ai/dsh-subagent": { "optional": true }
+    "@deepseek-ai/dsh-skill": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-subagent": {
+      "optional": true
+    }
   }
 }

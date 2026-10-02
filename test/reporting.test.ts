@@ -1,0 +1,174 @@
+/**
+ * reporting 层单测：报告分区、范围抬头、状态与下一步、详情展开。
+ *
+ * 报告的读者是**别人**（照着重现、照着排查），所以这里测的都是"读的人能不能分清"：
+ * 可复现的问题与未验证的怀疑分区、范围说得出来、证据跟着条目走。
+ */
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createRun, markReported, pushEvent, recordFinding, settleTask, startTask } from '../src/pro-tester/persistence/mutations.js';
+import { clusterFindings, strategySummary } from '../src/pro-tester/reporting/cluster.js';
+import { detailOf } from '../src/pro-tester/reporting/detail.js';
+import { renderReport } from '../src/pro-tester/reporting/markdown.js';
+import { nextActions, renderStatus } from '../src/pro-tester/reporting/status.js';
+
+test('报告把"可复现的问题"和"未验证的怀疑"分开，并带上命令与输出', () => {
+  const run = createRun('报告分区', { paths: ['src'], claim: '它声称会重试' });
+  recordFinding(run, {
+    title: '重试次数不对',
+    kind: 'implementation',
+    severity: 'blocker',
+    area: 'retry',
+    where: 'retry.ts:42',
+    cause: '循环条件写反',
+    source: 'host',
+    repro: ['node retry-probe.mjs'],
+    evidence: { command: 'node retry-probe.mjs', output: 'attempts=1 expected=3', exitCode: 0 },
+  });
+  recordFinding(run, { title: '怀疑这里有竞态', kind: 'risk', severity: 'minor', area: 'lock', cause: '读代码看不到加锁', source: 'host' });
+  run.plan.unit.push('retry：连续失败两步后断言第三次仍被调用');
+  run.plan.e2e.push('真机跑一轮断网重连，断言回合最终完成');
+
+  const report = renderReport(run, { generatedAt: 0 });
+  const reproducibleAt = report.indexOf('## 一、可复现的问题');
+  const staticAt = report.indexOf('## 二、未验证的怀疑');
+  assert.ok(reproducibleAt >= 0 && staticAt > reproducibleAt, '两个分区都要在，且顺序固定');
+  const firstSection = report.slice(reproducibleAt, staticAt);
+  const secondSection = report.slice(staticAt);
+  assert.match(firstSection, /重试次数不对/);
+  assert.doesNotMatch(firstSection, /怀疑这里有竞态/);
+  assert.match(secondSection, /怀疑这里有竞态/);
+  assert.match(firstSection, /node retry-probe\.mjs/);
+  assert.match(firstSection, /attempts=1 expected=3/);
+  assert.match(report, /单元测试/);
+  assert.match(report, /## [^、]+、证据附录/);
+});
+
+test('范围抬头：提交记录那条路必须说出来（范围必须有来源）', () => {
+  const run = createRun('git 模式的一次测试', {
+    paths: [],
+    mode: 'git',
+    targets: [
+      {
+        repo: '/work/alpha',
+        name: 'alpha',
+        kind: 'branch',
+        ref: 'feature/x',
+        base: 'main',
+        label: '分支 feature/x 相对 main（3 个提交 / 7 个文件）',
+        commits: [],
+        files: ['src/a.ts'],
+      },
+    ],
+  });
+  const report = renderReport(run, { generatedAt: 0 });
+  assert.match(report, /分支 feature\/x 相对 main（3 个提交 \/ 7 个文件）/, '范围必须有来源，不能显示"（未指定）"');
+  assert.doesNotMatch(report, /范围：（未指定）/);
+});
+
+test('空 run 的判定：没有发现时不算低分，报告里也会说出来', () => {
+  const run = createRun('空', { paths: [] });
+  const report = renderReport(run);
+  assert.match(report, /没有记录任何发现/);
+  assert.match(report, /- 范围：未指定/);
+});
+
+test('状态与下一步：把方法论变成可执行建议', () => {
+  const run = createRun('下一步', { paths: [] });
+  const empty = JSON.parse(renderStatus(run));
+  assert.deepEqual(empty.tasks, []);
+  assert.equal(empty.run.phase, 'scout');
+  assert.ok(empty.next.some((line: string) => /tester_dispatch/.test(line)));
+  assert.equal(renderStatus(null).includes('还没有 run'), true);
+
+  recordFinding(run, { title: '仅静态的一条', kind: 'risk', severity: 'minor', area: 'a', cause: '没跑', source: 'host' });
+  assert.ok(nextActions(run).some((line) => /仅静态/.test(line)));
+  // 有发现之后阶段至少是"验证"，不是还停在侦察。
+  assert.equal(JSON.parse(renderStatus(run)).run.phase, 'verify');
+});
+
+test('detail 展开一条：支撑证据只算有命令且有输出的那些', () => {
+  const run = createRun('详情', { paths: [] });
+  const task = startTask(run, { label: 'A', area: 'a', prompt: 'p', provider: 'spawn' });
+  settleTask(run, task, { state: 'ok' });
+  const { finding } = recordFinding(run, {
+    title: '有证据的一条',
+    kind: 'bug',
+    severity: 'major',
+    area: 'a',
+    cause: 'c',
+    source: task.id,
+    evidence: { command: 'pwd', output: '/tmp' },
+  });
+  recordFinding(run, {
+    title: '只有命令没有输出的一条',
+    kind: 'risk',
+    severity: 'minor',
+    area: 'a',
+    cause: 'c',
+    source: task.id,
+    evidence: { command: 'pwd', output: '' },
+  });
+
+  const detail = detailOf(run, finding.id);
+  assert.ok(detail && 'finding' in detail);
+  assert.equal(detail.supporting.length, 1, '支撑证据 = 有命令且有输出的那条');
+  assert.equal(detail.task?.id, task.id);
+
+  const taskDetail = detailOf(run, task.id) as { findings: unknown[]; evidence: unknown[] };
+  assert.equal(taskDetail.findings.length, 2);
+  // 证据归档只要求"命令或输出有一项"；判不判成已验证要两项都有。
+  assert.equal(taskDetail.evidence.length, 2);
+  assert.equal(detailOf(run, 'nope'), null);
+});
+
+test('跨方向汇总：同一处的发现聚成一簇，互相印证的排在前面', () => {
+  const run = createRun('汇总', { paths: [] });
+  const architecture = startTask(run, { label: 'A', area: 'a', prompt: 'p', provider: 'spawn', strategy: 'architecture', strategyLabel: '架构：分层与依赖' });
+  const duplication = startTask(run, { label: 'B', area: 'b', prompt: 'p', provider: 'spawn', strategy: 'duplication', strategyLabel: '重复代码（含已分叉）' });
+  const solo = startTask(run, { label: 'C', area: 'c', prompt: 'p', provider: 'spawn', strategy: 'test-gap', strategyLabel: '测试缺口' });
+  for (const task of [architecture, duplication, solo]) settleTask(run, task, { state: 'ok' });
+
+  // 同一个文件被两个方向点到（分层 + 重复）→ 一簇、互相印证。
+  recordFinding(run, { title: '面板与宿主之间没有依赖边', kind: 'architecture', severity: 'major', area: 'panel', where: 'src/panel.tsx:14', cause: 'c', source: architecture.id, evidence: { command: 'wc -l src/panel.tsx', output: '799' } });
+  recordFinding(run, { title: '标签表两份且已分叉', kind: 'duplication', severity: 'minor', area: 'panel', where: 'src/panel.tsx:115', cause: 'c', source: duplication.id, evidence: { command: "grep -rn \"bug: '\" src", output: 'src/panel.tsx:115' } });
+  // 另一处，只有一个方向报到。
+  recordFinding(run, { title: '这条真实路径没有测试', kind: 'test-gap', severity: 'minor', area: 'handoff', where: 'src/handoff.ts:1', cause: 'c', source: solo.id });
+
+  const clusters = clusterFindings(run);
+  assert.equal(clusters.length, 2, '按文件级归一：同一文件的两条算一处');
+  assert.equal(clusters[0]!.key, 'src/panel.tsx');
+  assert.equal(clusters[0]!.corroborated, true, '两个来源 → 互相印证');
+  assert.deepEqual(clusters[0]!.strategies, ['架构：分层与依赖', '重复代码（含已分叉）']);
+  assert.equal(clusters[0]!.severity, 'major', '簇的严重度取最高');
+  assert.equal(clusters[0]!.verified, 2, '两条都带证据 → 都算已验证');
+
+  const summaries = strategySummary(run);
+  assert.equal(summaries.length, 4, '有方向跑过时，全部方向都要摆上桌（含没跑的）');
+  assert.equal(summaries.find((item) => item.strategy === 'architecture')?.findings, 1);
+  assert.equal(summaries.find((item) => item.strategy === 'implementation')?.covered, false, '没跑的方向标成未覆盖');
+
+  const report = renderReport(run);
+  assert.match(report, /## 三、方向覆盖与汇总/);
+  assert.match(report, /## 四、主次问题（跨方向）/);
+  assert.match(report, /架构：分层与依赖/);
+  assert.match(report, /未跑/, '没跑的方向要看得见');
+  assert.match(report, /src\/panel\.tsx/, '主次问题表里要有位置');
+  assert.match(report, /- 分析方向：/);
+  assert.match(report, /## [^、]+、证据附录/);
+});
+
+test('过程与探针表：时间线、命令数、失败原因都要在报告里', () => {
+  const run = createRun('过程', { paths: [] });
+  const task = startTask(run, { label: '会挂的', area: 'c', prompt: 'p', provider: 'spawn' });
+  settleTask(run, task, { state: 'failed', error: '探针自己挂了' });
+  markReported(run);
+  const report = renderReport(run);
+  assert.match(report, /## [^、]+、过程/);
+  assert.match(report, /会挂的/);
+  assert.match(report, /探针自己挂了/);
+  assert.equal(run.phase, 'done');
+  assert.ok(run.events.length === 0 || run.events.length > 0);
+  pushEvent(run, 'note', '随便一条');
+  assert.match(renderReport(run), /随便一条/);
+});

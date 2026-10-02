@@ -1,0 +1,113 @@
+/**
+ * 「按提交记录」那一栏：仓库 → 未提交改动 / 分支 / 历史提交，多选。
+ *
+ * 多个仓库**分开列**（各自一棵小树），因为"同一改动横跨两个仓库"时，人要先看清它属于哪一个——
+ * 这也是报告里"这条发现属于哪次改动"的凭据来源。
+ */
+import type { ReactNode } from 'react';
+import { COLORS } from './theme.js';
+import { selectionKey, type RepoScan, type Selection } from './types.js';
+
+export interface RepoPickerProps {
+  repos: RepoScan[] | null;
+  reposError: string;
+  loadingRepos: boolean;
+  onLoadRepos: () => void;
+  selections: Selection[];
+  onToggle: (selection: Selection) => void;
+  onSelectNone: () => void;
+}
+
+/** 一行勾选：标签 + 一行副标题（数字与状态都写在这里）。 */
+const row = (key: string, label: string, sub: string, checked: boolean, onToggleRow: () => void) => (
+  <label key={key} style={{ display: 'flex', gap: 6, alignItems: 'flex-start', padding: '3px 0', cursor: 'pointer' }}>
+    <input type="checkbox" checked={checked} onChange={onToggleRow} style={{ marginTop: 3 }} />
+    <span style={{ fontSize: 12, lineHeight: 1.5 }}>
+      {label}
+      <span style={{ color: COLORS.muted, fontSize: 11 }}> {sub}</span>
+    </span>
+  </label>
+);
+
+const group = (title: string, children: ReactNode) => (
+  <div style={{ marginTop: 6 }}>
+    <div style={{ fontSize: 11, color: COLORS.muted, letterSpacing: 0.3 }}>{title}</div>
+    {children}
+  </div>
+);
+
+export function RepoPicker(props: RepoPickerProps) {
+  const { repos, reposError, loadingRepos, onLoadRepos, selections, onToggle, onSelectNone } = props;
+  const selected = new Set(selections.map(selectionKey));
+
+  return (
+    <div style={{ flex: 1, minHeight: 0, overflow: 'auto', marginTop: 8, paddingRight: 2 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <span style={{ color: COLORS.muted, fontSize: 11 }}>
+          {loadingRepos ? '正在读提交记录…' : repos ? `${repos.length} 个仓库${repos.some((repo) => repo.uncommitted) ? '，有未提交改动' : ''}` : '还没读'}
+        </span>
+        <span style={{ flex: 1 }} />
+        {selections.length > 0 && (
+          <button type="button" onClick={onSelectNone} style={{ background: 'transparent', border: 0, color: COLORS.accent, fontSize: 11, cursor: 'pointer', padding: 0 }}>
+            清空选择（{selections.length}）
+          </button>
+        )}
+        <button type="button" onClick={onLoadRepos} style={{ background: 'transparent', border: `1px solid #ffffff33`, color: COLORS.muted, borderRadius: 6, padding: '2px 8px', fontSize: 11, cursor: 'pointer' }}>
+          重新读
+        </button>
+      </div>
+      {reposError && <div style={{ marginTop: 6, color: COLORS.bad, fontSize: 11 }}>{reposError}</div>}
+      {repos?.length === 0 && <div style={{ marginTop: 8, color: COLORS.muted, fontSize: 11 }}>这个工作区里没找到 git 仓库。可以改用「按描述」。</div>}
+      {repos?.map((repo) => (
+        <div key={repo.root} style={{ border: `1px solid #ffffff1a`, borderRadius: 8, padding: 8, marginTop: 8, background: '#ffffff08' }}>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
+            <strong style={{ fontSize: 12 }}>{repo.name}</strong>
+            <span style={{ color: COLORS.muted, fontSize: 11 }}>{repo.branch ? `当前 ${repo.branch}` : 'detached HEAD'}</span>
+          </div>
+          {repo.error && <div style={{ color: COLORS.warn, fontSize: 11, marginTop: 4 }}>{repo.error}</div>}
+
+          {group(
+            '未提交改动',
+            repo.uncommitted
+              ? row(
+                  `${repo.root}-uncommitted`,
+                  `未提交的 ${repo.uncommitted.files} 个文件`,
+                  `已暂存 ${repo.uncommitted.staged} · 未暂存 ${repo.uncommitted.unstaged} · 未跟踪 ${repo.uncommitted.untracked}${repo.uncommitted.sample.length ? ` · ${repo.uncommitted.sample.slice(0, 3).join(', ')}` : ''}`,
+                  selected.has(selectionKey({ repo: repo.root, kind: 'uncommitted' })),
+                  () => onToggle({ repo: repo.root, kind: 'uncommitted' }),
+                )
+              : <div style={{ fontSize: 11, color: COLORS.muted }}>工作区是干净的</div>,
+          )}
+
+          {repo.branches.length > 0 &&
+            group(
+              '分支',
+              repo.branches.slice(0, 12).map((branch) =>
+                row(
+                  `${repo.root}-branch-${branch.name}`,
+                  branch.name,
+                  `${branch.current ? '（当前）' : ''}${branch.head} · ${branch.subject.slice(0, 40)} · ${branch.date}`,
+                  selected.has(selectionKey({ repo: repo.root, kind: 'branch', ref: branch.name })),
+                  () => onToggle({ repo: repo.root, kind: 'branch', ref: branch.name }),
+                ),
+              ),
+            )}
+
+          {repo.commits.length > 0 &&
+            group(
+              '历史提交',
+              repo.commits.slice(0, 15).map((commit) =>
+                row(
+                  `${repo.root}-commit-${commit.sha}`,
+                  `${commit.short} ${commit.subject.slice(0, 50)}`,
+                  `${commit.author} · ${commit.date}${commit.refs ? ` · ${commit.refs}` : ''}`,
+                  selected.has(selectionKey({ repo: repo.root, kind: 'commit', ref: commit.sha })),
+                  () => onToggle({ repo: repo.root, kind: 'commit', ref: commit.sha }),
+                ),
+              ),
+            )}
+        </div>
+      ))}
+    </div>
+  );
+}
