@@ -1,0 +1,72 @@
+{
+  "name": "dsh-plugin-pro-tester",
+  "version": "0.1.0",
+  "description": "DSH Pro Tester：把「做一个优秀的测试开发工程师」做成可执行的流程——按提交记录或按描述开一次测试，并行派子代理探针真跑，以跑过的证据为准记录发现，右侧面板全程跟踪，产出可复现的 bug 列表与端到端/单测方案。",
+  "type": "module",
+  "license": "MIT",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml"
+  },
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "README.md",
+    "docs"
+  ],
+  "scripts": {
+    "build": "node build.mjs",
+    "dev": "node build.mjs --watch",
+    "test": "node --import tsx --test test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && npm test",
+    "prepare": "node build.mjs"
+  },
+  "keywords": [
+    "deepseek",
+    "harness",
+    "dsh",
+    "dsh-plugin",
+    "testing",
+    "test-engineering",
+    "subagent",
+    "cordis"
+  ],
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0"
+  },
+  "dsh": {
+    "id": "pro-tester",
+    "name": "测试工程",
+    "version": "0.1.0",
+    "permissions": "宿主侧：注册 pro-tester skill、七个 tester_* 工具、挂一条 /pro-tester 面板通道；只读执行 git（rev-parse/status/branch/log/diff）以列出提交记录；状态落在 ~/.agent-mesh/pro-tester/。",
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-layout"
+      ],
+      "platform": "web"
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "4.0.2",
+    "@deepseek-ai/dsh-agent": "0.1.5-rc.2",
+    "@deepseek-ai/dsh-client-connection": "0.1.5-rc.2",
+    "@deepseek-ai/dsh-skill": "0.1.5-rc.2",
+    "@deepseek-ai/dsh-subagent": "0.1.5-rc.2",
+    "@deepseek-ai/dsh-tools": "0.1.5-rc.2",
+    "react-dom": ">=18 <20"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-skill": { "optional": true },
+    "@deepseek-ai/dsh-subagent": { "optional": true }
+  }
+}
