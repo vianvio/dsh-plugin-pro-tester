@@ -102,6 +102,13 @@ export interface Task {
   /** 失败原因（子代理挂掉/超时/返回不合规）。 */
   error?: string;
   /**
+   * 子代理的会话 id。
+   *
+   * 留下来只为了一件事：**探针挂了的时候，"去看它自己的日志"要指得出来**。模型或桥接拒绝、
+   * 额度不足、被取消这类原因不会出现在我们的返回里（驱动只给一个 `stopReason`），只在子会话里。
+   */
+  childId?: string;
+  /**
    * 这是一条**复核任务**：它要回答的是"这条发现还在不在"，不是找新问题。
    * 结构化回传也走另一套契约（见 `dispatch/check.ts`），回收时写进 `run.checklist`，不产生新发现。
    */
@@ -110,8 +117,9 @@ export interface Task {
 
 export type Phase = 'scout' | 'dispatch' | 'verify' | 'report' | 'done';
 
-/** 复核一条待检查项的结论。只允许这三种——复核不产生新问题。 */
-export type CheckStatus = 'fixed' | 'unfixed' | 'unclear';
+/** 复核一条待检查项的结论：`fixed` / `unfixed` / `unclear` / `obsolete`（原场景已变：原判据/位置已不存在，
+ * 要有命令证明）。四种都只回答这一条，**不产生新问题**——修复/重构后原场景变了，结论也该跟着演化。 */
+export type CheckStatus = 'fixed' | 'unfixed' | 'unclear' | 'obsolete';
 
 /** 一次复核的结果。 */
 export interface CheckResult {
@@ -143,11 +151,32 @@ export interface RunEvent {
   data?: Record<string, unknown>;
 }
 
+/**
+ * 方案里的一条：**具体到能落盘、能跑的测试用例代码**，不是一句描述。
+ *
+ * 真反馈：「端到端测试方案应该是具体的测试用例代码，并且可交互执行的，而不是现在这样只是文字描述」。
+ * 所以每一条都带 `code`（一段真的测试用例），面板上能一键运行，跑出来的输出按证据归档
+ * （`run.evidence`），结论不再是「我觉得应该这么测」。
+ */
+export interface PlanItem {
+  id: string;
+  /** 一句话：这条测哪条真实路径（面板与报告的行标题）。 */
+  title: string;
+  /** 测试用例代码本体。空字符串 = 还只是描述（面板会标出来：不可运行）。 */
+  code: string;
+  /** 落到哪个文件（相对仓库根）。不给就落到 `<repo>/.pro-tester/<id>.test.mjs`（默认规则的唯一权威表述在 `dispatch/run-plan.ts`）。 */
+  target?: string;
+  /** 跑它的命令；不给用默认：`.mjs`/`.js` → `node --test <target>`，`.ts`/`.tsx` → `node --import tsx --test <target>`。 */
+  command?: string;
+  /** 最近一次真跑：结论进 `run.evidence`（`evidenceId` 指过去），面板显示「通过/失败 + 输出」。 */
+  run?: { at: number; exitCode: number; evidenceId: string; command: string };
+}
+
 export interface RunPlan {
-  /** 单测方案：一条一条，能照着写。 */
-  unit: string[];
+  /** 单测方案。 */
+  unit: PlanItem[];
   /** 端到端方案。 */
-  e2e: string[];
+  e2e: PlanItem[];
 }
 
 /**

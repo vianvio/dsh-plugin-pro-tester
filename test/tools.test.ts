@@ -6,21 +6,36 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { scratchPath } from './helpers/scratch.js';
-import { fakeSubagents, findingsPayload } from './helpers/subagents.js';
+import { fakeParent, fakeSubagents, findingsPayload } from './helpers/subagents.js';
 import { makeRepo } from './helpers/git-repo.js';
 import { makeAnalysisFixture } from './helpers/analysis-fixture.js';
 import { RunStore } from '../src/pro-tester/persistence/run-store.js';
+import { createRun } from '../src/pro-tester/persistence/mutations.js';
 import { goodTesterTools, TOOL_NAMES } from '../src/pro-tester/tools/index.js';
 import type { SubagentSeam } from '../src/pro-tester/dispatch/seam.js';
+import { STRATEGY_IDS } from '../src/pro-tester/domain/strategy.js';
 
-/** 工具运行上下文：`agent` 与 `signal` 是分派真正用到的两项。 */
-const execCtx = () => ({ agent: {}, signal: new AbortController().signal }) as never;
+/** 工具运行上下文：`agent` 与 `signal` 是分派真正用到的两项（父代理要"长得对"，见 `fakeParent`）。 */
+const execCtx = () => ({ agent: { ...fakeParent(), session: { id: 'session-tools', header: { delegationDepth: 0 } } }, signal: new AbortController().signal }) as never;
+
+interface LogLine {
+  message: string;
+  data?: Record<string, unknown>;
+}
 
 function harness(subagents?: SubagentSeam) {
   const store = new RunStore(scratchPath(`tools-${Math.random().toString(36).slice(2)}.json`));
-  const tools = new Map(goodTesterTools({ store, subagents: () => subagents, log: () => undefined }).map((tool) => [tool.name, tool]));
+  const logs: LogLine[] = [];
+  // 日志口不再是一个空函数：真发现 f_f2dbbd1a 说的就是"工具自己一次都没调它"，这里要能看见。
+  const tools = new Map(
+    goodTesterTools({
+      storeFor: () => store,
+      subagents: () => subagents,
+      log: (message, data) => logs.push({ message, ...(data ? { data } : {}) }),
+    }).map((tool) => [tool.name, tool]),
+  );
   const call = async (name: string, args: unknown = {}): Promise<string> => String(await tools.get(name)!.execute(args, execCtx()));
-  return { store, tools, call };
+  return { store, tools, call, logs };
 }
 
 test('工具的名字与清单是契约（模型按名字调）', () => {
@@ -39,8 +54,8 @@ test('tester_run 接受方向意图：这次要跑哪些方向写进 run', async
 test('tester_strategies：不同方向 = 不同的 skill + 事实组合', async () => {
   const { call } = harness();
   const listed = JSON.parse(await call('tester_strategies')) as { strategies: { id: string; whenToUse: string; facts: { id: string }[] }[]; howto: string };
-  assert.deepEqual(listed.strategies.map((strategy) => strategy.id), ['architecture', 'duplication', 'test-gap', 'implementation']);
-  assert.deepEqual(listed.strategies.find((strategy) => strategy.id === 'architecture')?.facts.map((fact) => fact.id), ['size', 'deps']);
+  assert.deepEqual(listed.strategies.map((strategy) => strategy.id), [...STRATEGY_IDS], '方向清单只有一份');
+  assert.deepEqual(listed.strategies.find((strategy) => strategy.id === 'architecture')?.facts.map((fact) => fact.id), ['size', 'deps', 'structure']);
   assert.ok(listed.strategies.every((strategy) => strategy.whenToUse.length > 0), '每个方向都要说清什么时候用它');
   assert.match(listed.howto, /tester_dispatch/);
 });
@@ -105,9 +120,15 @@ test('tester_plan + tester_report：方案进报告，报告把阶段推到 done
   const { store, call } = harness();
   await call('tester_run', { title: '出报告' });
   await call('tester_finding', { title: '一条已跑的', kind: 'bug', severity: 'blocker', area: 'a', cause: 'c', command: 'pwd', output: '/tmp' });
-  const planned = JSON.parse(await call('tester_plan', { unit: ['断言首轮带交接块'], e2e: ['真机切一次模型'] }));
+  const planned = JSON.parse(
+    await call('tester_plan', {
+      unit: [{ title: '断言首轮带交接块', code: "test('首轮带交接块', () => { assert.ok(true); });", target: 'test/handoff.test.ts' }],
+      e2e: [{ title: '真机切一次模型', code: "test('切换后仍能继续', async () => { assert.equal(await realSwitch(), true); });" }],
+    }),
+  );
   assert.equal(planned.unit, 1);
   assert.equal(planned.e2e, 1);
+  assert.equal(planned.added.length, 2, '回执里要指名道姓：新加了哪几条（便于随后逐条运行）');
 
   const report = await call('tester_report');
   assert.match(report, /一条已跑的/);
@@ -134,4 +155,88 @@ test('tester_dispatch：没有子代理服务时明说；有服务时 wait 直�
   assert.equal(result.settled.length, 1);
   assert.equal(result.settled[0].state, 'ok');
   assert.equal(withSeam.store.current()?.findings.length, 2);
+});
+
+test('tester_run 不自动开跑：它把"下一步派探针"写进 next（两条入口的分工是明说的，不是漏做）', async () => {
+  const fake = fakeSubagents(() => ({ structured: findingsPayload('A') }));
+  const { store, call } = harness(fake.seam);
+  const created = JSON.parse(await call('tester_run', { title: '工具入口', paths: ['src'] })) as { next: string[] };
+  assert.equal(store.current()!.tasks.length, 0, '工具前面站着模型：不替它决定这次要跑哪些方向');
+  assert.equal(fake.prompts.length, 0, '一个子代理都不该被启动');
+  assert.ok(created.next.some((step) => /tester_dispatch/.test(step)), 'next 里要指名道姓：用 tester_dispatch 去派');
+});
+
+test('落盘写不进去时：tester_finding / tester_report 如实报错，不许回"已记上了"', async () => {
+  // 真事故（blocker）：`persist` 从前吞掉写盘错误 → 工具回"已记成已验证"、盘上什么都没有。
+  // store 层的判据在 persistence.test.ts；这一条钉的是**模型真正看见的那一层**（工具返回值）。
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'tools-persist-'));
+  const blocker = join(dir, 'not-a-dir');
+  writeFileSync(blocker, 'x'); // 父路径是普通文件：写它下面必然失败
+  const store = new RunStore(join(blocker, 'run.json'));
+  store.set(createRun('落盘失败', { paths: ['src'] }));
+  const tools = new Map(goodTesterTools({ storeFor: () => store, subagents: () => undefined, log: () => undefined }).map((tool) => [tool.name, tool]));
+  const call = (name: string, args: unknown = {}) => tools.get(name)!.execute(args, execCtx());
+
+  await assert.rejects(
+    () => call('tester_finding', { title: '一条真跑过的发现', kind: 'bug', severity: 'major', area: 'x', cause: '条件写反', where: 'a.ts:1', command: 'node probe.mjs', output: 'boom', exitCode: 1 }),
+    /没有落盘/,
+    '工具层必须如实报错：回一句"已记成……"等于让模型相信一个盘上不存在的结论',
+  );
+  await assert.rejects(() => call('tester_report', {}), /没有落盘/);
+});
+
+test('工具入口 / 校验 / 拒绝三环都留痕（真发现 f_f2dbbd1a）', async () => {
+  const { call, logs } = harness();
+
+  // 1) 入口：每次调用一行，带工具名与关键参数。
+  const created = JSON.parse(await call('tester_run', { title: '留痕', paths: ['src'] })) as { runId: string };
+  const entry = logs.find((line) => line.message === 'tester_run：调用');
+  assert.ok(entry, `入口要留痕：${logs.map((line) => line.message).join('、')}`);
+  assert.equal(entry.data?.sessionId, 'session-tools', '日志里要能对上哪个会话（fakeParent 的会话 id）');
+  assert.deepEqual(entry.data?.args, { title: '留痕', paths: ['src'] });
+
+  // 2) 插件级校验失败：requireRun（还没有 run）必须留一行"失败"。
+  const bare = harness();
+  await assert.rejects(() => bare.call('tester_finding', { title: 'x', kind: 'bug', severity: 'minor', area: 'a', cause: 'c' }), /还没有 run/);
+  const failed = bare.logs.find((line) => line.message === 'tester_finding：失败');
+  assert.ok(failed, '校验失败要留痕');
+  assert.match(String(failed.data?.error), /还没有 run/);
+  assert.equal(failed.data?.sessionId, 'session-tools');
+
+  // 3) 被宪法拒绝（FindingRefused）：也要留一行，且说明原因。
+  const refused = JSON.parse(await call('tester_finding', { title: '没有根因', kind: 'bug', severity: 'major', area: 'a', cause: ' ' })) as { refused?: string };
+  assert.ok(refused.refused);
+  const refusal = logs.find((line) => line.message === 'tester_finding：被拒');
+  assert.ok(refusal, '被拒要留痕：一次"发现必须写根因"的拒绝不该在日志里查不到');
+  assert.equal(refusal.data?.runId, created.runId);
+  assert.match(String(refusal.data?.reason), /根因/);
+
+  // 4) 记下一条也留痕：日志里能对上"它凭什么算已验证"。
+  await call('tester_finding', { title: '有证据', kind: 'bug', severity: 'major', area: 'a', cause: 'c', command: 'pwd', output: '/tmp' });
+  const recorded = logs.find((line) => line.message === 'tester_finding：记下一条');
+  assert.equal(recorded?.data?.evidenceLevel, 'verified');
+});
+
+test('tester_dispatch 与面板一样拒未知方向：不静默丢，也不回"成功"（真发现 f_5befb13d）', async () => {
+  const fake = fakeSubagents(() => ({ structured: findingsPayload('A') }));
+  const { call, store, logs } = harness(fake.seam);
+  await call('tester_run', { title: '未知方向', paths: ['src'] });
+
+  // 工具这条路的"拒"发生在参数 schema 的 enum 上（`defineTool` 在插件自己的 execute 里校验，
+  // 所以入口/失败都留得下痕）；面板那条路拒在 `splitStrategies` 上。**结论一致：都拒、都不派**。
+  await assert.rejects(
+    () => call('tester_dispatch', { strategies: ['architecture', 'not-a-real-strategy'] }),
+    /must be one of|没有登记这些分析方向/,
+    '未知方向不许静默丢（工具那条路由 schema enum 拒）',
+  );
+  assert.equal(store.current()!.tasks.length, 0, '拒了就不该派探针');
+  assert.equal(fake.prompts.length, 0, '一个子代理都不该被启动');
+  const failure = logs.find((line) => line.message === 'tester_dispatch：失败');
+  assert.ok(failure, '被拒也要留痕');
+  // schema 的错误文案不回声那个坏值，所以入口那行必须带着它——"被拒的是哪个 id"要查得到。
+  const entry = logs.find((line) => line.message === 'tester_dispatch：调用');
+  assert.match(JSON.stringify(entry?.data?.args), /not-a-real-strategy/);
 });

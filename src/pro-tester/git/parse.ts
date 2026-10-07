@@ -74,16 +74,86 @@ export function parseStatus(porcelain: string): RepoUncommitted | null {
   let untracked = 0;
   const sample: string[] = [];
   for (const line of lines) {
+    // 统计看状态码，取样看**真路径**（改名行是箭头右边那个）——同一行的两部分各取所需。
     const code = line.slice(0, 2);
-    const path = line.slice(3).trim();
     if (code === '??') untracked += 1;
     else {
       if (code[0] !== ' ' && code[0] !== '?' && code[0] !== '!') staged += 1;
       if (code[1] !== ' ' && code[1] !== '?' && code[1] !== '!') unstaged += 1;
     }
-    if (sample.length < 8) sample.push(path);
+    if (sample.length < 8) sample.push(statusPath(line));
   }
   return { staged, unstaged, untracked, files: lines.length, sample };
+}
+
+/**
+ * `git status --porcelain` 一行里的**真路径**。
+ *
+ * 三个坑都实测过（都会让"这次改了哪些文件"悄悄少掉）：
+ *
+ * * **改名/复制**：`R  old -> new`（相似度后缀形如 `R100 old -> new`）——真路径是箭头右边那个。
+ *   直接 `slice(3)` 拿到的是 `old -> new` 一整串，下游 `existsSync` 一过滤就没了；
+ * * **C 引号串**：含特殊字符/非 ASCII 的路径会被输出成 `"a/\346\226\207.md"`。我们在 `gitRead`
+ *   里已经关了 `core.quotePath`，但别人给的 porcelain 文本（测试、粘贴、旧缓存）仍可能带引号；
+ * * **路径自己含 ` -> `**：git 会把它整条引号起来（`?? "a -> b.ts"`）。**只有改名/复制行的箭头才是
+ *   分隔符**，而且必须在引号外找——否则 `"a -> b.ts"` 会被切成 `b.ts"`，这就是那次"范围声明 2 个、
+ *   磁盘上只找到 1 个"。
+ */
+export function statusPath(line: string): string {
+  const rest = line.slice(3);
+  const path = isRenameLike(line.slice(0, 2)) ? afterRenameArrow(rest) : rest;
+  return unquotePath(path.trim());
+}
+
+/** 改名/复制行：两列状态码里有 R/C（`R `、`RM`、`C ` …）。 */
+const isRenameLike = (code: string): boolean => code.includes('R') || code.includes('C');
+
+/** 在**引号外**找最后一个 ` -> `（改名行的 old -> new 分隔符），返回右边那半；找不到就原样返回。 */
+function afterRenameArrow(rest: string): string {
+  let inQuotes = false;
+  let split = -1;
+  for (let i = 0; i < rest.length; i += 1) {
+    const char = rest[i]!;
+    if (inQuotes && char === '\\') {
+      i += 1; // 引号串里的转义序列：下一个字符不是引号开关（`\"` 不许把引号串提前关掉）
+      continue;
+    }
+    if (char === '"') {
+      inQuotes = !inQuotes;
+      continue;
+    }
+    if (!inQuotes && rest.startsWith(' -> ', i)) split = i + 4;
+  }
+  return split >= 0 ? rest.slice(split) : rest;
+}
+
+/** 解开 git 的 C 引号串（`\nnn` 八进制、`\t` 这类转义）；不是引号串就原样返回。 */
+export function unquotePath(path: string): string {
+  if (path.length < 2 || !path.startsWith('"') || !path.endsWith('"')) return path;
+  const body = path.slice(1, -1);
+  const bytes: number[] = [];
+  const simple: Record<string, number> = { n: 10, t: 9, r: 13, '"': 34, '\\': 92, a: 7, b: 8, f: 12, v: 11 };
+  for (let i = 0; i < body.length; i += 1) {
+    const char = body[i]!;
+    if (char !== '\\') {
+      bytes.push(...Buffer.from(char, 'utf8'));
+      continue;
+    }
+    const next = body[i + 1];
+    if (next === undefined) break;
+    i += 1;
+    if (next >= '0' && next <= '7') {
+      let octal = next;
+      while (octal.length < 3 && body[i + 1] !== undefined && body[i + 1]! >= '0' && body[i + 1]! <= '7') {
+        octal += body[i + 1]!;
+        i += 1;
+      }
+      bytes.push(parseInt(octal, 8) & 0xff);
+      continue;
+    }
+    if (simple[next] !== undefined) bytes.push(simple[next]!);
+  }
+  return Buffer.from(bytes).toString('utf8');
 }
 
 /** 从一个仓库里取路径清单的行（targets 展开用）。 */

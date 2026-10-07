@@ -9,6 +9,7 @@
  * 2. **覆盖面**——方向是这次测试的覆盖范围，不是选项。只要有方向跑过，汇总就把**全部方向**摆上桌，
  *    没跑过的标成未覆盖：缺了哪一块必须看得见，而不是悄悄没有。
  */
+import { directionOf, isTaskActive, latestAttempts, taskSucceeded } from '../domain/run.js';
 import { SEVERITIES, type Finding, type Run, type Severity } from '../domain/types.js';
 import { STRATEGY_IDS } from '../domain/strategy.js';
 import { STRATEGY_SKILLS } from '../method/strategies.js';
@@ -25,12 +26,6 @@ export interface Cluster {
   verified: number;
   /** 至少两个来源报到同一处 → 互相印证。 */
   corroborated: boolean;
-}
-
-/** 一条发现属于哪个方向：探针带策略就用策略名，否则按来源归类。 */
-export function directionOf(run: Run, source: string): string {
-  const task = run.tasks.find((candidate) => candidate.id === source);
-  return task?.strategyLabel ?? (source === 'host' ? '宿主' : '自定义探针');
 }
 
 export function clusterFindings(run: Run): Cluster[] {
@@ -60,38 +55,60 @@ export function clusterFindings(run: Run): Cluster[] {
 export interface StrategySummary {
   strategy: string;
   label: string;
+  /**
+   * 这不是一个分析方向（宿主自己记的发现、或没有方向的**自定义探针**）。
+   *
+   * 自定义探针各算一条（键是 `task:<id>`，与 `latestAttempts` 同一条规则）：从前它们被并进一个
+   * `(custom)` 桶，两条一失败一成功的探针合成一条、`covered` 由最后一条决定——报告与 tester_status
+   * 对同一份数据给出两个答案（真发现 f_b771aae1）。
+   */
+  custom: boolean;
+  /** 派过几次（重跑过就是 2）——**现状由最后一次决定**，次数只是过程信息。 */
   tasks: number;
   findings: number;
   verified: number;
   blockers: number;
-  /** 这个方向采集到的客观事实条数（宿主工具产出）。 */
+  /** 这个方向采集到的客观事实条数（宿主工具产出；每个方向只采一次，多个探针共用）。 */
   facts: number;
-  /** 这次跑没跑这个方向。没跑的方向也会出现在汇总里（标成未覆盖）。 */
+  /**
+   * 这个方向**跑出结论了吗**：最新一次是 ok 或还在跑才算覆盖。
+   *
+   * 判据与面板「探针」那一栏**必须是同一个**（`latestAttempts` + 任务状态）：探针挂掉的方向，
+   * 报告说"已跑、不用补"、面板说"没跑成、可以重跑"——同一件事两个答案，是最伤信任的那种不一致。
+   */
   covered: boolean;
 }
 
 export function strategySummary(run: Run): StrategySummary[] {
   const anyStrategy = run.tasks.some((task) => task.strategy);
   const summaries = new Map<string, StrategySummary>();
-  const blank = (strategy: string, label: string): StrategySummary => ({ strategy, label, tasks: 0, findings: 0, verified: 0, blockers: 0, facts: 0, covered: false });
+  const blank = (strategy: string, label: string, custom = false): StrategySummary => ({ strategy, label, custom, tasks: 0, findings: 0, verified: 0, blockers: 0, facts: 0, covered: false });
 
   // 有方向跑过：先把全部方向摆上桌（含没跑的）——结论的覆盖面一眼可查。
   if (anyStrategy) for (const id of STRATEGY_IDS) summaries.set(id, blank(id, STRATEGY_SKILLS[id].label));
 
-  const entryFor = (id: string, label: string): StrategySummary => {
-    const existing = summaries.get(id) ?? blank(id, label);
-    summaries.set(id, existing);
+  const entryFor = (key: string, label: string, custom: boolean): StrategySummary => {
+    const existing = summaries.get(key) ?? blank(key, label, custom);
+    summaries.set(key, existing);
     return existing;
   };
-  for (const task of run.tasks) {
-    const entry = entryFor(task.strategy ?? '(custom)', task.strategyLabel ?? '自定义探针');
-    entry.tasks += 1;
-    entry.covered = true;
-    entry.facts += run.evidence.filter((item) => item.source === `facts:${task.strategy}`).length;
+  // 每个方向只看**最新一次**（`latestAttempts`）：报告与面板说的是同一件事。
+  // 事实按方向采一次、多探针共用，所以这里也只数一次——按 task 累加会让 2 个探针的方向翻倍。
+  for (const { task, attempts } of latestAttempts(run)) {
+    // 有方向的按方向归一条；没有方向的**各算一条**（键带任务 id，与 `latestAttempts` 同一规则），
+    // 否则两条自定义探针会被合成一条、由最后一条决定 covered。
+    const key = task.strategy ?? `task:${task.id}`;
+    const label = task.strategy ? (summaries.get(key)?.label ?? task.strategyLabel ?? task.strategy) : directionOf(run, task.id);
+    const entry = entryFor(key, label, !task.strategy);
+    entry.tasks += attempts;
+    entry.covered = taskSucceeded(task) || isTaskActive(task);
+    entry.facts = task.strategy ? run.evidence.filter((item) => item.source === `facts:${task.strategy}`).length : 0;
   }
   for (const finding of run.findings) {
     const task = run.tasks.find((candidate) => candidate.id === finding.source);
-    const entry = entryFor(task?.strategy ?? '(custom)', task?.strategyLabel ?? '宿主/自定义');
+    // 方向名统一走 `directionOf`（面板发现筛选、状态里下一步读的也是它）——不在这里再实现一遍取名。
+    const key = task ? (task.strategy ?? `task:${task.id}`) : 'host';
+    const entry = entryFor(key, directionOf(run, finding.source), !task?.strategy);
     entry.findings += 1;
     if (finding.evidenceLevel === 'verified') entry.verified += 1;
     if (finding.severity === 'blocker') entry.blockers += 1;

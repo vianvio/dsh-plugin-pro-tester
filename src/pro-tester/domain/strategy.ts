@@ -15,7 +15,7 @@
  */
 import type { FindingKind } from './types.js';
 
-export const STRATEGY_IDS = ['architecture', 'duplication', 'test-gap', 'implementation'] as const;
+export const STRATEGY_IDS = ['architecture', 'pattern', 'duplication', 'test-gap', 'implementation', 'logging', 'performance'] as const;
 export type StrategyId = (typeof STRATEGY_IDS)[number];
 
 /** 一个方向的方法论文本（纯数据；事实提供方在 `analysis/registry.ts` 里绑定）。 */

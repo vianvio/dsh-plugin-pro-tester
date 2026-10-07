@@ -23,9 +23,17 @@
 
 ## 同步纪律
 
-每个文件的头一行都标着 `vendored：…`（`test/architecture.test.ts` 会检查这个标记）：
+每个文件的头一行都标着 `// vendored：`（`test/architecture.test.ts` 会检查这个标记），并且带**可执行的
+同步锚点**：`plugin-shared | 同步锚点与基线校验和见 src/utils/VENDOR.json`。
+
+`VENDOR.json` 是这份 vendored 副本的**校验和清单**：上游仓库路径、生成时间，以及每个文件的
+`sha256`。`test/vendored.test.ts` 会逐个文件重算——**改了 vendored 文件却没更新清单，测试就红**。
+这就是"两份有没有分叉可判定"的机制：上游仓库在本机时，拿它的文件算一遍 sha256 与清单对比即可；
+本机没有上游副本时，清单至少能回答"这一份从基线之后有没有被人动过"。
 
 * **改动要么先改共享仓库再同步过来，要么改完反向同步回去**——两份分叉比符号链接更难发现；
+* 改完同步过来（或反向同步）之后，跑一次 `node scripts/vendor-manifest.mjs` 更新
+  `VENDOR.json` 里的 sha256——守卫会强制这一步，不会让清单悄悄过期；
 * 同步时**只同步这张表里的文件**，别顺手把没用的也拿进来；
 * 这里的东西不参与本仓库的业务分层：它只被 `host/` 与 `panel/` 使用（守卫里 `utils` 层只允许
   被这两层依赖，且自身只允许 `react` / `react-dom` / `node:*`）。

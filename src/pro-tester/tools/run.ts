@@ -7,17 +7,15 @@
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { describeScope } from '../domain/run.js';
 import { STRATEGY_IDS } from '../domain/strategy.js';
-import { createRun, pushEvent } from '../persistence/mutations.js';
-import { scanRepos } from '../git/scan.js';
-import { expandTargets } from '../git/targets.js';
-import { requireRun, text, type ToolDeps } from './shared.js';
+import { startRun } from '../dispatch/start-run.js';
+import { expandSelectionInput } from '../git/targets.js';
+import { requireRun, sessionOf, text, type ToolDeps, type ToolExec } from './shared.js';
 
 export function runTool(deps: ToolDeps) {
-  const { store } = deps;
   return defineTool({
     name: 'tester_run',
     description:
-      '开一次新的测试（或者读回当前这次）。用真实跑出来的证据找出系统真正的问题：架构问题（抽象分层错误或缺失、设计模式错误、重复代码）、实现错误、测试缺口，并给出端到端与单测方案。**纪律：没跑过的结论只能算"怀疑"，不会被记成 bug。** 开完接着用 tester_dispatch 并行派探针。',
+      '开一次新的测试（或者读回当前这次）。用真实跑出来的证据找出系统真正的问题：架构问题（抽象分层错误或缺失、设计模式错误、重复代码）、实现错误、测试缺口，并给出端到端与单测方案。**纪律：没有实际执行过的结论只能算"怀疑"，不会被记成 bug。** 开完接着用 tester_dispatch 并行派探针。',
     parameters: {
       title: { type: 'string', description: '这次测什么，一句话（例：Agent Mesh 的换模型交接链路）。不带时按 targets/description 推。' },
       description: { type: 'string', description: '一句话描述这次要测什么。**两种入口只用一种**：要么给 targets（按提交记录），要么用它（按描述）。都不给 = 你自行判断范围。' },
@@ -38,7 +36,7 @@ export function runTool(deps: ToolDeps) {
       strategies: {
         type: 'array',
         items: { type: 'string', enum: STRATEGY_IDS },
-        description: '这次要跑哪些分析方向（可选；不传 = 全部）。收窄后报告会把没跑的方向标成"未跑"。',
+        description: '这次要执行哪些分析方向（可选；不传 = 全部）。收窄后报告会把未执行的方向标成"未执行"。',
       },
       repo: { type: 'string', description: '仓库根（探针在这里跑命令）。' },
       claim: { type: 'string', description: '要验证的声称：系统**说**它做了什么（例："换了座席会把上下文交接过去"）。' },
@@ -47,7 +45,8 @@ export function runTool(deps: ToolDeps) {
     },
     output: text,
     isConcurrencySafe: () => true,
-    async execute(args) {
+    async execute(args, exec: ToolExec) {
+      const store = deps.storeFor(sessionOf(exec));
       await store.load();
       const existing = store.current();
       if (existing && !args.reset) {
@@ -58,39 +57,29 @@ export function runTool(deps: ToolDeps) {
           2,
         );
       }
-      const selections = (args.targets ?? []).filter((entry) => entry?.repo && ['uncommitted', 'commit', 'branch'].includes(String(entry.kind)));
       const description = (args.description ?? '').trim();
-      const mode: 'git' | 'describe' = selections.length ? 'git' : 'describe';
       const cwd = args.cwd?.trim() || process.cwd();
       // 选了提交记录就**先展开**（哪些提交、哪些文件）——范围是这次测试的凭据，
       // 展开不出来就如实写进 target.error，而不是让一次没有范围的测试看起来正常。
-      const scan = selections.length ? await scanRepos({ cwd }) : null;
-      const expanded = scan
-        ? await expandTargets(selections.map((entry) => ({ repo: String(entry.repo), kind: entry.kind as 'uncommitted' | 'commit' | 'branch', ...(entry.ref ? { ref: String(entry.ref) } : {}) })), scan)
-        : [];
-      const title = args.title?.trim() || description || (selections.length ? `提交记录：${selections.length} 项` : '未命名的一次测试');
-      const run = createRun(title, {
-        ...(args.repo ? { repo: args.repo } : {}),
-        ...(args.claim ? { claim: args.claim } : {}),
-        ...(description ? { claim: args.claim ?? description } : {}),
-        paths: args.paths ?? [],
-        mode,
-        targets: expanded,
-        ...(args.strategies?.length ? { strategies: args.strategies } : {}),
-      });
-      pushEvent(
-        run,
-        'scout',
-        mode === 'git'
-          ? `从提交记录开始一次测试：${expanded.map((target) => target.label || target.name).join('；')}`
-          : description
-            ? `开始一次测试：${description}`
-            : '开始一次测试：没有给范围，由模型自行判断',
-        { mode, ...(expanded.length ? { targets: expanded.map((target) => ({ repo: target.name, kind: target.kind, files: target.files.length })) } : {}) },
+      // 判据（哪些勾选合法 / 怎么展开）只有一份：`git/targets.ts` 的 `expandSelectionInput`，
+      // 面板那条路调的是同一个——同一份 payload 两边必须给出同一种范围（真发现 f_bebc7cc4）。
+      const expanded = await expandSelectionInput(args.targets, cwd);
+      // 范围 / 标题 / 开跑事件：与面板那条入口共用同一个用例（`dispatch/start-run.ts`）——
+      // 从前两边各写一份，claim 与未知方向的判据真的分叉过。
+      const { run } = await startRun(
+        { store, log: deps.log },
+        {
+          cwd,
+          targets: expanded,
+          paths: args.paths ?? [],
+          ...(args.title?.trim() ? { title: args.title.trim() } : {}),
+          ...(description ? { description } : {}),
+          ...(args.claim?.trim() ? { claim: args.claim.trim() } : {}),
+          ...(args.repo ? { repo: args.repo } : {}),
+          ...(args.strategies?.length ? { strategies: args.strategies } : {}),
+        },
       );
-      store.set(run);
-      await store.persist();
-      deps.log('开始一次测试', { runId: run.id, title: run.title, mode, targets: expanded.length });
+      const mode = run.scope.mode;
       return JSON.stringify(
         {
           runId: run.id,

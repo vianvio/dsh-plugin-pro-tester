@@ -7,6 +7,8 @@
  * 这也是方法论"一份源、两个出口"的第二个出口：正文在 `method/skill.ts`，这里只是把它
  * 拼进提示词。两处共用同一个字符串，因此不会分叉。
  */
+import { COMMANDS_SCHEMA } from './schema.js';
+import { FINDING_KINDS, SEVERITIES } from '../domain/types.js';
 import { EVIDENCE_DISCIPLINE } from '../method/skill.js';
 
 export function childPrompt(input: {
@@ -87,19 +89,7 @@ export const CHILD_OUTPUT_SCHEMA = {
   required: ['summary', 'commandsRun', 'findings'],
   properties: {
     summary: { type: 'string' },
-    commandsRun: {
-      type: 'array',
-      items: {
-        type: 'object',
-        additionalProperties: false,
-        required: ['command', 'output'],
-        properties: {
-          command: { type: 'string' },
-          exitCode: { type: 'integer' },
-          output: { type: 'string' },
-        },
-      },
-    },
+    commandsRun: COMMANDS_SCHEMA,
     findings: {
       type: 'array',
       items: {
@@ -108,8 +98,8 @@ export const CHILD_OUTPUT_SCHEMA = {
         required: ['title', 'kind', 'severity', 'area', 'cause'],
         properties: {
           title: { type: 'string' },
-          kind: { type: 'string', enum: ['bug', 'architecture', 'implementation', 'duplication', 'test-gap', 'risk'] },
-          severity: { type: 'string', enum: ['blocker', 'major', 'minor', 'nit'] },
+          kind: { type: 'string', enum: [...FINDING_KINDS] },
+          severity: { type: 'string', enum: [...SEVERITIES] },
           area: { type: 'string' },
           where: { type: 'string' },
           repro: { type: 'array', items: { type: 'string' } },

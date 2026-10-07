@@ -5,16 +5,16 @@
  */
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { dispatch } from '../dispatch/pool.js';
+import { splitStrategies } from '../dispatch/start-run.js';
 import { nextActions } from '../reporting/status.js';
 import { STRATEGY_IDS } from '../domain/strategy.js';
-import { requireRun, text, type ToolDeps } from './shared.js';
+import { requireRun, sessionOf, text, type ToolDeps, type ToolExec } from './shared.js';
 
 export function dispatchTool(deps: ToolDeps) {
-  const { store } = deps;
   return defineTool({
     name: 'tester_dispatch',
     description:
-      '把测试任务**并行**派给多个子代理。**默认把全部分析方向放出去**（每个方向自带方法论与事实工具，宿主会先采集该方向的事实、归档成证据）；只有明确只想看某几块时才用 `strategies` 收窄——收窄后报告会把没跑的方向标成"未跑"。也可以用 `tasks` 自定义探针（可单独指定 strategy），或用 `checks` 复核待检查项（复核只回答"还在不在"，不产生新发现）。每个子代理是全新会话，会带着证据纪律与这个方向的客观事实出生。默认立刻返回、后台跑，进度与回收进来的结果实时出现在右侧面板；小批量可以传 wait:true。探针回来的每条发现都要有它真跑过的命令与输出，否则宿主只会记成"仅静态"。',
+      '把测试任务**并行**派给多个子代理。**默认把全部分析方向放出去**（每个方向自带方法论与事实工具，宿主会先采集该方向的事实、归档成证据）；只有明确只想看某几块时才用 `strategies` 收窄——收窄后报告会把未执行的方向标成"未执行"。也可以用 `tasks` 自定义探针（可单独指定 strategy），或用 `checks` 复核待检查项（复核只回答"还在不在"，不产生新发现）。每个子代理是全新会话，会带着证据纪律与这个方向的客观事实出生。默认立刻返回、后台跑，进度与回收进来的结果实时出现在右侧面板；小批量可以传 wait:true。探针回来的每条发现都要有它实际执行过的命令与输出，否则宿主只会记成"仅静态"。',
     parameters: {
       tasks: {
         type: 'array',
@@ -46,16 +46,25 @@ export function dispatchTool(deps: ToolDeps) {
     },
     output: text,
     isConcurrencySafe: () => true,
-    async execute(args, exec) {
+    async execute(args, exec: ToolExec) {
+      const store = deps.storeFor(sessionOf(exec));
       const run = await requireRun(store);
       const seam = deps.subagents();
+      // 方向合法性**只有一份判据**（`splitStrategies`，与 `pro-tester/new` 和面板的 dispatch 端点同一个）：
+      // 未知方向一律拒，不静默丢。schema 的 enum 在宿主管线里已经先挡一道，但那道挡不住
+      // 绕过 schema 的调用（测试、以后新增的入口），而且它给的错误文案与面板那条路不一样。
+      const { strategies, unknown } = splitStrategies(args.strategies ?? [], STRATEGY_IDS);
+      if (unknown.length) {
+        deps.log('tester_dispatch：被拒（没有登记这些分析方向）', { sessionId: sessionOf(exec), runId: run.id, unknown });
+        throw new Error(`没有登记这些分析方向：${unknown.join('、')}。这台宿主上的方向：${STRATEGY_IDS.join('、')}。`);
+      }
       const result = await dispatch(
         {
           run,
           subagents: seam,
           parent: exec.agent,
-          signal: exec.signal,
-          persist: () => store.persist(),
+          signal: exec.signal ?? new AbortController().signal,
+          mutate: (change) => store.mutate(change),
           log: deps.log,
         },
         {
@@ -65,7 +74,7 @@ export function dispatchTool(deps: ToolDeps) {
             prompt: task.prompt ?? '',
             ...(task.strategy ? { strategy: task.strategy } : {}),
           })),
-          ...(args.strategies ? { strategies: args.strategies } : {}),
+          ...(strategies.length ? { strategies } : {}),
           ...(args.checks?.length ? { checks: args.checks } : {}),
           ...(args.provider ? { provider: args.provider } : {}),
           ...(args.concurrency ? { concurrency: args.concurrency } : {}),
@@ -80,7 +89,7 @@ export function dispatchTool(deps: ToolDeps) {
           started: result.started,
           ...(result.unknownStrategies ? { unknownStrategies: result.unknownStrategies } : {}),
           ...(result.unknownChecks ? { unknownChecks: result.unknownChecks } : {}),
-          ...(result.settled.length ? { settled: result.settled } : { note: '后台在跑：用 tester_status 或右侧面板看进度；回收进来的发现与复核结论会自动写进这次测试。' }),
+          ...(result.settled.length ? { settled: result.settled } : { note: '后台执行中：用 tester_status 或右侧面板看进度；回收进来的发现与复核结论会自动写进这次测试。' }),
           next: nextActions(run),
         },
         null,

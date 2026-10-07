@@ -13,7 +13,7 @@
  * 运行：`npm run screenshots`（需要 Chrome 或 Chromium；可用 CHROME_BIN 指定）。
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,8 +28,9 @@ const { absorbCheckResult, absorbChildResult } = await import(join(ROOT, 'src/pr
 const { collectFacts } = await import(join(ROOT, 'src/pro-tester/analysis/collect.js'));
 const { scopesOfRun } = await import(join(ROOT, 'src/pro-tester/analysis/scope.js'));
 const { strategyById, strategyList } = await import(join(ROOT, 'src/pro-tester/analysis/registry.js'));
-const { renderReport } = await import(join(ROOT, 'src/pro-tester/reporting/markdown.js'));
 const { checklistOf } = await import(join(ROOT, 'src/pro-tester/domain/checklist.js'));
+// 演示仓库的**唯一构造器**在 test/helpers 里：截图侧不再内联一份（真发现 f_f9ed0b16）。
+const { makeAnalysisFixture } = await import(join(ROOT, 'test/helpers/analysis-fixture.js'));
 
 const sh = (command, cwd) => {
   try {
@@ -40,29 +41,18 @@ const sh = (command, cwd) => {
   }
 };
 
-// ── 1. 临时仓库：每一种"事实信号"各一份 ────────────────────────────────────────
-const fixture = mkdtempSync(join(tmpdir(), 'pro-tester-shots-'));
-mkdirSync(join(fixture, 'src'), { recursive: true });
-mkdirSync(join(fixture, 'test'), { recursive: true });
-writeFileSync(join(fixture, 'package.json'), '{ "name": "demo", "private": true }\n');
-writeFileSync(
-  join(fixture, 'src', 'round.mjs'),
-  'export function round(value, digits) {\n  return Math.round(value * 10 ** digits) / 10 ** digits;\n}\n',
-);
-writeFileSync(join(fixture, 'src', 'a.mjs'), "import { b } from './b.mjs';\nexport const a = 1;\nexport function useB() {\n  return b;\n}\n");
-writeFileSync(join(fixture, 'src', 'b.mjs'), "import { a } from './a.mjs';\nexport const b = 2;\nexport function useA() {\n  return a;\n}\n");
-writeFileSync(join(fixture, 'src', 'labels-one.mjs'), "export const LABELS = {\n  bug: '实现错误',\n  architecture: '架构：抽象分层',\n  duplication: '重复代码',\n  risk: '风险',\n};\n");
-writeFileSync(join(fixture, 'src', 'labels-two.mjs'), "export const LABELS = {\n  bug: '实现错误',\n  architecture: '架构·分层',\n  duplication: '重复代码',\n  risk: '风险',\n};\n");
-writeFileSync(join(fixture, 'src', 'orphan.mjs'), 'export function nobodyUsesThis() {\n  return 1;\n}\n');
-writeFileSync(join(fixture, 'src', 'copy-of-orphan.mjs'), 'export function nobodyUsesThis() {\n  return 1;\n}\n');
-writeFileSync(join(fixture, 'test', 'a.test.mjs'), "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { a } from '../src/a.mjs';\ntest('a', () => {\n  assert.equal(a, 1);\n});\n");
+// ── 1. 临时仓库：唯一构造器（test/helpers/analysis-fixture.ts）──────────────────
+// 从前这里内联了一份演示仓库、test/helpers 里又一份，两份已经分叉（截图侧缺"零断言的测试文件"、
+// "单行映射成块"等信号；真发现 f_f9ed0b16）。现在只 import 那个构造器：夹具怎么变，截图跟着变。
+const demo = makeAnalysisFixture();
+const fixture = demo.root; // 下面沿用 fixture 作为仓库根路径（与旧脚本同名）
+const srcDir = demo.srcDir;
 
 // ── 2. 真跑命令采证据 ─────────────────────────────────────────────────────────
-const srcDir = join(fixture, 'src');
 const ROUND = 'node --input-type=module -e "const {round}=await import(\'./src/round.mjs\');console.log(round(1.005,2))"';
 const evidenceBefore = {
-  cycle: sh("grep -n \"from './a\" src/b.mjs", fixture),
-  labels: sh('grep -n "architecture:" src/labels-one.mjs src/labels-two.mjs', fixture),
+  cycle: sh("grep -n \"from './a\" src/b.ts", fixture),
+  labels: sh('grep -n "architecture:" src/maps-one.ts src/maps-two.ts', fixture),
   // 用 `|| echo` 让"没有匹配"也产生**可见且可复跑**的输出——空输出重跑后仍然是空，
   // 拿它当证据会让"比输出"的复核分不清"没变"与"拿不到东西"。
   orphan: sh('grep -rn "orphan" test || echo "(没有任何测试引用)"', fixture),
@@ -95,13 +85,13 @@ const probe = (id, summary, commandsRun, findings) => {
 
 probe('architecture', '依赖成环：a 与 b 互相 import', [{ command: evidenceBefore.cycle.command, output: evidenceBefore.cycle.output, exitCode: evidenceBefore.cycle.exitCode }], [
   {
-    title: 'a.mjs 与 b.mjs 互相 import：依赖成环',
+    title: 'a.ts 与 b.ts 互相 import：依赖成环',
     kind: 'architecture',
     severity: 'major',
     area: 'src/',
-    where: 'src/b.mjs:1',
-    cause: "b.mjs:1 从 a.mjs 取 a，a.mjs:1 又从 b.mjs 取 b——环一旦被模块初始化路径踩到就是 TDZ/半初始化；判据是两边都在顶层 import 对方",
-    repro: ["cd <repo> && grep -n \"from './a\" src/b.mjs"],
+    where: 'src/b.ts:1',
+    cause: "b.ts:1 从 a.ts 取 a，a.ts:1 又从 b.ts 取 b——环一旦被模块初始化路径踩到就是 TDZ/半初始化；判据是两边都在顶层 import 对方",
+    repro: ["cd <repo> && grep -n \"from './a\" src/b.ts"],
     expected: '依赖是单向的：b 不反向 import a（或把共享常量提到第三处）',
     observed: evidenceBefore.cycle.output,
     fix: '把 a、b 共用的常量抽到独立模块，或让一边改用具名参数的依赖注入',
@@ -116,9 +106,9 @@ probe('duplication', '两张类别表键相同、值已分叉', [{ command: evid
     kind: 'duplication',
     severity: 'major',
     area: 'src/',
-    where: 'src/labels-two.mjs:3',
-    cause: "labels-one.mjs:3 写 '架构：抽象分层'，labels-two.mjs:3 写 '架构·分层'——两份看起来一样、判据已经不同；这是正在发生的分叉，不是将来的风险",
-    repro: ['cd <repo> && grep -n "architecture:" src/labels-one.mjs src/labels-two.mjs'],
+    where: 'src/maps-two.ts:3',
+    cause: "maps-one.ts:3 写 '架构：抽象分层'，maps-two.ts:3 写 '架构·分层'——两份看起来一样、判据已经不同；这是正在发生的分叉，不是将来的风险",
+    repro: ['cd <repo> && grep -n "architecture:" src/maps-one.ts src/maps-two.ts'],
     expected: '同一套类别名只有一份定义，两处引用同一处',
     observed: evidenceBefore.labels.output,
     fix: '把标签表收进单一模块，另一处 import；并加重复检测守住',
@@ -133,17 +123,17 @@ probe('duplication', '两张类别表键相同、值已分叉', [{ command: evid
   const task = startTask(run, { label: strategy.label, area: 'src/', prompt: '(示例 run：探针提示词见 dispatch/prompt.ts)', provider: 'spawn', strategy: 'test-gap', strategyLabel: strategy.label });
   const fact = run.evidence.find((item) => item.source === 'facts:test-gap' && item.command.includes('没有任何测试 import'));
   recordFinding(run, {
-    title: 'orphan.mjs 与 copy-of-orphan.mjs 没有任何测试引用',
+    title: 'orphan.ts 与 copy-of-orphan.ts 没有任何测试引用',
     kind: 'test-gap',
     severity: 'minor',
     area: 'src/',
-    where: 'src/orphan.mjs:1',
-    cause: '测试清单事实（宿主工具产出）里，src/ 下只有 a.mjs 被 test/a.test.mjs 引用；orphan 与它的副本从未被触达',
+    where: 'src/orphan.ts:1',
+    cause: '测试清单事实（宿主工具产出）里，src/ 下只有 a.ts 被 test/a.test.ts 引用；orphan 与它的副本从未被触达',
     repro: ['cd <repo> && grep -rn "orphan" test || echo "(没有任何测试引用)"'],
     expected: '真实链路要么有测试，要么明确标注为不需要测试的入口/工具',
     observed: evidenceBefore.orphan.output,
     fix: '补一条最小测试，或在文件头注明"不对外使用"',
-    test: '断言测试目录里至少有一个文件 import 了 orphan.mjs',
+    test: '断言测试目录里至少有一个文件 import 了 orphan.ts',
     evidenceIds: fact ? [fact.id] : [],
     source: task.id,
   });
@@ -152,12 +142,12 @@ probe('duplication', '两张类别表键相同、值已分叉', [{ command: evid
     commandsRun: [],
     findings: [
       {
-        title: 'b.mjs 的 useA 分支没有测试覆盖（读代码得出的怀疑）',
+        title: 'b.ts 的 useA 分支没有测试覆盖（读代码得出的怀疑）',
         kind: 'risk',
         severity: 'minor',
         area: 'src/',
-        where: 'src/b.mjs:3',
-        cause: '读代码看：唯一测试只走 a.mjs 的常量，useA/useB 两个函数没有调用点；这条没有跑过，属于怀疑',
+        where: 'src/b.ts:3',
+        cause: '读代码看：唯一测试只走 a.ts 的常量，useA/useB 两个函数没有调用点；这条没有跑过，属于怀疑',
       },
     ],
   });
@@ -183,7 +173,7 @@ probe('implementation', '真跑复现：round(1.005, 2) 得到 1', [{ command: e
 
 // ── 4. 真修一处 + 机械复核（重跑当时的命令，比输出）────────────────────────────
 writeFileSync(
-  join(fixture, 'src', 'round.mjs'),
+  demo.round,
   'export function round(value, digits) {\n  const factor = 10 ** digits;\n  const scaled = Number(`${value}e${digits}`);\n  return Number(`${Math.round(scaled)}e-${digits}`);\n}\n',
 );
 
@@ -216,6 +206,40 @@ for (const item of checklistOf(run)) {
   });
   settleTask(run, task, { state: 'ok', ...absorbed });
   checked.push(`${item.finding.title.slice(0, 26)} → ${result.status}`);
+}
+// 方案：从这批发现推出来的一份可执行测试方案——面板「方案」页签就是这一份（单测 + 端到端）。
+// 方案：每条都是**能落盘、能跑的测试用例代码**（面板上逐条可点「运行」）。
+run.plan.unit.push(
+  {
+    id: 'plan_round',
+    title: 'round：两位小数的边界（二进制无法精确表示的 1.005）',
+    target: '.pro-tester/round.test.mjs',
+    code: "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { round } from '../src/round.mjs';\n\ntest('round(1.005, 2) 是 1.01', () => {\n  assert.equal(round(1.005, 2), 1.01);\n});\n\ntest('round(0.615, 2) 是 0.62', () => {\n  assert.equal(round(0.615, 2), 0.62);\n});\n",
+  },
+  {
+    id: 'plan_labels',
+    title: '类别表：两份定义必须逐字相等（分叉一出现就红）',
+    code: "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { LABELS as one } from '../src/maps-one.ts';\nimport { LABELS as two } from '../src/maps-two.ts';\n\ntest('两张类别表不分叉', () => {\n  assert.deepEqual(one, two);\n});\n",
+  },
+);
+run.plan.e2e.push(
+  {
+    id: 'plan_panel',
+    title: '从面板「按描述」开一次测试：事实 → 探针 → 报告里每条问题都能解析到证据',
+    command: 'node --test .pro-tester/panel-flow.test.mjs',
+    code: "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { openRun, dispatchProbes, buildReport } from './helpers/panel-flow.mjs';\n\ntest('报告里的每条可复现问题都指得到证据', async () => {\n  const run = await openRun({ description: '按描述测一次' });\n  await dispatchProbes(run);\n  const report = buildReport(run);\n  for (const line of report.reproducible) assert.ok(line.evidenceIds.length > 0, line.title);\n});\n",
+  },
+);
+// 再派一条复核、**故意不结算**：截图要展示"正在核验的那条自己亮着"（发现页的逐条 loading）。
+const stillOpen = checklistOf(run).find((item) => item.status === 'open');
+if (stillOpen) {
+  startTask(run, {
+    label: `复核：${stillOpen.finding.title.slice(0, 30)}`,
+    area: stillOpen.finding.where ?? stillOpen.finding.area,
+    prompt: '(示例 run：复核提示词见 dispatch/check.ts)',
+    provider: 'spawn',
+    checkOf: stillOpen.finding.id,
+  });
 }
 markReported(run);
 
@@ -264,7 +288,7 @@ const repos = [
     root: fixture,
     name: 'demo',
     branch: 'feature/rounding',
-    uncommitted: { staged: 1, unstaged: 2, untracked: 1, files: 4, sample: ['src/round.mjs', 'src/labels-two.mjs'] },
+    uncommitted: { staged: 1, unstaged: 2, untracked: 1, files: 4, sample: ['src/round.mjs', 'src/maps-two.ts'] },
     branches: [{ name: 'feature/rounding', current: true, head: 'ab12cd3', subject: '修四舍五入', date: '2026-10-02' }],
     commits: [{ sha: 'ab12cd34ef', short: 'ab12cd3', subject: '抽公共常量', author: 'T', date: '2026-10-01' }],
   },
@@ -274,10 +298,9 @@ const state = () => ({ run, parallelism: { available: true, providers: ['spawn']
 const shots = [
   ['panel-new.png', createElement(ProTesterPanel, { call: noop, state: { run: null, parallelism: { available: true, providers: ['spawn'] } }, repos, cwd: fixture }), 980, false],
   ['panel-process.png', createElement(ProTesterPanel, { call: async () => state(), state: state(), initialTab: 'process' }), 1120, false],
-  ['panel-findings.png', createElement(ProTesterPanel, { call: async () => state(), state: state(), initialTab: 'findings' }), 1340, false],
-  ['panel-checks.png', createElement(ProTesterPanel, { call: async () => state(), state: state(), initialTab: 'checks' }), 1340, false],
-  // 报告是有意只截开头的：完整报告几千像素高，面板本来就是滚动看的。
-  ['panel-report.png', createElement(ProTesterPanel, { call: async () => state(), state: state(), initialTab: 'report', initialReport: renderReport(run) }), 1600, true],
+  // 发现页就是"发现 + 待检查"合起来的那一份：等级、复核状态、两个动作、逐条移除都在这里。
+  ['panel-findings.png', createElement(ProTesterPanel, { call: async () => state(), state: state(), initialTab: 'findings' }), 1520, false],
+  ['panel-plan.png', createElement(ProTesterPanel, { call: async () => state(), state: state(), initialTab: 'plan' }), 1340, false],
 ];
 
 const chrome = (args) => execFileSync(CHROME, ['--headless=new', '--disable-gpu', '--no-first-run', ...args], { stdio: 'pipe', encoding: 'utf8' });

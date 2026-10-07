@@ -2,29 +2,30 @@
  * 复核任务：**只回答"这条待检查项还在不在"**。
  *
  * 与探针的区别是契约：探针输出 findings，复核的输出里**没有这个字段**——它只能给
- * `fixed | unfixed | unclear` 三种结论。这样"校验完成情况"就不会顺手带出第二个问题清单，
+ * `fixed | unfixed | unclear | obsolete` 四种结论。这样"校验完成情况"就不会顺手带出第二个问题清单，
  * 复核的可信度也因此高：它只做一件事。
+ *
+ * 第四种（`obsolete`，场景已变）是给"修复之后原判据本身没了"准备的：代码被重构、文件被删、接口换掉——
+ * 按原样复核已经无从谈起。它不是新问题、不是"懒得跑"，而是对**同一条**待检查项的演化结论：
+ * 必须有命令证明原判据不存在，且**不许**顺手评审新代码。
  *
  * 复核的依据是**当时的证据**（那条发现归档的命令与输出）——照着重新跑一遍，看现象是否还在。
  */
+import { commandBlock } from '../method/text.js';
+import { COMMANDS_SCHEMA } from './schema.js';
 import { describeScope } from '../domain/run.js';
 import type { DispatchTaskInput } from './seam.js';
 import type { Evidence, Finding, Run } from '../domain/types.js';
 
 const MAX_EVIDENCE_CHARS = 900;
 
-const fence = (text: string): string => {
-  const longest = Math.max(3, ...Array.from(text.matchAll(/`+/g), (match) => match[0].length + 1));
-  const barrier = '`'.repeat(longest);
-  return `${barrier}\n${text}\n${barrier}`;
-};
 
 /** 当时那条发现的证据：命令 + 输出（截断）。复核就是照着它再跑一遍。 */
 export function renderCheckEvidence(evidence: Evidence[]): string[] {
   if (!evidence.length) return ['（这条发现没有归档证据：当时只读过代码。复核时请自己找到可执行的检查方式。）'];
   return evidence.map((item, index) => {
     const output = item.output.length > MAX_EVIDENCE_CHARS ? `${item.output.slice(0, MAX_EVIDENCE_CHARS)}\n…（截断）` : item.output;
-    return `### ${index + 1}. \`${item.command || '(没有命令)'}\`${item.exitCode === undefined ? '' : ` → exit ${item.exitCode}`}\n${fence(output)}`;
+    return commandBlock({ index, command: item.command, output, ...(item.exitCode === undefined ? {} : { exitCode: item.exitCode }) });
   });
 }
 
@@ -49,15 +50,19 @@ export function checkPrompt(input: { runTitle: string; scope: string; finding: F
     '## 规矩',
     '- **只回答这一条**：重新执行那个复现（或等价的检查），看现象是否还出现；',
     '- **不要提出新问题、不要写 findings**——你的输出契约里没有那样的字段；',
-    '- `status` 只能是 `fixed`（现象不再出现）| `unfixed`（仍然出现）| `unclear`（拿不准，比如命令跑不起来）；',
-    '- 说 `fixed` / `unfixed` 必须带上你跑的命令与真实输出；拿不准就写 `unclear`，不要猜。',
+    '- `status` 只能是 `fixed`（现象不再出现）| `unfixed`（仍然出现）| `unclear`（拿不准，比如命令跑不起来）| `obsolete`（原场景已变，见下）；',
+    '- 说 `fixed` / `unfixed` / `obsolete` 都必须带上你跑的命令与真实输出；拿不准就写 `unclear`，不要猜。',
+    '- **原判据可能已经变了**：修复/重构之后，当时的位置、文件、接口可能已经不存在。如果你能用命令证明',
+    '  "原来的判据/位置没有了"（文件被删、符号被改名、接口整体换掉），就选 `obsolete`，并在 note 里写清',
+    '  "原来的什么不存在了、现在是什么形状"。**不要**趁机评审新代码、不要提出新问题——你只回答这一条。',
+    '- `obsolete` 不是逃生门：只是命令跑不起来 / 没看懂，写 `unclear`；现象还在写 `unfixed`；现象消失写 `fixed`。',
     '',
     '## 输出契约（必须是这个 JSON，不要加解释性前后文）',
     '```json',
     JSON.stringify(
       {
         findingId: finding.id,
-        status: 'fixed | unfixed | unclear',
+        status: 'fixed | unfixed | unclear | obsolete',
         note: '一句话说明为什么是这个结论',
         commandsRun: [{ command: '重新跑的命令', exitCode: 0, output: '它真实的输出' }],
       },
@@ -77,21 +82,9 @@ export const CHECK_OUTPUT_SCHEMA = {
   required: ['findingId', 'status', 'commandsRun'],
   properties: {
     findingId: { type: 'string' },
-    status: { type: 'string', enum: ['fixed', 'unfixed', 'unclear'] },
+    status: { type: 'string', enum: ['fixed', 'unfixed', 'unclear', 'obsolete'] },
     note: { type: 'string' },
-    commandsRun: {
-      type: 'array',
-      items: {
-        type: 'object',
-        additionalProperties: false,
-        required: ['command', 'output'],
-        properties: {
-          command: { type: 'string' },
-          exitCode: { type: 'integer' },
-          output: { type: 'string' },
-        },
-      },
-    },
+    commandsRun: COMMANDS_SCHEMA,
   },
 } as const;
 

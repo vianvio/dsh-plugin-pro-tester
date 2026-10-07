@@ -60,7 +60,9 @@ export function NewRunForm(props: NewRunFormProps) {
 
   return (
     <div style={{ marginTop: 14, fontSize: 12, lineHeight: 1.7, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-      <p style={{ margin: '0 0 8px', color: COLORS.muted }}>还没有测试。选一种入口，然后让模型按 pro-tester 的方法跑：先侦察，再并行派探针，每条发现都要有跑过的证据。</p>
+      <p style={{ margin: '0 0 8px', color: COLORS.muted }}>
+        还没有测试。选一种入口，点「新建并开跑」——宿主<strong>立刻</strong>按选中的方向并行派探针（先侦察，再跑），每条发现都要有跑过的证据。
+      </p>
       <div style={{ display: 'flex', gap: 6 }}>
         {modeTab('git', '按提交记录', '从未提交的改动开始，列出仓库/分支/提交让你多选')}
         {modeTab('describe', '按描述', '一句话说测什么；留空就是让模型自行判断范围')}
@@ -81,7 +83,7 @@ export function NewRunForm(props: NewRunFormProps) {
           />
           {!description.trim() && (
             <div style={{ marginTop: 6, fontSize: 11, color: COLORS.muted }}>
-              没填描述 = **模型自行判断范围**：它会先说明自己看了哪些地方、为什么，再动手。
+              没填描述 = <strong>模型自行判断范围</strong>：它会先说明自己看了哪些地方、为什么，再动手。
             </div>
           )}
         </div>
@@ -94,14 +96,16 @@ export function NewRunForm(props: NewRunFormProps) {
           onClick={() => void onCreate()}
           style={{ background: COLORS.accent, border: 0, color: '#0b1220', borderRadius: 6, padding: '5px 12px', fontSize: 12, cursor: canCreate ? 'pointer' : 'default', fontWeight: 600, opacity: busy || !canCreate ? 0.5 : 1 }}
         >
-          新建
+          新建并开跑
         </button>
         <span style={{ fontSize: 11, color: COLORS.muted }}>
-          {mode === 'git'
-            ? selections.length
-              ? `已选 ${selections.length} 项：会展开成具体提交与改动文件，探针按它跑`
-              : '先勾一项（未提交改动 / 分支 / 提交）'
-            : '也可以直接让模型开：tester_run'}
+          {busy
+            ? '正在按这些方向派探针…'
+            : mode === 'git'
+              ? selections.length
+                ? `已选 ${selections.length} 项：会展开成具体提交与改动文件，探针按它跑`
+                : '先勾一项（未提交改动 / 分支 / 提交）'
+              : '也可以直接让模型开：tester_run'}
         </span>
       </div>
     </div>

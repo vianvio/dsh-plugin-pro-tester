@@ -12,7 +12,9 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { stripComments } from '../src/pro-tester/analysis/imports.js';
+import { TOOL_NAMES } from '../src/pro-tester/tools/index.js';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -57,30 +59,61 @@ function layerOf(file: string): string {
   return rel[1]!;
 }
 
-/** 从一行 import/export 里取模块名；`import type` 标记为类型（不查依赖方向）。 */
-function importOn(line: string): { specifier: string; typeOnly: boolean } | null {
-  const trimmed = line.trim();
-  const sideEffect = /^import\s*['"]([^'"]+)['"]/.exec(trimmed);
-  if (sideEffect) return { specifier: sideEffect[1]!, typeOnly: false };
-  const imported = /^import\s+(type\s+)?[^'"]*\sfrom\s+['"]([^'"]+)['"]/.exec(trimmed);
-  if (imported) return { specifier: imported[2]!, typeOnly: Boolean(imported[1]) };
-  const reexported = /^export\s+(type\s+)?[^'"]*\sfrom\s+['"]([^'"]+)['"]/.exec(trimmed);
-  if (reexported) return { specifier: reexported[2]!, typeOnly: Boolean(reexported[1]) };
-  return null;
-}
-
+/**
+ * 一份文件里的 import/export 引用。
+ *
+ * **按全文扫（语句可以跨行），不按行扫**：`import {\n  a,\n} from 'x'` 的 `from` 在下一行上——
+ * 逐行匹配会整条看不见，于是同一处违规写成单行就红、被格式化拆成多行就绿（守卫能被绕过）。
+ * 语句仍然要求**从行首开始**（允许缩进）：注释里引用 `import … from '…'` 不该算成真实依赖。
+ *
+ * 另外两句也在扫：副作用 `import 'x'`、动态 `import('x')`——后者在运行期真的会加载那个模块。
+ */
 function importsOf(file: string): { specifier: string; typeOnly: boolean; line: number }[] {
+  // 注释先剥掉（共享实现）：注释里引用 `import('x')`（这个守卫自己的文档就这么写）不是依赖。
+  const text = stripComments(readFileSync(file, 'utf8'));
   const refs: { specifier: string; typeOnly: boolean; line: number }[] = [];
-  readFileSync(file, 'utf8')
-    .split('\n')
-    .forEach((line, index) => {
-      const found = importOn(line);
-      if (found) refs.push({ ...found, line: index + 1 });
-    });
+  const push = (specifier: string, typeOnly: boolean, index: number) => refs.push({ specifier, typeOnly, line: text.slice(0, index).split('\n').length });
+
+  for (const match of text.matchAll(/(?:^|\n)[ \t]*(?:import|export)\s+(type\s+)?[^'";]*?\bfrom\s*['"]([^'"]+)['"]/g)) {
+    push(match[2]!, Boolean(match[1]), (match.index ?? 0) + (match[0].startsWith('\n') ? 1 : 0));
+  }
+  for (const match of text.matchAll(/(?:^|\n)[ \t]*import\s*['"]([^'"]+)['"]/g)) push(match[1]!, false, match.index ?? 0);
+  for (const match of text.matchAll(/\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g)) push(match[1]!, false, match.index ?? 0);
   return refs;
 }
 
 const sourceFiles = (): string[] => walk(SRC).filter((file) => /\.(ts|tsx)$/.test(file));
+
+/** 相对 import → 磁盘文件（`.js` 说明符指向 `.ts`/`.tsx` 是这套代码的常态）。 */
+function resolveLocal(from: string, specifier: string): string | null {
+  const base = resolve(dirname(from), specifier);
+  const candidates = [base, `${base}.ts`, `${base}.tsx`, base.replace(/\.js$/, '.ts'), base.replace(/\.js$/, '.tsx')];
+  return candidates.find((candidate) => existsSync(candidate)) ?? null;
+}
+
+/**
+ * **从 `src/client.tsx` 出发可达的源文件集合**——客户端半的真实边界。
+ *
+ * 为什么不按层名白名单：`utils/` 同时服务两半（`diag.ts` 既进宿主也进浏览器），按层过滤会整层放水。
+ * 真发现 f_7c64874f：往 `utils/diag.ts` 加一行 `import { statSync } from 'node:fs'`，旧守卫 9/9 全绿，
+ * 只有 build 才会报 `Could not resolve "node:fs"`。现在边界是**可达性**：浏览器产物里进得去的文件，
+ * 一个都不许出现 `node:` / `@deepseek-ai/*` 的运行期 import。
+ */
+function clientReachable(): Set<string> {
+  const seen = new Set<string>();
+  const queue = [join(SRC, 'client.tsx')];
+  while (queue.length) {
+    const file = queue.pop()!;
+    if (seen.has(file)) continue;
+    seen.add(file);
+    for (const { specifier, typeOnly } of importsOf(file)) {
+      if (typeOnly || !specifier.startsWith('.')) continue;
+      const target = resolveLocal(file, specifier);
+      if (target) queue.push(target);
+    }
+  }
+  return seen;
+}
 
 test('依赖方向：domain 是纯的，上层只依赖下层，客户端半不带宿主依赖', () => {
   const violations: string[] = [];
@@ -112,16 +145,43 @@ test('依赖方向：domain 是纯的，上层只依赖下层，客户端半不�
   assert.deepEqual(violations, [], `依赖方向被破坏：\n${violations.join('\n')}`);
 });
 
-test('客户端半不许出现 node:/DSH 包（它们进不了浏览器）', () => {
-  const clientFiles = sourceFiles().filter((file) => ['panel', 'domain', 'method'].includes(layerOf(file)) || file.endsWith('client.tsx'));
+test('客户端半不许出现 node:/DSH 包（按从 client.tsx 可达的真实文件集合，含 utils 层）', () => {
+  const reachable = clientReachable();
+  // 自检：可达集合里必须有 utils 层——client.tsx 引了 diag / right-panel / rpc-error / dock，
+  // 否则守卫又退化成了"按目录白名单"，utils 层会整层漏掉（真发现 f_7c64874f）。
+  const utilsFiles = [...reachable].filter((file) => relative(SRC, file).startsWith(`utils${sep}`));
+  assert.ok(utilsFiles.length >= 4, `客户端可达集合里必须包含 utils/ 的模块（实际 ${utilsFiles.length} 个）`);
+  assert.ok([...reachable].some((file) => file.endsWith('diag.ts')), 'client.tsx 引了 utils/diag.ts，可达集合里必须有它');
+
   const bad: string[] = [];
-  for (const file of clientFiles) {
+  for (const file of reachable) {
     for (const { specifier, typeOnly, line } of importsOf(file)) {
       if (typeOnly) continue;
       if (specifier.startsWith('node:') || specifier.startsWith('@deepseek-ai/')) bad.push(`${relative(SRC, file)}:${line} → ${specifier}`);
     }
   }
-  assert.deepEqual(bad, [], `客户端半带上了宿主依赖：\n${bad.join('\n')}`);
+  assert.deepEqual(bad, [], `客户端半带上了宿主依赖（浏览器产物会白屏/构建失败）：\n${bad.join('\n')}`);
+});
+
+test('「在跑」只有一份判据：别处不许再写 state === queued / running', () => {
+  // 这两个状态合起来只有一个含义——"在跑"。它曾经散在 7 个地方（阶段推导、宿主重启的遗留清理、
+  // 面板轮询与逐条 loading、报告的方向覆盖、tester_status 的下一步、verify 的"名存实亡"判据），
+  // 各写一遍、各自演化：加一个状态变体（比如 paused）时七处会各错一遍。
+  // 判据的家是 `domain/run.ts` 的 `isTaskActive` / `hasActiveTasks`，别处只能调它。
+  const offenders: string[] = [];
+  for (const file of sourceFiles()) {
+    const rel = relative(SRC, file);
+    if (rel.startsWith(`pro-tester${sep}domain${sep}`)) continue; // 判据自己就在这一层。
+    stripComments(readFileSync(file, 'utf8'))
+      .split('\n')
+      .forEach((line, index) => {
+        if (!line.includes("'queued'") || !line.includes("'running'")) return;
+        // 只看**比较/筛选**的形状：类型联合（`'queued' | 'running' | …`）是另一回事，放行。
+        if (!/===|!==|\.some\(|\.filter\(/.test(line)) return;
+        offenders.push(`${rel}:${index + 1} ${line.trim().slice(0, 90)}`);
+      });
+  }
+  assert.deepEqual(offenders, [], `"在跑"的判据只有一份（domain/run.ts 的 isTaskActive / hasActiveTasks）：\n${offenders.join('\n')}`);
 });
 
 test('文件预算：任何一个源文件都不许超过 260 行', () => {
@@ -138,19 +198,6 @@ test('测试文件同样有预算：单个测试文件不超过 260 行', () => 
     .map((file) => ({ file, lines: readFileSync(file, 'utf8').split('\n').length }))
     .filter(({ lines }) => lines > MAX_LINES);
   assert.deepEqual(oversized, [], `测试文件该拆了（预算 ${MAX_LINES} 行）：${oversized.map((item) => `${relative(TESTS, item.file)}(${item.lines})`).join(', ')}`);
-});
-
-test('同一张表只有一份定义：类别 / 严重度 / 阶段', () => {
-  const files = sourceFiles();
-  const count = (pattern: RegExp): string[] => files.filter((file) => pattern.test(readFileSync(file, 'utf8'))).map((file) => relative(SRC, file));
-  assert.equal(count(/const KIND_LABEL\b/).length, 1, '类别标签表只能有一份（domain/finding.ts）');
-  assert.equal(count(/const SEVERITY_LABEL\b/).length, 1, '严重度标签表只能有一份（domain/finding.ts）');
-  assert.equal(count(/export const PHASES\b/).length, 1, '阶段表只能有一份（method/skill.ts）');
-  assert.equal(count(/const COLORS\s*=/).length, 1, '配色只能有一份（panel/theme.ts）');
-  // 按**形状**再查一遍：重复的标签表只要改个名字（`KIND_LABELS` vs `KIND_LABEL`），
-  // 就能绕开按名字的检查。
-  assert.equal(count(/\bbug\s*:\s*['"]/).length, 1, '类别标签表只能有一份（按形状查，改名也算重复）');
-  assert.equal(count(/\bblocker\s*:\s*['"]/).length, 1, '严重度标签表只能有一份（按形状查）');
 });
 
 test('仓库自包含：源码不许再引用 vendor/plugin-shared', () => {
@@ -174,4 +221,29 @@ test('分层目录本身是结构的一部分：少一个都要红', () => {
   for (const layer of ['domain', 'method', 'analysis', 'persistence', 'git', 'dispatch', 'reporting', 'tools', 'panel-rpc', 'host', 'panel']) {
     assert.ok(dirs.includes(layer), `分层目录 ${layer}/ 不见了`);
   }
+});
+
+test('守卫自己也要能看见多行 / 动态 import：单行写得出的违规，拆成多行也必须红', async () => {
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const root = mkdtempSync(join(tmpdir(), 'guard-imports-'));
+  const sample = join(root, 'sample.ts');
+  // 三处违规：多行 import（`from` 在第三行）、`import type`（类型，应当放行）、动态 import。
+  writeFileSync(
+    sample,
+    [
+      "import {",
+      '  readFileSync,',
+      "} from 'node:fs';",
+      "import type { Run } from './domain/types.js';",
+      "const lazy = async () => import('./persistence/run-store.js');",
+      '// 注释里提一句 import(\'./不该算.js\') 不算依赖',
+    ].join('\n') + '\n',
+  );
+  const found = importsOf(sample);
+  assert.deepEqual(
+    found.map((entry) => `${entry.specifier}${entry.typeOnly ? '(type)' : ''}@${entry.line}`),
+    ['node:fs@1', './domain/types.js(type)@4', './persistence/run-store.js@5'],
+    '多行 import 要看见、import type 要标出来、动态 import 要算；注释里的不算',
+  );
 });

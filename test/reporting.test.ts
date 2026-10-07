@@ -6,7 +6,8 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createRun, markReported, pushEvent, recordFinding, settleTask, startTask } from '../src/pro-tester/persistence/mutations.js';
+import { STRATEGY_IDS } from '../src/pro-tester/domain/strategy.js';
+import { createRun, markReported, pushEvent, recordEvidence, recordFinding, settleTask, startTask } from '../src/pro-tester/persistence/mutations.js';
 import { clusterFindings, strategySummary } from '../src/pro-tester/reporting/cluster.js';
 import { detailOf } from '../src/pro-tester/reporting/detail.js';
 import { renderReport } from '../src/pro-tester/reporting/markdown.js';
@@ -26,8 +27,8 @@ test('报告把"可复现的问题"和"未验证的怀疑"分开，并带上命�
     evidence: { command: 'node retry-probe.mjs', output: 'attempts=1 expected=3', exitCode: 0 },
   });
   recordFinding(run, { title: '怀疑这里有竞态', kind: 'risk', severity: 'minor', area: 'lock', cause: '读代码看不到加锁', source: 'host' });
-  run.plan.unit.push('retry：连续失败两步后断言第三次仍被调用');
-  run.plan.e2e.push('真机跑一轮断网重连，断言回合最终完成');
+  run.plan.unit.push({ id: 'plan_u1', title: 'retry：连续失败两步后断言第三次仍被调用', code: "test('retry', () => { assert.equal(calls, 3); });" });
+  run.plan.e2e.push({ id: 'plan_e1', title: '真机跑一轮断网重连，断言回合最终完成', code: "test('reconnect', async () => { assert.equal(await runTurn(), 'done'); });" });
 
   const report = renderReport(run, { generatedAt: 0 });
   const reproducibleAt = report.indexOf('## 一、可复现的问题');
@@ -41,6 +42,13 @@ test('报告把"可复现的问题"和"未验证的怀疑"分开，并带上命�
   assert.match(firstSection, /node retry-probe\.mjs/);
   assert.match(firstSection, /attempts=1 expected=3/);
   assert.match(report, /单元测试/);
+  // 方案是从发现推出来的测试方案：抬头把这件事说出来，测试本身排在"单元测试 / 端到端"两节里。
+  assert.match(report, /## [^、]+、测试方案/);
+  assert.match(report, /可执行的测试方案/);
+  assert.match(report, /可运行 2\/2 · 跑过 0/);
+  assert.ok(report.indexOf('### 单元测试') < report.indexOf('### 端到端'), '单测在前、端到端在后');
+  assert.match(report, /retry：连续失败两步后断言第三次仍被调用/);
+  assert.match(report, /assert\.equal\(calls, 3\)/, '报告里的方案要带**代码**，不是一句描述');
   assert.match(report, /## [^、]+、证据附录/);
 });
 
@@ -144,15 +152,15 @@ test('跨方向汇总：同一处的发现聚成一簇，互相印证的排在�
   assert.equal(clusters[0]!.verified, 2, '两条都带证据 → 都算已验证');
 
   const summaries = strategySummary(run);
-  assert.equal(summaries.length, 4, '有方向跑过时，全部方向都要摆上桌（含没跑的）');
+  assert.equal(summaries.length, STRATEGY_IDS.length, '有方向跑过时，全部方向都要摆上桌（含没跑的）');
   assert.equal(summaries.find((item) => item.strategy === 'architecture')?.findings, 1);
-  assert.equal(summaries.find((item) => item.strategy === 'implementation')?.covered, false, '没跑的方向标成未覆盖');
+  assert.equal(summaries.find((item) => item.strategy === 'implementation')?.covered, false, '未执行的方向标成未覆盖');
 
   const report = renderReport(run);
   assert.match(report, /## 三、方向覆盖与汇总/);
   assert.match(report, /## 四、主次问题（跨方向）/);
   assert.match(report, /架构：分层与依赖/);
-  assert.match(report, /未跑/, '没跑的方向要看得见');
+  assert.match(report, /未执行/, '未执行的方向要看得见');
   assert.match(report, /src\/panel\.tsx/, '主次问题表里要有位置');
   assert.match(report, /- 分析方向：/);
   assert.match(report, /## [^、]+、证据附录/);
@@ -171,4 +179,41 @@ test('过程与探针表：时间线、命令数、失败原因都要在报告�
   assert.ok(run.events.length === 0 || run.events.length > 0);
   pushEvent(run, 'note', '随便一条');
   assert.match(renderReport(run), /随便一条/);
+});
+
+test('报告的过程一节：重跑过的方向列出每一次（第 N 次），与面板的"每个方向一张卡"互补', () => {
+  const run = createRun('重跑过的', { paths: ['src'] });
+  const first = startTask(run, { label: '测试缺口', area: 'src', prompt: 'p', provider: 'spawn', strategy: 'test-gap', strategyLabel: '测试缺口' });
+  settleTask(run, first, { state: 'failed', error: '宿主重启：这次分派断了' });
+  const second = startTask(run, { label: '测试缺口', area: 'src', prompt: 'p', provider: 'spawn', strategy: 'test-gap', strategyLabel: '测试缺口' });
+  settleTask(run, second, { state: 'ok', summary: '跑完了' });
+
+  const report = renderReport(run);
+  assert.match(report, /测试缺口（第 2 次）/);
+  assert.match(report, /宿主重启：这次分派断了/);
+  assert.equal((report.match(/测试缺口（第/g) ?? []).length, 1, '只有重跑的那次带"第 N 次"');
+});
+
+test('方向覆盖：报告与面板说同一件事（最新一次决定），事实数不按探针数翻倍', () => {
+  const run = createRun('覆盖', { paths: ['src'] });
+  // 架构：一次失败、一次成功（重跑过）→ 覆盖；事实 3 条只数一次。
+  const first = startTask(run, { label: '架构', area: 'src', prompt: 'p', provider: 'spawn', strategy: 'architecture', strategyLabel: '架构：分层与依赖' });
+  settleTask(run, first, { state: 'failed', error: '挂了' });
+  for (let i = 0; i < 3; i += 1) recordEvidence(run, { command: `echo ${i}`, output: 'x', source: 'facts:architecture' });
+  const second = startTask(run, { label: '架构', area: 'src', prompt: 'p', provider: 'spawn', strategy: 'architecture', strategyLabel: '架构：分层与依赖' });
+  settleTask(run, second, { state: 'ok' });
+  // 重复代码：只派过一次，挂了 → 未覆盖（报告与面板的"没跑成/可以重跑"是同一句话）。
+  const failed = startTask(run, { label: '重复代码', area: 'src', prompt: 'p', provider: 'spawn', strategy: 'duplication', strategyLabel: '重复代码（含已分叉）' });
+  settleTask(run, failed, { state: 'failed', error: '探针在驱动里挂了' });
+
+  const summary = strategySummary(run);
+  const arch = summary.find((item) => item.strategy === 'architecture')!;
+  assert.equal(arch.covered, true, '最新一次成功 → 覆盖');
+  assert.equal(arch.tasks, 2, '派过 2 次要看得出来');
+  assert.equal(arch.facts, 3, '事实按方向采一次：2 个探针不许翻成 6');
+
+  const dup = summary.find((item) => item.strategy === 'duplication')!;
+  assert.equal(dup.covered, false, '探针挂了就是没跑成——报告不能说"已跑、不用补"');
+  assert.equal(nextActions(run).some((action) => /还没执行的方向.*重复代码/.test(action)), true, '失败的方向要进下一步建议');
+  assert.doesNotMatch(renderReport(run), /\| 架构：分层与依赖 \| 已跑 \| 2 \| 6 \|/, '表里的事实数不能再翻倍');
 });

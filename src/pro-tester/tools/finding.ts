@@ -8,10 +8,9 @@ import { defineTool } from '@deepseek-ai/dsh-tools';
 import { FindingRefused, recordFinding } from '../persistence/mutations.js';
 import { FINDING_KINDS, SEVERITIES, type FindingKind, type Severity } from '../domain/types.js';
 import { nextActions } from '../reporting/status.js';
-import { requireRun, text, type ToolDeps } from './shared.js';
+import { requireRun, sessionOf, text, type ToolDeps, type ToolExec } from './shared.js';
 
 export function findingTool(deps: ToolDeps) {
-  const { store } = deps;
   return defineTool({
     name: 'tester_finding',
     description:
@@ -35,7 +34,8 @@ export function findingTool(deps: ToolDeps) {
     },
     output: text,
     isConcurrencySafe: () => true,
-    async execute(args) {
+    async execute(args, exec: ToolExec) {
+      const store = deps.storeFor(sessionOf(exec));
       const run = await requireRun(store);
       const kind = (FINDING_KINDS as readonly string[]).includes(args.kind) ? (args.kind as FindingKind) : 'risk';
       const severity = (SEVERITIES as readonly string[]).includes(args.severity) ? (args.severity as Severity) : 'minor';
@@ -58,6 +58,8 @@ export function findingTool(deps: ToolDeps) {
               ? { evidence: { ...(args.command ? { command: args.command } : {}), ...(args.output ? { output: args.output } : {}), ...(args.cwd ? { cwd: args.cwd } : {}), ...(args.exitCode === undefined ? {} : { exitCode: args.exitCode }) } }
               : {}),
           });
+          // 记下了什么也要留痕（等级由证据推，日志里能对上"它凭什么算已验证"）。
+          deps.log('tester_finding：记下一条', { sessionId: sessionOf(exec), runId: current.id, findingId: recorded.id, evidenceLevel: recorded.evidenceLevel, duplicate });
           return JSON.stringify(
             {
               id: recorded.id,
@@ -74,7 +76,11 @@ export function findingTool(deps: ToolDeps) {
           );
         });
       } catch (error) {
-        if (error instanceof FindingRefused) return JSON.stringify({ refused: error.message }, null, 2);
+        if (error instanceof FindingRefused) {
+          // 被宪法拒绝也要留痕：一次"发现必须写根因"的拒绝不该在插件日志里查不到（真发现 f_f2dbbd1a）。
+          deps.log('tester_finding：被拒', { sessionId: sessionOf(exec), runId: run.id, reason: error.message });
+          return JSON.stringify({ refused: error.message }, null, 2);
+        }
         throw error;
       }
     },

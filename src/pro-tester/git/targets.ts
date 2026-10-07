@@ -10,12 +10,19 @@
  *
  * 展开出来的 `files` 会喂给探针：它们因此不是"随便看看这个目录"，而是"看这些刚改过的文件"。
  * 展开失败不致命——`error` 会写进 target，面板与报告都照实说，绝不假装范围很明确。
+ *
+ * **「哪些勾选合法 / 怎么展开」只有这一份**（真发现 f_bebc7cc4）：工具（`tools/run.ts`）与面板
+ * （`panel-rpc/panel-deps.ts`）从前各写一遍谓词，同一份 payload 一边被静默丢掉、一边被接受。
+ * 现在两条入口都走 `expandSelectionInput`；不合法的条目**不静默消失**，而是展开成带 `error` 的 target。
  */
 import { realpathSync } from 'node:fs';
-import { gitRead } from './exec.js';
-import { baseBranchOf } from './scan.js';
-import { lines, type ScanResult } from './parse.js';
+import { gitRead, message, mapPool, GIT_CONCURRENCY } from './exec.js';
+import { baseBranchOf, scanRepos } from './scan.js';
+import { parseSelections, problemTarget } from './selections.js';
+import { lines, statusPath, type ScanResult } from './parse.js';
 import type { ScopeTarget, TargetSelection } from '../domain/types.js';
+
+export { parseSelections, type SelectionItem, type SelectionProblem } from './selections.js';
 
 const MAX_FILES = 200;
 const MAX_COMMITS = 100;
@@ -23,12 +30,15 @@ const MAX_COMMITS = 100;
 /**
  * `git status --porcelain` 的行**不能 trim**：前两列就是状态码，`\` M a.txt\` trim 一下
  * 前缀就少一格，路径变成 `.txt`——实测踩过，而且看起来"路径就是有点怪"，不容易发现。
+ *
+ * 真路径的解析（改名取箭头右边、解开 C 引号串）在 `parse.ts` 的 `statusPath` 里：范围的第一格
+ * 就是这份路径清单，解析错了整条链都是错的，所以判据只有一份。
  */
 const statusPaths = (text: string): string[] =>
   text
     .split('\n')
     .filter((line) => line.length > 3)
-    .map((line) => line.slice(3).trim())
+    .map(statusPath)
     .filter(Boolean);
 
 async function filesOfCommit(root: string, sha: string): Promise<string[]> {
@@ -83,14 +93,20 @@ export async function expandTarget(selection: TargetSelection, scan: ScanResult)
     // 分支：相对基线。
     const ref = selection.ref ?? repo?.branch ?? 'HEAD';
     base.ref = ref;
-    const baseBranch = (await baseBranchOf(root)) ?? (await repo?.commits.at(-1)?.sha) ?? null;
+    // 基线**只认真正的基线分支**（main/master/develop/trunk）。这里曾经退到 `repo.commits.at(-1)`——
+    // 那是"列表窗口里最老的那条"，而窗口被 `maxCommits` 这样的展示参数截断：同一个选择会随
+    // "显示多少条提交"给出 1 条 / 29 条 / 40 条等不同范围，报告里的"改了什么"跟着变。
+    const baseBranch = await baseBranchOf(root);
     if (!baseBranch || baseBranch === ref) {
-      // 在主干上（或找不到基线）：退化成"这条分支最近一次提交"。
+      // 没有基线（或就在基线上）：退化成"这条分支最近一次提交"，并在 label 里**说清为什么**——
+      // 不知道基线就说不知道，别拿一个看着像基线的提交去凑范围。
       const sha = (await gitRead(root, ['rev-parse', ref])).trim();
-      base.commits = await commitsOfRange(root, `${sha}~1..${ref}`).catch(() => []);
-      base.files = await filesOfCommit(root, sha).catch(() => []);
       base.base = baseBranch ?? undefined;
-      base.label = `分支 ${ref}（在基线上：最近 1 次提交 / ${base.files.length} 个文件）`;
+      const single = await singleCommitRange(root, sha, ref);
+      base.commits = single.commits;
+      base.files = single.files;
+      if (single.error) base.error = single.error;
+      base.label = single.label(baseBranch);
       return base;
     }
     base.base = baseBranch;
@@ -108,7 +124,87 @@ export async function expandTarget(selection: TargetSelection, scan: ScanResult)
 
 /** 一次展开多个选择；同一个仓库的多个选择各算一条（面板上就是多条勾选）。 */
 export async function expandTargets(selections: TargetSelection[], scan: ScanResult): Promise<ScopeTarget[]> {
-  const targets: ScopeTarget[] = [];
-  for (const selection of selections) targets.push(await expandTarget(selection, scan));
-  return targets;
+  // 选择之间互不依赖：并发跑（带上限），别一条条 await（真发现 f_df50268f）。
+  return mapPool(selections, GIT_CONCURRENCY, (selection) => expandTarget(selection, scan));
+}
+
+/**
+ * 面板与工具**共用**的「按提交记录」入口：解析 → 扫描仓库 → 展开。
+ *
+ * 两条入口调同一个函数，所以同一份 payload 给出的 `scope.targets` 与 `scope.mode` 逐字一致
+ * （真发现 f_bebc7cc4）。`cwd` 只是扫描仓库列表用的工作区根，与每条选择的 `repo` 无关。
+ */
+export async function expandSelectionInput(raw: unknown, cwd: string): Promise<ScopeTarget[]> {
+  const { items, selections } = parseSelections(raw);
+  if (!items.length) return [];
+  const scan = selections.length ? await scanRepos({ cwd }) : { cwd, repos: [], skipped: 0 };
+  return mapPool(items, GIT_CONCURRENCY, (item) => ('problem' in item ? Promise.resolve(problemTarget(item.problem)) : expandTarget(item.selection, scan)));
+}
+
+/**
+ * 「没有可比较的基线」时那条路：拿这条分支最近一次提交自己。
+ *
+ * **失败不许变成一个看起来正常的结果**（真发现 f_d1943e18）：`git log sha~1..ref` 在**根提交**上
+ * 真的会失败（没有父提交），从前 `.catch(() => [])` 把它吞成空数组，label 却写"退化成最近 1 次提交"
+ * ——失败与"这次提交确实没有变更"于是不可区分。现在三种结局各说得清：
+ *
+ * * 正常：`sha~1..ref` 有提交，文件清单来自 `show --root`；
+ * * 根提交：**显式**退化成"就这一条提交"，label 写明"没有父提交可比较"；
+ * * 其它失败：留 `error`、commits 为空，label 如实说"清单读不出来"，绝不写"最近 1 次提交"。
+ */
+async function singleCommitRange(root: string, sha: string, ref: string): Promise<{
+  commits: { sha: string; subject: string }[];
+  files: string[];
+  error?: string;
+  label: (baseBranch: string | null) => string;
+}> {
+  const short = sha.slice(0, 8);
+  let commits: { sha: string; subject: string }[] = [];
+  let rangeError: string | undefined;
+  try {
+    commits = await commitsOfRange(root, `${sha}~1..${ref}`);
+  } catch (error) {
+    rangeError = message(error);
+  }
+  let files: string[] = [];
+  let filesError: string | undefined;
+  try {
+    files = await filesOfCommit(root, sha);
+  } catch (error) {
+    filesError = message(error);
+  }
+
+  const rootCommit = Boolean(rangeError) && /unknown revision|bad revision|ambiguous argument|does not have any commits/i.test(rangeError!);
+  if (!rangeError && !filesError) {
+    return {
+      commits,
+      files,
+      label: (baseBranch) =>
+        baseBranch
+          ? `分支 ${ref}（就在基线上：最近 1 次提交 / ${files.length} 个文件）`
+          : `分支 ${ref}（找不到基线分支 main/master/develop/trunk：按最近 1 次提交算 / ${files.length} 个文件）`,
+    };
+  }
+  if (rootCommit && !filesError) {
+    // 根提交：不假装"相对父提交"，而是明说"这就是仓库的第一个提交，按它自己算"。
+    const subject = (await gitRead(root, ['log', '-1', '--format=%s', sha]).catch(() => '')).trim();
+    return {
+      commits: [{ sha, subject }],
+      files,
+      label: (baseBranch) =>
+        baseBranch
+          ? `分支 ${ref}（就在基线上；${short} 是仓库的第一个提交，没有父提交可比较：按它自己算 / ${files.length} 个文件）`
+          : `分支 ${ref}（找不到基线分支 main/master/develop/trunk；${short} 是仓库的第一个提交，没有父提交可比较：按它自己算 / ${files.length} 个文件）`,
+    };
+  }
+  const reason = rangeError ?? filesError ?? '未知原因';
+  return {
+    commits: filesError ? [] : commits,
+    files: filesError ? [] : files,
+    error: `这次提交的清单读不出来（git log ${short}~1..${ref} 失败：${reason}）`,
+    label: (baseBranch) =>
+      baseBranch
+        ? `分支 ${ref}（就在基线上；这次提交的清单读不出来——${reason}）`
+        : `分支 ${ref}（找不到基线分支 main/master/develop/trunk；这次提交的清单也读不出来——${reason}）`,
+  };
 }

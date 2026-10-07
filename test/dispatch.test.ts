@@ -8,12 +8,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { absorbChildResult } from '../src/pro-tester/dispatch/absorb.js';
 import { dispatch } from '../src/pro-tester/dispatch/pool.js';
+import { dispatchDeps } from './helpers/dispatch-deps.js';
 import { parallelism, pickProvider } from '../src/pro-tester/dispatch/provider.js';
 import { childPrompt, CHILD_OUTPUT_SCHEMA } from '../src/pro-tester/dispatch/prompt.js';
 import { createRun } from '../src/pro-tester/persistence/mutations.js';
+import { STRATEGY_IDS } from '../src/pro-tester/domain/strategy.js';
 import { scanRepos } from '../src/pro-tester/git/scan.js';
 import { expandTargets } from '../src/pro-tester/git/targets.js';
-import { fakeSubagents, findingsPayload } from './helpers/subagents.js';
+import { strategyList } from '../src/pro-tester/analysis/registry.js';
+import { fakeParent, fakeSubagents, findingsPayload } from './helpers/subagents.js';
 import { makeAnalysisFixture } from './helpers/analysis-fixture.js';
 import { makeRepo } from './helpers/git-repo.js';
 
@@ -21,10 +24,14 @@ const step = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 test('分派真的并行，且一个探针失败不影响其它探针', async () => {
   const run = createRun('并行测试', { paths: ['src'], repo: '/tmp/repo' });
-  const fake = fakeSubagents(({ label }) => (label.includes('会挂的') ? { error: '探针自己挂了' } : { structured: findingsPayload(label) }), { delayMs: 40 });
+  // 闸门，而不是竞速：三个探针都进到"在飞"里之后才放行——否则机器一忙，"三个同时在飞"就会随机
+  // 变红（真事故：冷启动第一次 npm test 报 peak 2 !== 3，测的是落盘抖动而不是并行）。
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const fake = fakeSubagents(({ label }) => (label.includes('会挂的') ? { error: '探针自己挂了' } : { structured: findingsPayload(label) }), { until: gate });
 
-  const result = await dispatch(
-    { run, subagents: fake.seam, parent: {}, signal: new AbortController().signal, persist: async () => undefined },
+  const dispatched = dispatch(
+    dispatchDeps(run, { subagents: fake.seam, parent: fakeParent(), signal: new AbortController().signal }),
     {
       tasks: [
         { label: 'A 交互', area: 'a', prompt: '跑 A' },
@@ -35,10 +42,15 @@ test('分派真的并行，且一个探针失败不影响其它探针', async ()
       wait: true,
     },
   );
+  // 等三个都开起来（闸门卡着它们），此刻 peak 必然是 3。
+  for (let tick = 0; tick < 200 && fake.labels.length < 3; tick += 1) await step(5);
+  assert.equal(fake.labels.length, 3, '三个探针都要放出去');
+  assert.equal(fake.peak, 3, '三个探针必须同时在飞——这才是并行');
+  release();
+  const result = await dispatched;
 
   assert.equal(result.provider, 'spawn');
   assert.equal(result.started.length, 3);
-  assert.equal(fake.peak, 3, '三个探针必须同时在飞——这才是并行');
   assert.equal(run.tasks.length, 3);
 
   const byLabel = new Map(run.tasks.map((task) => [task.label, task]));
@@ -66,7 +78,7 @@ test('并发度被尊重：一次只放 concurrency 个探针出去', async () =
   const run = createRun('并发上限', { paths: [] });
   const fake = fakeSubagents(() => ({ structured: { summary: 'ok', commandsRun: [], findings: [] } }), { delayMs: 20 });
   await dispatch(
-    { run, subagents: fake.seam, parent: {}, signal: new AbortController().signal, persist: async () => undefined },
+    dispatchDeps(run, { subagents: fake.seam, parent: fakeParent(), signal: new AbortController().signal }),
     { tasks: Array.from({ length: 5 }, (_, index) => ({ label: `T${index}`, area: 'a', prompt: 'p' })), concurrency: 2, wait: true },
   );
   assert.equal(fake.peak, 2);
@@ -74,10 +86,28 @@ test('并发度被尊重：一次只放 concurrency 个探针出去', async () =
   assert.equal(run.tasks.every((task) => task.state === 'ok'), true);
 });
 
+test('没有父代理时不派：如实说清是哪条路缺的，不把 undefined 递给子代理驱动', async () => {
+  // 那次真事故：面板传 `parent: undefined`，真驱动读 `parent.options` 直接炸
+  // （`Cannot read properties of undefined (reading 'options')`），四个探针全挂、0 条命令 0 条发现。
+  // 判据放在 dispatch 里：**不允许**把"没有父代理"这件事留给下游去炸。
+  const run = createRun('没有父代理', { paths: [] });
+  const fake = fakeSubagents(() => ({ structured: { summary: 'ok', commandsRun: [], findings: [] } }));
+  for (const parent of [undefined, null]) {
+    const result = await dispatch(
+      dispatchDeps(run, { subagents: fake.seam, parent, signal: new AbortController().signal }),
+      { tasks: [{ label: 'X', area: 'a', prompt: 'p' }], wait: true },
+    );
+    assert.equal(result.started.length, 0, '拿不到父代理就不该建任务');
+    assert.match(result.unavailable ?? '', /父代理/);
+    assert.equal(run.tasks.length, 0);
+    assert.equal(fake.prompts.length, 0, '一个探针都不能放出去');
+  }
+});
+
 test('宿主没有 subagents 服务时明说不能并行，不假装', async () => {
   const run = createRun('无并行', { paths: [] });
   const result = await dispatch(
-    { run, subagents: undefined, parent: {}, signal: new AbortController().signal, persist: async () => undefined },
+    dispatchDeps(run, { subagents: undefined, parent: fakeParent(), signal: new AbortController().signal }),
     { tasks: [{ label: 'X', area: 'a', prompt: 'p' }] },
   );
   assert.equal(result.started.length, 0);
@@ -114,10 +144,7 @@ test('子代理的发现按来源归到它自己的任务上（absorb 是等级�
 test('探针在跑时阶段是 dispatch，全部回收后是 verify', async () => {
   const run = createRun('阶段推进', { paths: [] });
   const fake = fakeSubagents(() => ({ structured: { summary: 'ok', commandsRun: [], findings: [] } }), { delayMs: 20 });
-  await dispatch(
-    { run, subagents: fake.seam, parent: {}, signal: new AbortController().signal, persist: async () => undefined },
-    { tasks: [{ label: 'A', area: 'a', prompt: 'p' }] },
-  );
+  await dispatch(dispatchDeps(run, { subagents: fake.seam, parent: fakeParent(), signal: new AbortController().signal }), { tasks: [{ label: 'A', area: 'a', prompt: 'p' }] });
   assert.equal(run.phase, 'dispatch', '还有探针在飞 → 分派阶段');
   await step(80);
   assert.equal(run.phase, 'verify', '都回收了 → 验证阶段（不是停在 dispatch）');
@@ -127,7 +154,7 @@ test('run 里存的方向意图被尊重：面板/工具选了哪几个就只派
   const fixture = makeAnalysisFixture();
   const run = createRun('收窄', { paths: [fixture.srcDir], strategies: ['duplication'] });
   const fake = fakeSubagents(() => ({ structured: { summary: 'ok', commandsRun: [], findings: [] } }));
-  const result = await dispatch({ run, subagents: fake.seam, parent: {}, signal: new AbortController().signal, persist: async () => undefined }, { wait: true });
+  const result = await dispatch(dispatchDeps(run, { subagents: fake.seam, parent: fakeParent(), signal: new AbortController().signal }), { wait: true });
 
   assert.deepEqual(result.started.map((item) => item.strategy), ['duplication']);
   assert.ok(run.evidence.some((item) => item.source === 'facts:duplication'));
@@ -136,7 +163,7 @@ test('run 里存的方向意图被尊重：面板/工具选了哪几个就只派
   // 显式传参优先级最高：这次调用要看什么，就按这次调用算。
   const run2 = createRun('覆盖意图', { paths: [fixture.srcDir], strategies: ['duplication'] });
   const fake2 = fakeSubagents(() => ({ structured: { summary: 'ok', commandsRun: [], findings: [] } }));
-  const result2 = await dispatch({ run: run2, subagents: fake2.seam, parent: {}, signal: new AbortController().signal, persist: async () => undefined }, { strategies: ['test-gap'], wait: true });
+  const result2 = await dispatch(dispatchDeps(run2, { subagents: fake2.seam, parent: fakeParent(), signal: new AbortController().signal }), { strategies: ['test-gap'], wait: true });
   assert.deepEqual(result2.started.map((item) => item.strategy), ['test-gap']);
 });
 
@@ -144,17 +171,14 @@ test('不传参数 = 全部方向并行（方向是覆盖面，不是选项）',
   const fixture = makeAnalysisFixture();
   const run = createRun('全方向', { paths: [fixture.srcDir], claim: 'a 与 b 互相引用时会正常工作' });
   const fake = fakeSubagents(() => ({ structured: { summary: 'ok', commandsRun: [], findings: [] } }));
-  const result = await dispatch({ run, subagents: fake.seam, parent: {}, signal: new AbortController().signal, persist: async () => undefined }, { wait: true });
+  const result = await dispatch(dispatchDeps(run, { subagents: fake.seam, parent: fakeParent(), signal: new AbortController().signal }), { wait: true });
 
-  assert.deepEqual(
-    result.started.map((item) => item.strategy).sort(),
-    ['architecture', 'duplication', 'implementation', 'test-gap'],
-    '默认四个方向都要有探针',
-  );
-  // 三个方向有事实工具（implementation 的事实要探针自己跑）。
-  assert.ok(run.evidence.some((item) => item.source === 'facts:architecture'));
-  assert.ok(run.evidence.some((item) => item.source === 'facts:duplication'));
-  assert.ok(run.evidence.some((item) => item.source === 'facts:test-gap'));
+  // 张数按策略表走，别写死：加了方向就在这里跟着长。
+  assert.deepEqual(result.started.map((item) => item.strategy).sort(), [...STRATEGY_IDS].sort(), '默认每个方向都要有探针');
+  for (const strategy of strategyList()) {
+    if (!strategy.facts.length) continue; // 没有事实工具的方向（implementation）由探针自己跑。
+    assert.ok(run.evidence.some((item) => item.source === `facts:${strategy.id}`), `方向 ${strategy.id} 的事实要归档`);
+  }
   assert.ok(!run.evidence.some((item) => item.source === 'facts:implementation'));
   // 声称要进到每个探针的提示词里（实现错误方向靠它选目标）。
   assert.ok(fake.prompts.every((prompt) => /这次要验证的声称/.test(prompt)));
@@ -164,7 +188,7 @@ test('按策略分派：先采事实、归档成证据、再把 skill + 事实�
   const fixture = makeAnalysisFixture();
   const run = createRun('按策略', { paths: [fixture.srcDir] });
   const fake = fakeSubagents(() => ({ structured: { summary: 'ok', commandsRun: [], findings: [] } }));
-  const result = await dispatch({ run, subagents: fake.seam, parent: {}, signal: new AbortController().signal, persist: async () => undefined }, { strategies: ['architecture', 'nope'], wait: true });
+  const result = await dispatch(dispatchDeps(run, { subagents: fake.seam, parent: fakeParent(), signal: new AbortController().signal }), { strategies: ['architecture', 'nope'], wait: true });
 
   assert.equal(result.started.length, 1, '没有登记的方向不该生成探针');
   assert.deepEqual(result.unknownStrategies, ['nope'], '没登记的方向要如实说，不能静默丢掉');
@@ -174,12 +198,8 @@ test('按策略分派：先采事实、归档成证据、再把 skill + 事实�
   assert.equal(task.strategy, 'architecture');
   assert.equal(task.strategyLabel, '架构：分层与依赖');
   assert.ok(task.evidenceIds.length > 0, '事实要归档成证据并挂到任务上');
-  assert.ok(
-    run.evidence.some((item) => item.source === 'facts:architecture'),
-    '事实证据的来源要标出来（面板与报告靠它区分"宿主采的"与"探针跑的"）',
-  );
+  assert.ok(run.evidence.some((item) => item.source === 'facts:architecture'), '事实证据的来源要标出来（面板与报告靠它区分"宿主采的"与"探针跑的"）');
   assert.ok(run.events.some((event) => /策略「架构：分层与依赖」采集了 \d+ 条事实/.test(event.message)));
-
   const prompt = fake.prompts[0] ?? '';
   assert.match(prompt, /你的分析策略：架构：分层与依赖/);
   assert.match(prompt, /宿主已经采集的客观事实/);
@@ -190,7 +210,7 @@ test('按策略分派：先采事实、归档成证据、再把 skill + 事实�
   // 自定义任务（不带策略）不采事实：事实采集是策略的收益，不是每次分派的固定开销。
   const plainRun = createRun('自定义', { paths: [fixture.srcDir] });
   const plain = fakeSubagents(() => ({ structured: { summary: 'ok', commandsRun: [], findings: [] } }));
-  await dispatch({ run: plainRun, subagents: plain.seam, parent: {}, signal: new AbortController().signal, persist: async () => undefined }, { tasks: [{ label: 'X', area: 'a', prompt: 'p' }], wait: true });
+  await dispatch(dispatchDeps(plainRun, { subagents: plain.seam, parent: fakeParent(), signal: new AbortController().signal }), { tasks: [{ label: 'X', area: 'a', prompt: 'p' }], wait: true });
   assert.equal(plainRun.evidence.length, 0);
 });
 
@@ -204,7 +224,7 @@ test('选中提交记录时，探针拿到的提示词里带着那个范围', as
   run.scope.targets = await expandTargets([{ repo: repo.root, kind: 'commit', ref: 'HEAD' }], scan);
 
   const fake = fakeSubagents(() => ({ structured: { summary: 'ok', commandsRun: [], findings: [] } }));
-  await dispatch({ run, subagents: fake.seam, parent: {}, signal: new AbortController().signal, persist: async () => undefined }, { tasks: [{ label: 'A', area: 'a', prompt: '去跑' }], wait: true });
+  await dispatch(dispatchDeps(run, { subagents: fake.seam, parent: fakeParent(), signal: new AbortController().signal }), { tasks: [{ label: 'A', area: 'a', prompt: '去跑' }], wait: true });
 
   const prompt = fake.prompts[0] ?? '';
   assert.match(prompt, /被选中的那次提交/, '范围必须进到子代理的提示词里，否则它会自己另挑一处测');

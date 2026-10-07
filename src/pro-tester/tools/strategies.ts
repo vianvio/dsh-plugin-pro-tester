@@ -13,7 +13,7 @@ export function strategiesTool(_deps: ToolDeps) {
   return defineTool({
     name: 'tester_strategies',
     description:
-      '列出**分析方向**（每个方向的方法论与客观事实工具）。方向是这次测试的**覆盖范围**：`tester_dispatch` 默认把全部方向放出去；这个工具用来看每个方向会拿到什么事实、以及必要时解释为什么收窄。收窄后报告会把没跑的方向标成"未跑"。',
+      '列出**分析方向**（每个方向的方法论与客观事实工具）。方向是这次测试的**覆盖范围**：`tester_dispatch` 默认把全部方向放出去；这个工具用来看每个方向会拿到什么事实、以及必要时解释为什么收窄。收窄后报告会把未执行的方向标成"未执行"。',
     parameters: {},
     output: text,
     isConcurrencySafe: () => true,

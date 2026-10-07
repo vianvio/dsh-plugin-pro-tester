@@ -4,17 +4,33 @@
  * 为什么单独一层：**事实采集是"宿主机械地看代码"，和 git 扫描一样属于 IO**，
  * 但它比 git 更基础（不依赖 git），所以放在它下面，两边共用同一份"该跳过哪些目录"的定义
  * ——跳过清单写两份，迟早会分叉。
+ *
+ * `SKIP_DIRS` 的家在 `domain/skip-dirs.ts`（真发现 f_6950884d：它原先住在这里，git 层要横穿到
+ * 事实层去取一份**与事实无关**的目录名单）。这里转出去，是给事实层内部沿用旧引用。
  */
 import { readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
+import { SKIP_DIRS } from '../domain/skip-dirs.js';
 
-/** 往下找源文件时要跳过的目录（构建产物、依赖、缓存）。 */
-export const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'out', 'target', 'vendor', 'lib', 'coverage', '.git', '.venv', 'venv', '__pycache__']);
+export { SKIP_DIRS };
 
 const SOURCE_FILE = /\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|rb|php|kt|swift)$/;
 
 export function isSourceFile(path: string): boolean {
   return SOURCE_FILE.test(path);
+}
+
+/**
+ * 一个路径算不算"测试 / 夹具"：`test/`、`tests/`、`__tests__/`、`spec/` 目录下的文件，
+ * 或 `.test.*` / `.spec.*` 后缀。
+ *
+ * 这份判据只有一处（事实层共用）：测试清单用它筛测试文件，分派热点用它把"生产代码"与
+ * "测试/夹具"分开计数——同一个文件在两份事实里必须得到同一个归类。
+ */
+export const TEST_PATH = /(^|[\\/])(test|tests|__tests__|spec)[\\/]|\.(test|spec)\.[^.]+$/;
+
+export function isTestPath(path: string): boolean {
+  return TEST_PATH.test(path);
 }
 
 /** 一个目录下的源文件（有界；跳过 SKIP_DIRS 与隐藏目录）。事实工具不该把整块盘读干。 */
@@ -35,7 +51,13 @@ export function listFilesUnder(dir: string, limit = 2000): string[] {
       if (entry.isDirectory()) {
         if (!SKIP_DIRS.has(entry.name)) walk(full);
       } else if (isSourceFile(entry.name)) {
-        out.push(full);
+        // 符号链接要解析到**真文件**才算源文件：坏链接（仓库残渣）不是源文件，而且下游按文件读它
+        // （`wc`、`readFileSync`）会整批炸——一个坏链接不该让整个范围的事实消失（真事故）。
+        try {
+          if (statSync(full).isFile()) out.push(full);
+        } catch {
+          // 坏链接：跳过
+        }
       }
     }
   };

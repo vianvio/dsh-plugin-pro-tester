@@ -6,17 +6,17 @@
  */
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { renderStatus } from '../reporting/status.js';
-import { text, type ToolDeps } from './shared.js';
+import { sessionOf, text, type ToolDeps, type ToolExec } from './shared.js';
 
 export function statusTool(deps: ToolDeps) {
-  const { store } = deps;
   return defineTool({
     name: 'tester_status',
     description: '看这次测试的当前状态：处在哪个阶段、探针跑到哪、有多少条已验证/仅静态、下一步该做什么。',
     parameters: {},
     output: text,
     isConcurrencySafe: () => true,
-    async execute() {
+    async execute(_args: unknown, exec: ToolExec) {
+      const store = deps.storeFor(sessionOf(exec));
       await store.load(true);
       return renderStatus(store.current());
     },

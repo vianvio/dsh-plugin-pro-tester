@@ -6,28 +6,29 @@
  *
  * 1. **等级不能被声称抬上去**——子代理没指到证据时自然落成 static；
  * 2. **阶段不能被忘记更新**——每次任务/报告相关的变化都调 `syncPhase`，阶段从状态推。
+ *
+ * 时间线（`pushEvent`）与证据驱逐策略（`evictEvidence`）各自成文件（单文件预算 260 行）；
+ * `pushEvent` 在这里 re-export，调用方不用改 import 路径。
  */
 import { randomUUID } from 'node:crypto';
-import { EMPTY_RUN, syncPhase } from '../domain/run.js';
+import { EMPTY_RUN, isTaskActive, syncPhase } from '../domain/run.js';
 import { evidenceLevelOf, isDecisive, clipOutput } from '../domain/evidence.js';
+import { evictEvidence } from './evict.js';
 import {
-  MAX_EVENTS, MAX_EVIDENCE,
-  type CheckStatus, type Evidence, type Finding, type FindingKind, type Phase, type Run, type RunEvent,
+  type CheckStatus, type Evidence, type Finding, type FindingKind, type Run,
   type Severity, type Task,
 } from '../domain/types.js';
 
+export { pushEvent } from './events.js';
+
 const newId = (prefix: string): string => `${prefix}_${randomUUID().slice(0, 8)}`;
+
+/** 方案条目 id。工具层不许 import `node:crypto`（架构守卫），所以 id 在这里生。 */
+export const planItemId = (): string => newId('plan');
 
 /** 建一个新的 run（不落盘；由调用方决定什么时候写）。 */
 export function createRun(title: string, scope: Run['scope']): Run {
   return EMPTY_RUN(newId('run'), title, scope);
-}
-
-export function pushEvent(run: Run, phase: Phase | 'note', message: string, data?: Record<string, unknown>): Run {
-  run.events.push({ at: Date.now(), phase, message, ...(data ? { data } : {}) });
-  if (run.events.length > MAX_EVENTS) run.events.splice(0, run.events.length - MAX_EVENTS);
-  run.updatedAt = Date.now();
-  return syncPhase(run);
 }
 
 /** 把一条原始证据归档进 run，返回它。 */
@@ -44,7 +45,7 @@ export function recordEvidence(run: Run, input: { command: string; cwd?: string;
     source: input.source,
   };
   run.evidence.push(evidence);
-  if (run.evidence.length > MAX_EVIDENCE) run.evidence.splice(0, run.evidence.length - MAX_EVIDENCE);
+  evictEvidence(run);
   return evidence;
 }
 
@@ -171,6 +172,22 @@ export function settleTask(run: Run, task: Task, patch: Partial<Task> & { state:
   Object.assign(task, patch, { endedAt: Date.now() });
   run.updatedAt = Date.now();
   syncPhase(run);
+}
+
+/** 宿主重载后残留的探针：上一进程里的"在跑/排队"不可能还在跑。 */
+export const ORPHAN_REASON = '这次分派在宿主重启/重载时断了：这个探针的结果没有回来。可以重跑这个方向（面板上的「重跑」）。';
+
+/**
+ * 把上一进程留下的"在跑/排队"任务**如实标成失败**，返回改了几条。
+ *
+ * 什么时候用：宿主刚启动（`host/install.ts`）。存下来的 run 里还有 running/queued，只有一个可能——
+ * 那个进程已经不在了。不清理的后果正是用户看到的那一幕：面板永远显示"跑着"，而探针早就没了。
+ * （活着的分派不会经过这里：它有一份自己的内存对象，不靠读盘来知道"我在跑什么"。）
+ */
+export function settleOrphans(run: Run, reason = ORPHAN_REASON): number {
+  const orphans = run.tasks.filter(isTaskActive);
+  for (const task of orphans) settleTask(run, task, { state: 'failed', error: reason });
+  return orphans.length;
 }
 
 /** 报告生成过：阶段因此能推到 `done`（否则阶段条永远停在分派）。 */

@@ -51,7 +51,12 @@ export function scopesOfRun(run: Run, cwd = process.cwd()): FactScope[] {
   if (scopes.length) return scopes;
 
   // 3) 什么范围都没给：整个仓库（有界）。
-  const repo = run.scope.repo ? resolve(run.scope.repo) : undefined;
-  if (repo) scopes.push({ root: repo, files: listFilesUnder(repo), repoRoot: findRepoRoot(repo) });
+  //
+  // 兜底必须和上面同一条判据：**`repo ?? cwd`**。只认 `repo` 的话，"按描述"那条路（scope 里既没有
+  // repo 也没有 paths/targets）会解析出 0 个作用域——事实一条不采，时间线上只写一句"采集了 0 条事实"，
+  // 看起来像"这个仓库没什么可说的"，实际是范围根本没解析出来（2026-10-02 真跑就是这个形状）。
+  const repo = resolve(run.scope.repo ?? cwd);
+  if (!existsSync(repo)) return scopes;
+  scopes.push({ root: repo, files: listFilesUnder(repo), repoRoot: findRepoRoot(repo) });
   return scopes;
 }

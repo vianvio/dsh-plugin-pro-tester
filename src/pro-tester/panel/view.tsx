@@ -10,26 +10,21 @@
 import { useCallback, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react';
 import { scorecard, severityLabel } from '../domain/finding.js';
 import { checklistStats } from '../domain/checklist.js';
-import { describeScope } from '../domain/run.js';
+import { agentWorking, describeScope, latestAttempts } from '../domain/run.js';
+import { ALL_DIRECTIONS, DirectionBar } from './direction-bar.js';
 import { PHASES } from '../method/skill.js';
-import { STRATEGY_TEXT_LIST } from '../method/strategies.js';
-import { DirectionPicker } from './direction-picker.js';
-import { useReport, useRepos, useRunState } from './hooks.js';
+import { useRepos, useRunState } from './hooks.js';
 import { PHASE_ORDER } from './labels.js';
-import { chip } from './parts.js';
+import { PANEL_KEYFRAMES, chip, secondaryButton } from './parts.js';
 import { NewRunForm } from './new-run-form.js';
 import { FindingsTab } from './tabs/findings.js';
-import { ChecksTab } from './tabs/checks.js';
 import { PlanTab } from './tabs/plan.js';
 import { ProcessTab } from './tabs/process.js';
-import { ReportTab } from './tabs/report.js';
 import { COLORS } from './theme.js';
+import { consumerId, sharedLog } from '../../utils/diag.js';
 import { selectionKey, type PanelProps, type Selection } from './types.js';
 
-type Tab = 'process' | 'findings' | 'checks' | 'plan' | 'report';
-
-/** 全部方向（新建时默认全选；run 视图里用来算"未跑"）。 */
-const ALL_DIRECTIONS = STRATEGY_TEXT_LIST.map((strategy) => strategy.id);
+type Tab = 'process' | 'findings' | 'plan';
 
 export function ProTesterPanel(props: PanelProps) {
   const { call } = props;
@@ -38,7 +33,7 @@ export function ProTesterPanel(props: PanelProps) {
   const liveSession = props.session?.() ?? {};
   const cwd = props.cwd ?? liveSession.cwd;
   const sessionId = props.sessionId ?? liveSession.id;
-  const { state, error, busy, refresh, act, setError } = useRunState(call, props.state ?? null);
+  const { state, error, busy, refresh, act, setError } = useRunState(call, sessionId, props.state ?? null);
   const [tab, setTab] = useState<Tab>(props.initialTab ?? 'process');
   /** 两种入口：按提交记录（默认）/ 按描述。 */
   const [newMode, setNewMode] = useState<'git' | 'describe'>('git');
@@ -46,10 +41,37 @@ export function ProTesterPanel(props: PanelProps) {
   const [selections, setSelections] = useState<Selection[]>([]);
   /** 这次要跑哪些分析方向：默认全选（收窄是显式动作）。 */
   const [newDirections, setNewDirections] = useState<string[]>(ALL_DIRECTIONS);
-  /** run 视图里的补派选择：`null` = 跟随默认（只勾没跑过的方向）。用户手动改过就记下来。 */
-  const [dispatchChoice, setDispatchChoice] = useState<string[] | null>(null);
   const [openFinding, setOpenFinding] = useState('');
-  const { report, reload: loadReport } = useReport(call, tab === 'report', state?.run?.updatedAt, setError, props.initialReport ?? '');
+  /** 报告不再是页签（内容与发现/方案重复）：留一个「复制报告」用于交付（贴进 PR / 工单）。 */
+  const [copied, setCopied] = useState('');
+  /** 「诊断」：把两半的日志合成一份报告复制出来（`pro-tester/diagnostics`，读侧见 utils/diag.ts）。 */
+  const [diag, setDiag] = useState('');
+  const copyReport = useCallback(async () => {
+    try {
+      const value = (await call('pro-tester/report', { sessionId })) as { report: string };
+      await navigator.clipboard.writeText(value.report);
+      setCopied('已复制');
+    } catch (failure) {
+      setCopied('复制失败');
+      setError(failure instanceof Error ? failure.message : String(failure));
+    }
+    setTimeout(() => setCopied(''), 2000);
+  }, [call, sessionId, setError]);
+  /**
+   * 诊断报告：**客户端那份日志一并上送**（宿主 adopt 去重合并），取回合并后的报告再复制。
+   * consumerId 由客户端自己生成——宿主半没上线时，它是唯一能把现场对起来的 id。
+   */
+  const copyDiagnostics = useCallback(async () => {
+    try {
+      const value = (await call('pro-tester/diagnostics', { sessionId, consumerId: consumerId(), source: 'client', entries: sharedLog('pro-tester-client').list() })) as { report: string };
+      await navigator.clipboard.writeText(value.report);
+      setDiag('已复制诊断');
+    } catch (failure) {
+      setDiag('诊断失败');
+      setError(failure instanceof Error ? failure.message : String(failure));
+    }
+    setTimeout(() => setDiag(''), 2000);
+  }, [call, sessionId, setError]);
   const { repos, error: reposError, loading: loadingRepos, load: loadRepos } = useRepos(call, cwd, newMode === 'git', props.repos ?? null, setError);
 
   const toggleSelection = useCallback((selection: Selection) => {
@@ -61,10 +83,13 @@ export function ProTesterPanel(props: PanelProps) {
   /** 两种入口共用一个"新建"：选了东西走提交记录，否则走描述（描述为空 = 模型自行判断）。 */
   const createRun = useCallback(async () => {
     const strategies = newDirections.length === ALL_DIRECTIONS.length ? {} : { strategies: newDirections };
-    const payload = newMode === 'git' ? { mode: 'git', targets: selections, cwd, ...strategies } : { mode: 'describe', description: newTitle.trim(), cwd, ...strategies };
-    await act('pro-tester/new', payload);
+    const payload = newMode === 'git' ? { mode: 'git', targets: selections, cwd, sessionId, ...strategies } : { mode: 'describe', description: newTitle.trim(), cwd, sessionId, ...strategies };
+    // 新建 = 开始跑（宿主那边立刻派探针）。**没跑起来就要在面板上说**：原因同时记在 run 的时间线里，
+    // 但刚点完那一刻最该看到它的地方是这里。
+    const created = (await act('pro-tester/new', payload)) as { autoDispatch?: { started: boolean; reason?: string } } | undefined;
+    if (created?.autoDispatch && !created.autoDispatch.started) setError(`这次没自动开跑：${created.autoDispatch.reason ?? '未知原因'}`);
     setSelections([]);
-  }, [newMode, selections, newTitle, newDirections, cwd, act]);
+  }, [newMode, selections, newTitle, newDirections, cwd, sessionId, act, setError]);
 
   const run = state?.run ?? null;
   const cards = useMemo(() => {
@@ -72,26 +97,7 @@ export function ProTesterPanel(props: PanelProps) {
     return { ...base, commands: (run?.tasks ?? []).reduce((sum, task) => sum + task.commandsRun, 0) };
   }, [run]);
   const phaseIndex = run ? Math.max(0, PHASE_ORDER.indexOf(run.phase)) : 0;
-  const checkStats = run ? checklistStats(run) : { total: 0, dismissed: 0, open: 0, fixed: 0, unfixed: 0, unclear: 0 };
-
-  /** 方向覆盖：哪个方向已经有探针（含失败/在跑的——"覆盖"指派过，不是"成功"）。 */
-  const coveredMap = useMemo(() => {
-    const covered = new Map<string, boolean>();
-    for (const task of run?.tasks ?? []) if (task.strategy) covered.set(task.strategy, true);
-    return Object.fromEntries(ALL_DIRECTIONS.map((id) => [id, covered.get(id) === true]));
-  }, [run]);
-  // 覆盖情况一变（新建/补派/清空），补派选择回到默认；手动改过的选择在覆盖不变时保留。
-  const coverageKey = (run?.tasks ?? []).map((task) => task.strategy ?? '').join(',');
-  useEffect(() => {
-    setDispatchChoice(null);
-  }, [run?.id, coverageKey]);
-  const defaultDispatch = ALL_DIRECTIONS.filter((id) => !coveredMap[id]);
-  const dispatchDirs = dispatchChoice ?? defaultDispatch;
-  const toggleDispatch = (id: string) =>
-    setDispatchChoice((current) => {
-      const base = current ?? defaultDispatch;
-      return base.includes(id) ? base.filter((item) => item !== id) : [...base, id];
-    });
+  const checkStats = run ? checklistStats(run) : { total: 0, dismissed: 0, open: 0, fixed: 0, unfixed: 0, unclear: 0, obsolete: 0, checking: 0 };
 
   const tabButton = (id: Tab, label: string, badge?: number) => (
     <button
@@ -115,17 +121,41 @@ export function ProTesterPanel(props: PanelProps) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, padding: 12, fontSize: 13 }}>
+      {/* 会动的两样东西（核验中的呼吸点、按钮上的转圈）的关键帧：整个面板注入一次（见 parts.tsx）。 */}
+      <style>{PANEL_KEYFRAMES}</style>
+      {/*
+        **宿主半是不是旧代码**：客户端半有 HMR、宿主半是被 import 一次的普通模块——改了宿主不重启 DSH，
+        面板就会对着旧行为显示新界面（真事故：复核分批都改好了，面板看着还是"只派一批"）。
+        这一条不能只写在日志里，必须在界面上说出来。
+      */}
+      {state?.host?.stale && (
+        <div style={{ marginBottom: 8, padding: '6px 8px', borderRadius: 6, border: `1px solid ${COLORS.warn}66`, color: COLORS.warn, fontSize: 11, lineHeight: 1.5 }}>
+          宿主半是旧代码：磁盘上的产物比它加载时新（加载于 {new Date(state.host.loadedAt).toLocaleTimeString()}，
+          产物 {state.host.diskMtime ? new Date(state.host.diskMtime).toLocaleTimeString() : '读不到'}）——
+          改完宿主半**要重启 DSH 才生效**；在你重启之前，这个面板上的探针与复核跑的还是进程里那份旧构建。
+          <br />
+          进程里这一份是：<code>{state.host.bundlePath || '（读不到路径）'}</code>
+        </div>
+      )}
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         <strong style={{ fontSize: 13 }}>测试专家</strong>
         <span style={{ color: COLORS.muted, fontSize: 11 }}>
           {state ? (state.parallelism.available ? `并行可用（${state.parallelism.providers.join('/') || '—'}）` : `不可并行：${state.parallelism.reason ?? ''}`) : '读取中…'}
         </span>
         <span style={{ flex: 1 }} />
-        <button type="button" onClick={() => void refresh()} style={{ background: 'transparent', border: `1px solid #ffffff33`, color: COLORS.muted, borderRadius: 6, padding: '2px 8px', fontSize: 11, cursor: 'pointer' }}>
+        {run && (
+          <button type="button" onClick={() => void copyReport()} style={{ ...secondaryButton, color: copied === '复制失败' ? COLORS.bad : COLORS.muted }}>
+            {copied || '复制报告'}
+          </button>
+        )}
+        <button type="button" onClick={() => void copyDiagnostics()} style={{ ...secondaryButton, color: diag === '诊断失败' ? COLORS.bad : COLORS.muted }}>
+          {diag || '诊断'}
+        </button>
+        <button type="button" onClick={() => void refresh()} style={secondaryButton}>
           刷新
         </button>
         {run && (
-          <button type="button" disabled={busy} onClick={() => void act('pro-tester/clear')} style={{ background: 'transparent', border: `1px solid #ffffff33`, color: COLORS.muted, borderRadius: 6, padding: '2px 8px', fontSize: 11, cursor: 'pointer' }}>
+          <button type="button" disabled={busy} onClick={() => void act('pro-tester/clear', { sessionId })} style={secondaryButton}>
             清空
           </button>
         )}
@@ -166,7 +196,7 @@ export function ProTesterPanel(props: PanelProps) {
               {chip(`仅静态 ${cards.static}`, COLORS.warn)}
               {cards.blockers > 0 && chip(`${severityLabel('blocker')} ${cards.blockers}`, COLORS.bad)}
               {chip(`命令 ${cards.commands}`, COLORS.muted)}
-              {chip(`探针 ${run.tasks.length}`, COLORS.muted)}
+              {chip(`探针 ${latestAttempts(run).length}`, COLORS.muted)}
             </div>
           </div>
 
@@ -180,38 +210,33 @@ export function ProTesterPanel(props: PanelProps) {
             ))}
           </div>
 
-          {/* 方向覆盖 + 补派：默认勾"没跑过的方向"，一键补上；也可以手动改选后重跑。 */}
-          <div style={{ border: `1px solid #ffffff1a`, borderRadius: 8, padding: 8, marginTop: 8, background: '#ffffff08' }}>
-            <DirectionPicker selected={dispatchDirs} onToggle={toggleDispatch} covered={coveredMap} disabled={busy} />
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
-              <button
-                type="button"
-                disabled={busy || dispatchDirs.length === 0}
-                onClick={() => void act('pro-tester/dispatch', { strategies: dispatchDirs })}
-                style={{ background: COLORS.accent, border: 0, color: '#0b1220', borderRadius: 6, padding: '4px 10px', fontSize: 11, fontWeight: 600, cursor: dispatchDirs.length ? 'pointer' : 'default', opacity: busy || dispatchDirs.length === 0 ? 0.5 : 1 }}
-              >
-                派探针
-              </button>
-              <span style={{ fontSize: 11, color: COLORS.muted }}>
-                {dispatchDirs.length ? `将派 ${dispatchDirs.length} 个方向（已跑的方向也可以重跑）` : '没有选方向'}
-              </span>
-            </div>
-          </div>
+          <DirectionBar run={run} busy={busy} sessionId={sessionId} act={act} />
 
+          {/* 三个页签：过程（在跑什么）、发现（发现了什么 + 每条怎么改、用什么测试盯住）、
+              方案（从这批发现推出来的测试方案：单测 + 端到端）。
+              报告不再是页签——它的内容与发现+方案重复（同一批数据说两遍）；交付时用表头的「复制报告」。 */}
           <div style={{ display: 'flex', gap: 4, marginTop: 10, flexWrap: 'wrap' }}>
             {tabButton('process', '过程')}
-            {tabButton('findings', '发现', cards.total)}
-            {tabButton('checks', '待检查', checkStats.open)}
+            {tabButton('findings', '发现', checkStats.open + checkStats.unfixed)}
+            {/* 方案页签的数 = 测试方案条数（单测 + 端到端）；一条都没记时不显示徽标。 */}
             {tabButton('plan', '方案', run.plan.unit.length + run.plan.e2e.length)}
-            {tabButton('report', '报告')}
           </div>
 
           <div style={{ flex: 1, minHeight: 0, overflow: 'auto', marginTop: 8, paddingRight: 2 }}>
             {tab === 'process' && <ProcessTab run={run} />}
-            {tab === 'findings' && <FindingsTab run={run} openFinding={openFinding} onToggle={(id) => setOpenFinding((current) => (current === id ? '' : id))} />}
-            {tab === 'checks' && <ChecksTab run={run} sessionId={sessionId} busy={busy} act={act} />}
-            {tab === 'plan' && <PlanTab run={run} />}
-            {tab === 'report' && <ReportTab report={report} onReload={() => void loadReport()} />}
+            {tab === 'findings' && (
+              <FindingsTab
+                run={run}
+                sessionId={sessionId}
+                busy={busy}
+                mainWorking={agentWorking(state?.main?.status)}
+                error={error}
+                act={act}
+                openFinding={openFinding}
+                onToggle={(id) => setOpenFinding((current) => (current === id ? '' : id))}
+              />
+            )}
+            {tab === 'plan' && <PlanTab run={run} sessionId={sessionId} busy={busy} error={error} act={act} />}
           </div>
         </>
       )}

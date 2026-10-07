@@ -7,24 +7,51 @@
  * 类型 import 在客户端产物里会被擦除，所以从 `git/`、`dispatch/` 借类型不会把宿主的运行时代码
  * 带进浏览器。
  */
+import type { PanelEndpoint } from '../domain/panel-endpoints.js';
 import type { Run, TargetSelection } from '../domain/types.js';
 import type { RepoScan } from '../git/parse.js';
 import type { Parallelism } from '../dispatch/provider.js';
 
 export type { Run, RepoScan, Parallelism };
 
-/** 面板调用宿主的那条 RPC。 */
-export type Call = (endpoint: string, payload?: unknown) => Promise<any>;
+/** 面板调用宿主的那条 RPC：端点名只认唯一名单（写错一个字母，测试与类型检查都会红）。 */
+export type Call = (endpoint: PanelEndpoint, payload?: unknown) => Promise<any>;
 
 /** 一个被勾选的测试目标。 */
 export type Selection = TargetSelection;
 
+/**
+ * 「我现在跑的是哪一份宿主代码」——宿主半每次读状态时给（算它的是 `utils/host-build.ts`）。
+ *
+ * 客户端半有 HMR、宿主半没有：改了宿主代码不重启 DSH，面板就会对着**旧行为**显示"新面板"。
+ * 这件事必须在界面上能直接读出来（`stale`），而不是靠记自己上次几点启动的。
+ */
+export interface HostBuildInfo {
+  marker: string;
+  loadedAt: number;
+  bundlePath: string;
+  loadedMtime: number | null;
+  diskMtime: number | null;
+  /** 磁盘上的产物比宿主加载时更新：宿主的改动要**重启 DSH** 才生效。 */
+  stale: boolean;
+}
+
 export interface PanelState {
   run: Run | null;
   parallelism: Parallelism;
+  /** 宿主半的构建/加载信息；老宿主没有这一项（那就是 `undefined`）。 */
+  host?: HostBuildInfo | null;
+  /**
+   * 主对话那个活代理的原始 `status`（`idle | running`，DSH 的 `AgentStatus`）；读不到就是 `null`。
+   *
+   * 面板靠它把动作按钮切成 loading：主对话正在干活时，再点「开始修复 / 校验完成情况」没有意义。
+   * 判据不在面板里重写一份——`domain/run.ts` 的 `agentWorking` 说了算。老宿主没有这一项 →
+   * 当作不在忙（按钮照常可点），而不是永远转着。
+   */
+  main?: { status: string | null } | null;
 }
 
-export type PanelTab = 'process' | 'findings' | 'checks' | 'plan' | 'report';
+export type PanelTab = 'process' | 'findings' | 'plan';
 
 export interface PanelProps {
   call: Call;
@@ -38,8 +65,6 @@ export interface PanelProps {
   state?: PanelState | null;
   /** 打开时停在哪个页签（默认"过程"）；截图与静态渲染用它看别的页签。 */
   initialTab?: PanelTab;
-  /** 已知的报告文本（同 `state`：先画一屏；静态渲染不跑 effect）。 */
-  initialReport?: string;
   /** **活读取**当前会话：面板每次渲染现取，所以切会话时它跟着切（`cwd`/`sessionId` 是静态回退）。 */
   session?: () => PanelSession;
   /** 当前会话的工作区：找仓库要按它找，不能按宿主进程的 cwd（那常常是 app 自己的目录）。 */

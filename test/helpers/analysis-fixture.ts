@@ -5,7 +5,11 @@
  * * `a.ts` ↔ `b.ts` 互相 import —— 一个环；
  * * `maps-one.ts` / `maps-two.ts` —— 键相同、值已分叉的映射，并且重名导出 `LABELS`；
  * * `orphan.ts` 与 `copy-of-orphan.ts` —— 内容完全相同、且没有任何测试引用；
+ * * `round.mjs` —— 一处真 bug（`round(1.005, 2)` 得到 1）：截图脚本拿它演示"真修一处 + 机械复核"（临时仓库没有 node_modules，所以这份用 .mjs 保持自包含）；
  * * `test/a.test.ts` 有断言；`test/empty.test.ts` 有用例、零断言。
+ *
+ * 这个构造器同时被 `scripts/screenshots.mjs` 使用（真发现 f_f9ed0b16：截图侧原先内联了第二份、
+ * 且已经分叉）——改夹具时截图跟着变，不必两处维护。
  */
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -20,6 +24,8 @@ export interface AnalysisFixture {
   mapTwo: string;
   orphan: string;
   copy: string;
+  /** 一处**真 bug** 的实现（`round(1.005, 2)` 得到 1）：截图脚本拿它演示"真修一处 + 机械复核"。 */
+  round: string;
 }
 
 const write = (path: string, content: string) => writeFileSync(path, content);
@@ -39,6 +45,7 @@ export function makeAnalysisFixture(): AnalysisFixture {
   const mapTwo = join(srcDir, 'maps-two.ts');
   const orphan = join(srcDir, 'orphan.ts');
   const copy = join(srcDir, 'copy-of-orphan.ts');
+  const round = join(srcDir, 'round.mjs');
 
   write(a, "import { b } from './b.js';\nexport const a = 1;\nexport function useB() {\n  return b;\n}\n");
   write(b, "import { a } from './a.js';\nexport const b = 2;\nexport function useA() {\n  return a;\n}\nexport const helper = () => a + b;\n");
@@ -50,8 +57,11 @@ export function makeAnalysisFixture(): AnalysisFixture {
   write(join(srcDir, 'single-two.ts'), "export const KEYS = { one: '1', two: '2', three: '3', four: '5' };\n");
   write(orphan, 'export function nobodyUsesThis() {\n  return 1;\n}\n');
   write(copy, 'export function nobodyUsesThis() {\n  return 1;\n}\n');
+  // 一处真 bug（实现错误方向）：二进制里 1.005 是 1.00499…，乘除 + Math.round 会舍向 1。
+  // 截图脚本会把这里改成十进制安全写法，再重跑命令演示"机械复核"（输出变了就是已修复）。
+  write(round, 'export function round(value, digits) {\n  return Math.round(value * 10 ** digits) / 10 ** digits;\n}\n');
   write(join(testDir, 'a.test.ts'), "import assert from 'node:assert/strict';\nimport test from 'node:test';\ntest('a', async () => {\n  const { a } = await import('../src/a.js');\n  assert.equal(a, 1);\n});\n");
   write(join(testDir, 'empty.test.ts'), "import test from 'node:test';\ntest('empty', () => {});\n");
 
-  return { root, srcDir, a, b, mapOne, mapTwo, orphan, copy };
+  return { root, srcDir, a, b, mapOne, mapTwo, orphan, copy, round };
 }

@@ -27,23 +27,8 @@ export function absorbChildResult(run: Run, task: Task, structured: unknown): { 
   const summary = typeof payload.summary === 'string' ? payload.summary.slice(0, 400) : undefined;
   const commands = Array.isArray(payload.commandsRun) ? payload.commandsRun : [];
 
-  const evidenceIds: string[] = [];
-  for (const entry of commands) {
-    if (!entry || typeof entry !== 'object') continue;
-    const record = entry as { command?: unknown; output?: unknown; exitCode?: unknown };
-    const command = typeof record.command === 'string' ? record.command.trim() : '';
-    const output = typeof record.output === 'string' ? record.output : '';
-    if (!command && !output) continue;
-    const evidence = recordEvidence(run, {
-      command,
-      output,
-      ...(typeof record.exitCode === 'number' ? { exitCode: record.exitCode } : {}),
-      source: task.id,
-    });
-    evidenceIds.push(evidence.id);
-    task.evidenceIds.push(evidence.id);
-  }
-  task.commandsRun = commands.length;
+  const evidenceIds = archiveCommands(run, task, commands);
+  task.commandsRun = countCommands(commands);
 
   const findings = Array.isArray(payload.findings) ? payload.findings : [];
   const findingIds: string[] = [];
@@ -52,8 +37,11 @@ export function absorbChildResult(run: Run, task: Task, structured: unknown): { 
     const record = entry as Record<string, unknown>;
     const kind = FINDING_KINDS.includes(record.kind as FindingKind) ? (record.kind as FindingKind) : 'risk';
     const severity = SEVERITIES.includes(record.severity as Severity) ? (record.severity as Severity) : 'minor';
+    // `evidenceIndex` 指的是**子代理自己 commandsRun 数组里的第几条**。中间只要有一条空记录被跳过，
+    // "有效证据数组"的下标就和它对不上了——有命令有输出的发现会被错指、甚至落空降级成"仅静态"。
     const index = typeof record.evidenceIndex === 'number' ? record.evidenceIndex : -1;
-    const own = index >= 0 && index < evidenceIds.length ? [evidenceIds[index]!] : [];
+    const pointed = index >= 0 && index < evidenceIds.length ? evidenceIds[index] : undefined;
+    const own = pointed ? [pointed] : [];
     const observed = typeof record.observed === 'string' ? record.observed : undefined;
     try {
       const { finding } = recordFinding(run, {
@@ -82,6 +70,36 @@ export function absorbChildResult(run: Run, task: Task, structured: unknown): { 
 }
 
 /**
+ * 把子代理自报的命令归档成证据，返回**与它自报顺序一一对应**的下标表。
+ *
+ * 两条路（探针 / 复核）共用这一份：从前是一模一样的 18 行各写一遍，改一处漏一处。
+ * 返回的是"按下标的证据 id"而不是"有效证据的列表"，因为发现是用 `evidenceIndex` 指过来的——
+ * 下标必须对得上，否则它会指到别人的证据上（或落空，被降级成"仅静态"）。
+ */
+function archiveCommands(run: Run, task: Task, commands: unknown[]): (string | undefined)[] {
+  const byIndex: (string | undefined)[] = [];
+  for (const entry of commands) {
+    const record = entry && typeof entry === 'object' ? (entry as { command?: unknown; output?: unknown; exitCode?: unknown }) : undefined;
+    const command = typeof record?.command === 'string' ? record.command.trim() : '';
+    const output = typeof record?.output === 'string' ? record.output : '';
+    // 空记录（没命令也没输出）照样占一个下标：占位是 `undefined`，不是"跳过"。
+    if (!command && !output) {
+      byIndex.push(undefined);
+      continue;
+    }
+    const evidence = recordEvidence(run, {
+      command,
+      output,
+      ...(typeof record?.exitCode === 'number' ? { exitCode: record.exitCode } : {}),
+      source: task.id,
+    });
+    byIndex.push(evidence.id);
+    task.evidenceIds.push(evidence.id);
+  }
+  return byIndex;
+}
+
+/**
  * 回收**复核任务**的结果：只写待检查清单，**不产生发现**。
  *
  * 三条防线保证"复核不提新问题"：
@@ -92,31 +110,33 @@ export function absorbChildResult(run: Run, task: Task, structured: unknown): { 
 export function absorbCheckResult(run: Run, task: Task, structured: unknown): { findingIds: string[]; summary?: string } {
   const payload = (structured ?? {}) as { findingId?: unknown; status?: unknown; note?: unknown; commandsRun?: unknown };
   const commands = Array.isArray(payload.commandsRun) ? payload.commandsRun : [];
-  const evidenceIds: string[] = [];
-  for (const entry of commands) {
-    if (!entry || typeof entry !== 'object') continue;
-    const record = entry as { command?: unknown; output?: unknown; exitCode?: unknown };
-    const command = typeof record.command === 'string' ? record.command.trim() : '';
-    const output = typeof record.output === 'string' ? record.output : '';
-    if (!command && !output) continue;
-    const evidence = recordEvidence(run, {
-      command,
-      output,
-      ...(typeof record.exitCode === 'number' ? { exitCode: record.exitCode } : {}),
-      source: task.id,
-    });
-    evidenceIds.push(evidence.id);
-    task.evidenceIds.push(evidence.id);
-  }
-  task.commandsRun = commands.length;
+  // 复核结论只挂**真的归档成功**的那些证据（占位不算）。
+  const evidenceIds = archiveCommands(run, task, commands).filter((id): id is string => id !== undefined);
+  task.commandsRun = countCommands(commands);
 
-  const status: CheckStatus = (['fixed', 'unfixed', 'unclear'] as const).includes(payload.status as CheckStatus) ? (payload.status as CheckStatus) : 'unclear';
+  // 四种种结论都收：obsolete（场景已变）也是"验过了"，只是结论是"原判据不存在"（见 dispatch/check.ts）。
+  const status: CheckStatus = (['fixed', 'unfixed', 'unclear', 'obsolete'] as const).includes(payload.status as CheckStatus) ? (payload.status as CheckStatus) : 'unclear';
   const note = typeof payload.note === 'string' ? payload.note.slice(0, 400) : undefined;
   if (typeof payload.findingId === 'string' && payload.findingId !== task.checkOf) {
     pushEvent(run, 'note', `复核任务「${task.label}」回的 findingId 与它负责的那条对不上，按它负责的那条记录`, { task: task.id });
   }
   if (task.checkOf) recordCheckResult(run, task.checkOf, { status, ...(note ? { note } : {}), evidenceIds, taskId: task.id });
 
-  const label = status === 'fixed' ? '已修复' : status === 'unfixed' ? '仍未修复' : '说不清';
+  const label = status === 'fixed' ? '已修复' : status === 'unfixed' ? '仍未修复' : status === 'obsolete' ? '场景已变' : '说不清';
   return { findingIds: [], summary: `${label}${note ? `：${note}` : ''}` };
+}
+
+/**
+ * 自报的命令条数：**只数真的带了命令的记录**。
+ *
+ * 空占位（没命令也没输出）是契约里常见的填充，它不是"跑过的命令"。从前按数组长度算，
+ * 报告抬头那句"累计执行 N 条命令"会被 10 条空占位抬到 10，而证据附录里 0 条——数字必须能被别人复算。
+ */
+function countCommands(commands: unknown[]): number {
+  let count = 0;
+  for (const entry of commands) {
+    const record = entry && typeof entry === 'object' ? (entry as { command?: unknown }) : undefined;
+    if (typeof record?.command === 'string' && record.command.trim()) count += 1;
+  }
+  return count;
 }

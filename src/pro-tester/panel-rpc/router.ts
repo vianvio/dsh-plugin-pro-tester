@@ -6,7 +6,9 @@
  */
 import { panelHandlers, type HandlerDeps } from './handlers.js';
 
-export { PANEL_ENDPOINTS } from './handlers.js';
+/** 端点清单只有一份，住在 domain（客户端半与宿主半都读它，见 `domain/panel-endpoints.ts`）。 */
+export { PANEL_ENDPOINTS } from '../domain/panel-endpoints.js';
+export type { PanelEndpoint } from '../domain/panel-endpoints.js';
 
 export interface PanelReply {
   ok: boolean;

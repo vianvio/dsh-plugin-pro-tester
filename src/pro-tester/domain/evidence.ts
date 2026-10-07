@@ -37,11 +37,13 @@ export function evidenceLevelOf(input: EvidenceInput): EvidenceLevel {
 /**
  * 一条证据在判据上算不算"决定性"的：有命令、有输出。
  *
- * 记录发现时同时看两处证据——这次新带的、和此前归档后引用的（并行分派那条路），
- * 用的是**同一个判据**，否则"引用式证据"会被误判成仅静态。
+ * 记录发现时同时看两处证据——这次新带的、和此前归档后引用的（并行分派那条路）。
+ * **就是 `evidenceLevelOf` 那一条判据**，这里只是按"挑支撑证据"的语气给它一个名字：
+ * 从前两处各写一遍（一行三元 vs 一行 `&&`），靠注释维持一致——今天等价，但改单边就会分叉，
+ * 而且 `isDecisive` 那版遇到缺字段会直接抛。现在两者是同一份实现，`test/domain.test.ts` 逐例对拍。
  */
-export function isDecisive(evidence: Pick<Evidence, 'command' | 'output'>): boolean {
-  return evidence.command.trim().length > 0 && evidence.output.trim().length > 0;
+export function isDecisive(evidence: { command?: string; output?: string }): boolean {
+  return evidenceLevelOf(evidence) === 'verified';
 }
 
 /**

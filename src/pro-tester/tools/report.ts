@@ -7,10 +7,9 @@
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { markReported, pushEvent } from '../persistence/mutations.js';
 import { renderReport } from '../reporting/markdown.js';
-import { requireRun, text, type ToolDeps } from './shared.js';
+import { requireRun, sessionOf, text, type ToolDeps, type ToolExec } from './shared.js';
 
 export function reportTool(deps: ToolDeps) {
-  const { store } = deps;
   return defineTool({
     name: 'tester_report',
     description:
@@ -18,7 +17,8 @@ export function reportTool(deps: ToolDeps) {
     parameters: {},
     output: text,
     isConcurrencySafe: () => true,
-    async execute() {
+    async execute(_args: unknown, exec: ToolExec) {
+      const store = deps.storeFor(sessionOf(exec));
       await requireRun(store);
       return store.mutate((current) => {
         markReported(current);

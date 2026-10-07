@@ -5,6 +5,8 @@
  * 定时器与 live 标志是最容易出错的地方——它们值得被单独读、单独测。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { hasActiveTasks } from '../domain/run.js';
+import type { PanelEndpoint } from '../domain/panel-endpoints.js';
 import type { Call, PanelState, RepoScan } from './types.js';
 
 /** 有探针在跑时刷得更快：面板的价值就在于"现在在发生什么"。 */
@@ -16,11 +18,12 @@ export interface RunState {
   error: string;
   busy: boolean;
   refresh: () => Promise<void>;
-  act: (endpoint: string, payload?: unknown) => Promise<void>;
+  /** 动作的返回值（端点回什么就给什么）：面板要用它显示"这次到底成没成"。 */
+  act: (endpoint: PanelEndpoint, payload?: unknown) => Promise<any>;
   setError: (message: string) => void;
 }
 
-export function useRunState(call: Call, initial: PanelState | null): RunState {
+export function useRunState(call: Call, sessionId: string | undefined, initial: PanelState | null): RunState {
   const [state, setState] = useState<PanelState | null>(initial);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -28,7 +31,8 @@ export function useRunState(call: Call, initial: PanelState | null): RunState {
 
   const refresh = useCallback(async () => {
     try {
-      const next = (await call('pro-tester/state')) as PanelState;
+      // **每次轮询都带当前会话 id**：状态是按会话隔离的，不带就会读到别的会话那份。
+      const next = (await call('pro-tester/state', { sessionId })) as PanelState;
       if (live.current) {
         setState(next);
         setError('');
@@ -36,12 +40,12 @@ export function useRunState(call: Call, initial: PanelState | null): RunState {
     } catch (failure) {
       if (live.current) setError(failure instanceof Error ? failure.message : String(failure));
     }
-  }, [call]);
+  }, [call, sessionId]);
 
   useEffect(() => {
     live.current = true;
     void refresh();
-    const running = state?.run?.tasks.some((task) => task.state === 'running' || task.state === 'queued');
+    const running = state?.run ? hasActiveTasks(state.run) : false;
     const timer = setInterval(() => void refresh(), running ? RUNNING_POLL_MS : IDLE_POLL_MS);
     return () => {
       live.current = false;
@@ -49,15 +53,22 @@ export function useRunState(call: Call, initial: PanelState | null): RunState {
     };
   }, [refresh, state?.run?.tasks]);
 
-  /** 一个动作：调端点 → 立刻刷新（面板要马上反映这次动作的结果）。 */
+  /**
+   * 一个动作：调端点 → 立刻刷新（面板要马上反映这次动作的结果）。
+   *
+   * **返回值照原样给出**：端点有时会在数据里带上"这件事成没成"（比如新建之后那次自动开跑），
+   * 面板要能把它显示出来，而不是只能靠页面上的其它痕迹猜。
+   */
   const act = useCallback(
-    async (endpoint: string, payload?: unknown) => {
+    async (endpoint: PanelEndpoint, payload?: unknown) => {
       setBusy(true);
       try {
-        await call(endpoint, payload);
+        const value = await call(endpoint, payload);
         await refresh();
+        return value;
       } catch (failure) {
         setError(failure instanceof Error ? failure.message : String(failure));
+        return undefined;
       } finally {
         setBusy(false);
       }
@@ -66,25 +77,6 @@ export function useRunState(call: Call, initial: PanelState | null): RunState {
   );
 
   return { state, error, busy, refresh, act, setError };
-}
-
-/** 报告：切到"报告"页签或 run 更新时重新生成（报告是渲染出来的，不是存下来的静态文本）。 */
-export function useReport(call: Call, active: boolean, updatedAt: number | undefined, onError: (message: string) => void, initial = '') {
-  const [report, setReport] = useState(initial);
-  const load = useCallback(async () => {
-    try {
-      const value = (await call('pro-tester/report')) as { report: string };
-      setReport(value.report);
-    } catch (failure) {
-      onError(failure instanceof Error ? failure.message : String(failure));
-    }
-  }, [call, onError]);
-
-  useEffect(() => {
-    if (active) void load();
-  }, [active, load, updatedAt]);
-
-  return { report, reload: load };
 }
 
 export interface ReposState {

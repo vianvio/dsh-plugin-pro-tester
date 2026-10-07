@@ -25,6 +25,7 @@
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && npm test",
     "prepare": "node build.mjs",
+    "install:desktop": "node scripts/install-desktop.mjs",
     "screenshots": "node --import tsx scripts/screenshots.mjs"
   },
   "keywords": [

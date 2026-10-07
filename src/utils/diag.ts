@@ -1,4 +1,4 @@
-// vendored：从共享仓库 plugin-shared 复制进来的最小集合；出处与同步方式见 src/utils/README.md
+// vendored：plugin-shared | 同步锚点与基线校验和见 src/utils/VENDOR.json（改了这里先同步、再更新基线）
 /**
  * 诊断日志：关键路径都留痕，出事时用一个 id 把整台机器的现场拉回来。
  *
@@ -48,8 +48,13 @@ const MAX_ENTRIES = 2000;
  */
 export function redactSecrets(text: string): string {
   return text
-    .replace(/((?:password|sharedSecret|apiKey|token|secret)"?\s*[:=]\s*"?)([^"\s,}]{4,})/gi, '$1<redacted>')
+    // **先处理 Bearer**：`authorization: Bearer <token>` 里如果先跑 key 规则，`Bearer` 这个词会被
+    // 当成"值"吃掉，后面那句 Bearer 规则就再也匹配不到，**令牌反而原样留下**。
     .replace(/\bBearer\s+[A-Za-z0-9._-]{8,}/gi, 'Bearer <redacted>')
+    // key 名要连变形一起认：`x-api-key`、`api_key`、`apikey`、`access_token`、`authorization`
+    // 都是同一种东西的不同拼法。判据不写在调用点，只在这里——它是**兜底**，而兜底漏一种写法
+    // 就等于没兜（真发现：`curl -H "x-api-key: …"` 原样进了报告）。
+    .replace(/([\w-]*(?:password|passwd|api[-_]?key|authorization|credential|token|secret)[\w-]*"?[ \t]*[:=][ \t]*"?)([^"\s,}]{4,})/gi, '$1<redacted>')
     .replace(/\bendpoint_[A-Za-z0-9._-]{8,}\b/g, 'endpoint_<redacted>')
     .replace(/(sup_[a-z0-9]{6,32})/g, (match) => match) // 供给 id 是公开标识，留着好对账
     .replace(/(dsh-auth-[A-Za-z0-9]+=[^\s;]+)/g, 'dsh-auth-<redacted>');
@@ -68,8 +73,12 @@ export class DiagLog {
     this.entries.push(entry);
     if (this.entries.length > MAX_ENTRIES) this.entries.splice(0, this.entries.length - MAX_ENTRIES);
     // 控制台那一份保持在：应用日志（DSH Desktop 自己的日志文件）是另一个入口，两边都要有。
+    // **级别走对应的 console 通道**（error → console.error、warn → console.warn、info → console.info）：
+    // 从前三条都写 console.warn，级别只存在于内存条目里，出了进程就只剩一个字符，下游没法按级别分流。
     const line = redactSecrets(`[${this.source}] ${scope}: ${message}${data ? ` ${JSON.stringify(data)}` : ''}`);
-    if (level === 'error') console.warn(`✖ ${line}`); else if (level === 'warn') console.warn(`⚠ ${line}`); else console.warn(line);
+    if (level === 'error') console.error(`✖ ${line}`);
+    else if (level === 'warn') console.warn(`⚠ ${line}`);
+    else console.info(line);
     return entry;
   }
   info(scope: string, message: string, data?: Record<string, unknown>) { return this.push('info', scope, message, data); }

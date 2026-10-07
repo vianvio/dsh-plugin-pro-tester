@@ -5,6 +5,7 @@
  * 这也是报告里"这条发现属于哪次改动"的凭据来源。
  */
 import type { ReactNode } from 'react';
+import { card, secondaryButton } from './parts.js';
 import { COLORS } from './theme.js';
 import { selectionKey, type RepoScan, type Selection } from './types.js';
 
@@ -52,14 +53,14 @@ export function RepoPicker(props: RepoPickerProps) {
             清空选择（{selections.length}）
           </button>
         )}
-        <button type="button" onClick={onLoadRepos} style={{ background: 'transparent', border: `1px solid #ffffff33`, color: COLORS.muted, borderRadius: 6, padding: '2px 8px', fontSize: 11, cursor: 'pointer' }}>
+        <button type="button" onClick={onLoadRepos} style={secondaryButton}>
           重新读
         </button>
       </div>
       {reposError && <div style={{ marginTop: 6, color: COLORS.bad, fontSize: 11 }}>{reposError}</div>}
       {repos?.length === 0 && <div style={{ marginTop: 8, color: COLORS.muted, fontSize: 11 }}>这个工作区里没找到 git 仓库。可以改用「按描述」。</div>}
       {repos?.map((repo) => (
-        <div key={repo.root} style={{ border: `1px solid #ffffff1a`, borderRadius: 8, padding: 8, marginTop: 8, background: '#ffffff08' }}>
+        <div key={repo.root} style={card}>
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
             <strong style={{ fontSize: 12 }}>{repo.name}</strong>
             <span style={{ color: COLORS.muted, fontSize: 11 }}>{repo.branch ? `当前 ${repo.branch}` : 'detached HEAD'}</span>

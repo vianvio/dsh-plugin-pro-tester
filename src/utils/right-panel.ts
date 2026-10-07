@@ -1,4 +1,4 @@
-// vendored：从共享仓库 plugin-shared 复制进来的最小集合；出处与同步方式见 src/utils/README.md
+// vendored：plugin-shared | 同步锚点与基线校验和见 src/utils/VENDOR.json（改了这里先同步、再更新基线）
 /**
  * 让出右侧栏——mesh 面板和 DSH 自己的右侧内容抢的是同一列，进场前必须先让位。
  *

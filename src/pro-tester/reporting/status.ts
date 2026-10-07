@@ -2,20 +2,35 @@
  * 给模型看的紧凑状态：不塞整篇报告，只给"现在什么状态、下一步做什么"。
  *
  * `nextActions` 把方法论变成可执行的建议——否则模型得自己回忆流程，而"回忆"经常变成跳步。
+ *
+ * `tasks` 给的是**每个方向的最新一次**（`latestAttempts`）：重跑过的方向不该在状态里出现两遍
+ * （那会让模型以为同一个方向有两个探针在跑）。完整历史在报告的过程一节。
  */
 import { scorecard } from '../domain/finding.js';
 import { checklistStats } from '../domain/checklist.js';
+import { planStats } from '../domain/plan.js';
+import { hasActiveTasks, latestAttempts } from '../domain/run.js';
 import { clusterFindings, strategySummary } from './cluster.js';
 import type { Run } from '../domain/types.js';
 
 export function renderStatus(run: Run | null): string {
   if (!run) return JSON.stringify({ run: null, note: '还没有 run。用 tester_run 开一个（面板上也能新建）。' }, null, 2);
   const cards = scorecard(run);
+  const attempts = latestAttempts(run);
   return JSON.stringify(
     {
       run: { id: run.id, title: run.title, phase: run.phase, scope: run.scope },
       scorecard: cards,
-      tasks: run.tasks.map((task) => ({ id: task.id, label: task.label, area: task.area, state: task.state, commandsRun: task.commandsRun, findings: task.findingIds.length, ...(task.error ? { error: task.error } : {}) })),
+      tasks: attempts.map(({ task, attempts: times }) => ({
+        id: task.id,
+        label: task.label,
+        area: task.area,
+        state: task.state,
+        commandsRun: task.commandsRun,
+        findings: task.findingIds.length,
+        ...(times > 1 ? { attempts: times } : {}),
+        ...(task.error ? { error: task.error } : {}),
+      })),
       findings: run.findings.map((finding) => ({
         id: finding.id,
         title: finding.title,
@@ -26,7 +41,7 @@ export function renderStatus(run: Run | null): string {
         evidenceLevel: finding.evidenceLevel,
         evidence: finding.evidenceIds.length,
       })),
-      plan: { unit: run.plan.unit.length, e2e: run.plan.e2e.length },
+      plan: planStats(run),
       // 待检查清单：模型看状态时就该知道"还有几条没修、几条没复核"。
       checklist: checklistStats(run),
       // 跨方向汇总：模型看状态时就该知道"哪一处被多个方向同时点到"。
@@ -52,10 +67,11 @@ export function nextActions(run: Run): string[] {
   const cards = scorecard(run);
   const actions: string[] = [];
   if (!run.tasks.length) actions.push('还没有派过探针：直接 tester_dispatch（默认把全部方向并行放出去）；只有明确只想看某几块时才用 strategies 收窄。');
-  if (run.tasks.some((task) => task.state === 'running' || task.state === 'queued')) actions.push('有探针在跑：用 tester_status 或右侧面板看进度，等它们回收。');
-  const uncovered = strategySummary(run).filter((item) => item.strategy !== '(custom)' && !item.covered);
-  if (uncovered.length) actions.push(`还没跑的方向：${uncovered.map((item) => item.label).join('、')}——补派一次 tester_dispatch 就能覆盖；报告里会把它们标成"未跑"。`);
-  if (cards.static > 0 && cards.verified === 0) actions.push(`目前 ${cards.static} 条全是"仅静态"：挑最有价值的一条，构造输入真的跑一遍，把它变成可复现的。`);
+  if (hasActiveTasks(run)) actions.push('有探针正在执行：用 tester_status 或右侧面板看进度，等它们回收。');
+  // 自定义探针/宿主不是分析方向（`custom` 标记，见 reporting/cluster.ts）：不该出现在"还没执行的方向"里。
+  const uncovered = strategySummary(run).filter((item) => !item.custom && !item.covered);
+  if (uncovered.length) actions.push(`还没执行的方向：${uncovered.map((item) => item.label).join('、')}——补派一次 tester_dispatch 就能覆盖；报告里会把它们标成"未执行"。`);
+  if (cards.static > 0 && cards.verified === 0) actions.push(`目前 ${cards.static} 条全是"仅静态"：挑最有价值的一条，构造输入实际执行一遍，把它变成可复现的。`);
   if (cards.static > cards.verified) actions.push('"仅静态"比"已验证"多：继续验证，别急着写报告。');
   if (run.findings.some((finding) => !finding.test)) actions.push('有发现还没写"能抓住它的测试"：缺了这一条，改完还会回来。');
   // 待检查清单：修复与复核是两件事——复核只按当时的证据重新跑一遍。
@@ -63,7 +79,12 @@ export function nextActions(run: Run): string[] {
   if (checks.unfixed > 0) actions.push(`有 ${checks.unfixed} 条复核为"仍未修复"：继续修，修完再复核。`);
   if (checks.open > 0) actions.push(`还有 ${checks.open} 条待检查项没复核：用 tester_dispatch({checks:[…]}) 复核（只回答每条还在不在，不产生新发现），面板上也有「校验完成情况」。`);
   if (checks.unclear > 0) actions.push(`有 ${checks.unclear} 条复核为"说不清"：复核者拿不准——要么补一个可执行的检查，要么人工看一眼。`);
-  if (!run.plan.unit.length || !run.plan.e2e.length) actions.push('测试方案还没记全：用 tester_plan 补单测与端到端各若干条。');
+  if (checks.obsolete > 0) actions.push(`有 ${checks.obsolete} 条复核为"场景已变"：修复/重构后原判据已经不存在，清单不再追它们（每条的原因写在复核说明里）。`);
+  const plans = planStats(run);
+  if (!plans.unit || !plans.e2e) actions.push('测试方案还没记全：用 tester_plan 补单测与端到端各若干条（每条都要带**可执行的测试用例代码**，不是描述）。');
+  else if (plans.runnable < plans.unit + plans.e2e) actions.push(`方案里有 ${plans.unit + plans.e2e - plans.runnable} 条还只是描述（没有代码，跑不了）：补上用例代码，或在面板「方案」页签上逐条点「运行」看结论。`);
+  else if (plans.ran < plans.runnable) actions.push(`方案里有 ${plans.runnable - plans.ran} 条尚未执行：面板「方案」页签上逐条点「运行」，输出会归档成证据。`);
+  if (plans.failing) actions.push(`方案里有 ${plans.failing} 条跑失败：要么用例写错了，要么实现真的没做到——按证据逐条看。`);
   if (cards.verified > 0 && run.plan.unit.length && run.plan.e2e.length) actions.push('材料齐了：用 tester_report 出报告（面板的"报告"页同一份）。');
   return actions;
 }

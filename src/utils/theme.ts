@@ -1,4 +1,4 @@
-// vendored：从共享仓库 plugin-shared 复制进来的最小集合；出处与同步方式见 src/utils/README.md
+// vendored：plugin-shared | 同步锚点与基线校验和见 src/utils/VENDOR.json（改了这里先同步、再更新基线）
 /**
  * 画在 DSH 地盘上的东西，颜色只能来自两个地方之一：**DSH 的主题变量**（带备选名），或者**继承**。
  *

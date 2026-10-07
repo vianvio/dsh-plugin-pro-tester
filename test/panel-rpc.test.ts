@@ -3,27 +3,20 @@
  *
  * 端点一律返回**纯数据**（`{ok, value}`），面板不做推导；清单只有一份（`PANEL_ENDPOINTS`），
  * 这里顺带钉住"清单里的每一个都真的能路由到"。
+ *
+ * 派探针那条路（新建即开跑 / 重跑 / 派不出去）在 `panel-probes.test.ts`——依赖同一份 `panelDeps`。
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { panelDeps as deps } from './helpers/panel-deps.js';
 import { scratchPath } from './helpers/scratch.js';
 import { makeRepo } from './helpers/git-repo.js';
-import { fakeSubagents } from './helpers/subagents.js';
-import { makeAnalysisFixture } from './helpers/analysis-fixture.js';
+import { fakeParent, fakeSubagents } from './helpers/subagents.js';
 import { handlePanelEndpoint, PANEL_ENDPOINTS } from '../src/pro-tester/panel-rpc/router.js';
+import { goodTesterTools } from '../src/pro-tester/tools/index.js';
+import { snapshot } from '../src/pro-tester/persistence/run-store.js';
 import { RunStore } from '../src/pro-tester/persistence/run-store.js';
 import { recordFinding } from '../src/pro-tester/persistence/mutations.js';
-
-const deps = (name: string) => {
-  const store = new RunStore(scratchPath(`panel-${name}.json`));
-  return {
-    store,
-    subagents: { list: () => ['spawn'], start: async () => { throw new Error('x'); } },
-    log: () => undefined,
-    // 「开始修复」的投递口：默认假装投递成功；要验失败路径的测试自己换掉它。
-    notifyMainSession: () => ({ ok: true as const }),
-  };
-};
 
 test('面板端点：读状态、新建、出报告、清空，且都只回数据', async () => {
   const d = deps('basic');
@@ -63,6 +56,7 @@ test('面板端点：读状态、新建、出报告、清空，且都只回数�
 
 test('端点清单只有一份：列出来的每一个都能路由到（且面板不认识的会被拒）', async () => {
   const d = deps('contract');
+  (d as { runPlan?: unknown }).runPlan = async () => ({ ok: true, exitCode: 0, command: 'node --test x', evidenceId: 'ev_x', output: 'ok' }); // 执行面由宿主注入：这里只证明端点路由得通
   // 先跑不依赖内容的那些端点。
   for (const [endpoint, body] of [
     ['pro-tester/state', {}],
@@ -100,12 +94,14 @@ test('端点清单只有一份：列出来的每一个都能路由到（且面�
   assert.deepEqual([...PANEL_ENDPOINTS].sort(), [
     'pro-tester/clear',
     'pro-tester/detail',
+    'pro-tester/diagnostics',
     'pro-tester/dismiss',
     'pro-tester/dispatch',
     'pro-tester/fix',
     'pro-tester/new',
     'pro-tester/report',
     'pro-tester/repos',
+    'pro-tester/run-plan',
     'pro-tester/state',
     'pro-tester/verify',
   ]);
@@ -135,7 +131,7 @@ test('复核：只回答每条还在不在，写进清单、不产生新发现',
     structured: { findingId: 'ignored-on-purpose', status: 'still-here', note: '还是坏的', commandsRun: [{ command: 'node probe.mjs', output: 'still broken', exitCode: 1 }] },
   }));
   const store = new RunStore(scratchPath('panel-verify.json'));
-  const depsWithSeam = { store, subagents: fake.seam, log: () => undefined, notifyMainSession: () => ({ ok: true as const }) };
+  const depsWithSeam = { store, storeFor: () => store, subagents: fake.seam, log: () => undefined, notifyMainSession: () => ({ ok: true as const }), resolveParent: () => fakeParent() };
   await handlePanelEndpoint('pro-tester/new', { title: '复核' }, depsWithSeam);
   const { finding } = recordFinding(store.current()!, {
     title: '重试次数不对',
@@ -152,10 +148,13 @@ test('复核：只回答每条还在不在，写进清单、不产生新发现',
   const reply = await handlePanelEndpoint('pro-tester/verify', { ids: [finding.id] }, depsWithSeam);
   assert.equal(reply.ok, true, reply.error?.message ?? '');
   // 复核在后台跑：等它落状态（最多 ~1 秒）。
-  for (let tick = 0; tick < 100 && store.current()!.tasks[0]!.state !== 'ok'; tick += 1) await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.ok(fake.prompts[0]?.includes('不要提出新问题'), '复核提示词必须写明不提新问题');
+  const checkTaskOf = () => store.current()!.tasks.find((task) => task.checkOf === finding.id);
+  for (let tick = 0; tick < 100 && checkTaskOf()?.state !== 'ok'; tick += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+  // 复核那条提示词在自动开跑的那几个探针后面（并发下顺序不保证，按内容找）。
+  assert.ok(fake.prompts.some((prompt) => prompt.includes('不要提出新问题')), '复核提示词必须写明不提新问题');
+  assert.equal(fake.prompts.filter((prompt) => prompt.includes('不要提出新问题')).length, 1, '复核提示词只该有一条');
 
-  const checkTask = store.current()!.tasks[0]!;
+  const checkTask = checkTaskOf()!;
   assert.equal(checkTask.checkOf, finding.id);
   assert.equal(store.current()!.findings.length, 1, '复核不产生新发现');
   // 状态写错（still-here 不是合法值）→ 落成 unclear，而不是猜。
@@ -188,6 +187,14 @@ test('开始修复：把待检查项投进会话；投不出去就如实报错',
   assert.match(sent[0]!.text, /切换后没有附交接块/);
   assert.match(sent[0]!.text, /handoff\.ts:120/);
   assert.match(sent[0]!.text, /不要自己宣布通过/);
+  // 这条消息是给模型的工单：复核怎么走是用户在面板上的操作，不该塞进模型的任务里；也不用 markdown
+  // （它以纯文本呈现，星号会原样显示出来）。
+  assert.doesNotMatch(sent[0]!.text, /复核由/);
+  assert.doesNotMatch(sent[0]!.text, /\*\*/);
+  // 面板要据实显示"投进去之后主对话会不会立刻开始"（`inject` 不唤醒）。
+  assert.deepEqual(reply.value, { injected: true, items: 1, woke: true });
+  const noWake = { ...d, notifyMainSession: () => ({ ok: true as const, woke: false }) };
+  assert.deepEqual((await handlePanelEndpoint('pro-tester/fix', {}, noWake)).value, { injected: true, items: 1, woke: false });
 
   // 投递口失败：错误如实冒出来。
   const failing = { ...d, notifyMainSession: () => ({ ok: false as const, reason: '主对话不在内存里' }) };
@@ -196,34 +203,12 @@ test('开始修复：把待检查项投进会话；投不出去就如实报错',
   assert.match(failed.error?.message ?? '', /主对话不在内存里/);
 });
 
-test('面板也能派探针：按选中的方向分派，与工具走同一条 dispatch', async () => {
-  const fixture = makeAnalysisFixture();
-  const fake = fakeSubagents(() => ({ structured: { summary: 'ok', commandsRun: [{ command: 'echo hi', output: 'hi' }], findings: [] } }));
-  const store = new RunStore(scratchPath('panel-dispatch.json'));
-  const d = { store, subagents: fake.seam, log: () => undefined };
-
-  const created = await handlePanelEndpoint('pro-tester/new', { title: '面板派', paths: [fixture.srcDir], strategies: ['duplication'] }, d);
-  assert.deepEqual((created.value as { run: { scope: { strategies: string[] } } }).run.scope.strategies, ['duplication'], '新建时选的方向要存进 run');
-
-  const reply = await handlePanelEndpoint('pro-tester/dispatch', { strategies: ['duplication'] }, d);
-  assert.equal(reply.ok, true, reply.error?.message ?? '');
-  assert.equal((reply.value as { started: unknown[] }).started.length, 1);
-  assert.equal(store.current()!.tasks[0]!.strategy, 'duplication');
-  assert.ok(store.current()!.evidence.some((item) => item.source === 'facts:duplication'), '事实照常归档');
-});
-
-test('面板派探针：没有 run / 不能并行时如实报错，不假装成功', async () => {
-  const empty = deps('panel-dispatch-empty');
-  const noRun = await handlePanelEndpoint('pro-tester/dispatch', {}, empty);
-  assert.equal(noRun.ok, false);
-  assert.match(noRun.error?.message ?? '', /还没有 run/);
-
-  const created = await handlePanelEndpoint('pro-tester/new', { title: '没有并行' }, empty);
-  assert.equal(created.ok, true);
-  const withoutSeam = { store: empty.store, subagents: undefined, log: () => undefined };
-  const reply = await handlePanelEndpoint('pro-tester/dispatch', { strategies: ['architecture'] }, withoutSeam);
-  assert.equal(reply.ok, false);
-  assert.match(reply.error?.message ?? '', /subagents/);
+test('未知方向：面板与工具一样**拒**（不静默丢，也不留半份 run）', async () => {
+  const d = deps('unknown-strategy');
+  const reply = await handlePanelEndpoint('pro-tester/new', { title: '未知方向', strategies: ['duplication', '不存在的方向'] }, d);
+  assert.equal(reply.ok, false, '静默过滤会让"这次没收窄"变成一句看不出来的谎');
+  assert.match(reply.error?.message ?? '', /没有登记这些分析方向：不存在的方向/);
+  assert.equal(d.store.current(), null, '拒了就不该留下半份 run');
 });
 
 test('两种入口：选了提交记录走 git，否则走描述（描述为空 = 模型自行判断）', async () => {

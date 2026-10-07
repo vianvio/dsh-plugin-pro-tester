@@ -10,9 +10,9 @@
  */
 import { readdirSync, existsSync } from 'node:fs';
 import { join, basename } from 'node:path';
-import { gitRead, message } from './exec.js';
+import { gitRead, message, mapPool, GIT_CONCURRENCY } from './exec.js';
 import { parseStatus, type RepoScan, type ScanOptions, type ScanResult } from './parse.js';
-import { SKIP_DIRS } from '../analysis/fs.js';
+import { SKIP_DIRS } from '../domain/skip-dirs.js';
 
 /** 仓库根：`cwd` 自己，或它所在的那个仓库（向上找）。`null` = 不在任何仓库里。 */
 export async function repoRootOf(cwd: string): Promise<string | null> {
@@ -47,8 +47,8 @@ export async function scanRepos(options: ScanOptions): Promise<ScanResult> {
   }
   const all = [...roots];
   const chosen = all.slice(0, maxRepos);
-  const repos: RepoScan[] = [];
-  for (const root of chosen) repos.push(await scanRepo(root, options));
+  // 仓库之间互不依赖：并发跑（带上限），总耗时接近最慢的那个仓库而不是各仓库之和（真发现 f_df50268f）。
+  const repos = await mapPool(chosen, GIT_CONCURRENCY, (root) => scanRepo(root, options));
   return { cwd: options.cwd, repos, skipped: Math.max(0, all.length - chosen.length) };
 }
 
@@ -69,47 +69,57 @@ export async function scanRepo(root: string, options: Pick<ScanOptions, 'maxComm
       base.branch = null;
     }
 
-    try {
-      base.uncommitted = parseStatus(await gitRead(root, ['status', '--porcelain']));
-    } catch (error) {
-      base.error = `git status 失败：${message(error)}`;
-    }
-
-    try {
-      // **注意**：`git branch --format` 不展开 `%x09`（`git log --format` 才会）——实测过：
-      // 用它做分隔符会得到字面量 `%x09`，于是整行列成一整块。这里用真的制表符。
-      const format = '%(refname:short)\t%(objectname:short)\t%(subject)\t%(committerdate:short)';
-      const out = await gitRead(root, ['branch', '--format=' + format, '--sort=-committerdate']);
-      const current = base.branch;
-      base.branches = out
-        .split('\n')
-        .filter(Boolean)
-        .slice(0, maxBranches)
-        .map((line) => {
-          const [name = '', objectname = '', subject = '', date = ''] = line.split('\t');
-          return { name, current: name === current, head: objectname, subject, date };
-        });
-    } catch (error) {
-      base.error = `${base.error ? `${base.error}；` : ''}git branch 失败：${message(error)}`;
-    }
-
-    try {
-      const format = '%H%x09%h%x09%s%x09%an%x09%ad%x09%D';
-      const out = await gitRead(root, ['log', `--max-count=${maxCommits}`, '--date=short', '--format=' + format]);
-      base.commits = out
-        .split('\n')
-        .filter(Boolean)
-        .map((line) => {
-          const [sha = '', short = '', subject = '', author = '', date = '', refs = ''] = line.split('\t');
-          return { sha, short, subject, author, date, ...(refs.trim() ? { refs: refs.trim() } : {}) };
-        });
-    } catch (error) {
-      // 空仓库（还没有任何提交）：这不是错误，只是没有提交可列。
-      const text = message(error);
-      if (!/does not have any commits yet|unknown revision|bad default revision/i.test(text)) {
-        base.error = `${base.error ? `${base.error}；` : ''}git log 失败：${text}`;
+    // 三条读数是独立的（status / branch / log 谁都不依赖谁）：并发跑，别一条条 await（真发现 f_df50268f）。
+    // `base.error` 的归属仍然是"这个仓库"——谁失败谁把原因拼上去（JS 单线程，拼接不会撕裂）。
+    const statusJob = (async (): Promise<void> => {
+      try {
+        base.uncommitted = parseStatus(await gitRead(root, ['status', '--porcelain']));
+      } catch (error) {
+        base.error = `git status 失败：${message(error)}`;
       }
-    }
+    })();
+
+    const branchJob = (async (): Promise<void> => {
+      try {
+        // **注意**：`git branch --format` 不展开 `%x09`（`git log --format` 才会）——实测过：
+        // 用它做分隔符会得到字面量 `%x09`，于是整行列成一整块。这里用真的制表符。
+        const format = '%(refname:short)\t%(objectname:short)\t%(subject)\t%(committerdate:short)';
+        const out = await gitRead(root, ['branch', '--format=' + format, '--sort=-committerdate']);
+        const current = base.branch;
+        base.branches = out
+          .split('\n')
+          .filter(Boolean)
+          .slice(0, maxBranches)
+          .map((line) => {
+            const [name = '', objectname = '', subject = '', date = ''] = line.split('\t');
+            return { name, current: name === current, head: objectname, subject, date };
+          });
+      } catch (error) {
+        base.error = `${base.error ? `${base.error}；` : ''}git branch 失败：${message(error)}`;
+      }
+    })();
+
+    const logJob = (async (): Promise<void> => {
+      try {
+        const format = '%H%x09%h%x09%s%x09%an%x09%ad%x09%D';
+        const out = await gitRead(root, ['log', `--max-count=${maxCommits}`, '--date=short', '--format=' + format]);
+        base.commits = out
+          .split('\n')
+          .filter(Boolean)
+          .map((line) => {
+            const [sha = '', short = '', subject = '', author = '', date = '', refs = ''] = line.split('\t');
+            return { sha, short, subject, author, date, ...(refs.trim() ? { refs: refs.trim() } : {}) };
+          });
+      } catch (error) {
+        // 空仓库（还没有任何提交）：这不是错误，只是没有提交可列。
+        const text = message(error);
+        if (!/does not have any commits yet|unknown revision|bad default revision/i.test(text)) {
+          base.error = `${base.error ? `${base.error}；` : ''}git log 失败：${text}`;
+        }
+      }
+    })();
+
+    await Promise.all([statusJob, branchJob, logJob]);
   } catch (error) {
     base.error = message(error);
   }
@@ -118,13 +128,14 @@ export async function scanRepo(root: string, options: Pick<ScanOptions, 'maxComm
 
 /** 基线分支：找第一个存在的常见主干名。找不到就交给调用方（通常退回仓库的第一个提交）。 */
 export async function baseBranchOf(root: string, candidates = ['main', 'master', 'develop', 'trunk']): Promise<string | null> {
-  for (const name of candidates) {
+  // 候选之间互不依赖：并发问，再按候选顺序取第一个存在的（语义与串行版本一致）。
+  const found = await mapPool(candidates, GIT_CONCURRENCY, async (name) => {
     try {
       await gitRead(root, ['rev-parse', '--verify', '--quiet', `refs/heads/${name}`]);
       return name;
     } catch {
-      // 试下一个
+      return null;
     }
-  }
-  return null;
+  });
+  return found.find((name): name is string => name !== null) ?? null;
 }

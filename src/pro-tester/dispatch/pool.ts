@@ -12,17 +12,20 @@
  *
  * * 一个子代理失败**不影响**其它：任务标 `failed` 并写下原因，其余照常回收。这是"并行"的实际含义。
  * * 取消：`exec.signal` 断掉时，所有在飞的子代理一起 dispose（`run.dispose()` 会取消它剩下的工作）。
+ * * **写 run 一律经过 `deps.mutate`（store 当前那一份），并按任务 id 定位**——理由与那次真事故写在
+ *   `worker.ts` 顶部：探针自己会调 `tester_status`，而它会把 store 里的 run 换成新对象。
  */
 import { describeScope, describeTargets } from '../domain/run.js';
 import { STRATEGY_IDS } from '../domain/strategy.js';
-import { collectFacts, renderFacts } from '../analysis/collect.js';
+import { collectProviderFacts, dedupeFacts, renderFacts } from '../analysis/collect.js';
+import { createSourceAccess } from '../analysis/imports.js';
 import { strategyById } from '../analysis/registry.js';
 import { scopesOfRun } from '../analysis/scope.js';
-import { pushEvent, recordEvidence, settleTask, startTask } from '../persistence/mutations.js';
-import { absorbCheckResult, absorbChildResult, extractText } from './absorb.js';
-import { buildCheckTasks, CHECK_OUTPUT_SCHEMA } from './check.js';
-import { CHILD_OUTPUT_SCHEMA, childPrompt } from './prompt.js';
+import { pushEvent, recordEvidence } from '../persistence/mutations.js';
+import { buildCheckTasks } from './check.js';
+import { childPrompt } from './prompt.js';
 import { DEFAULT_CONCURRENCY, MAX_CONCURRENCY, pickProvider } from './provider.js';
+import { createTask, runOne } from './worker.js';
 import type { Fact } from '../analysis/types.js';
 import type { Run, Task } from '../domain/types.js';
 import type { DispatchDeps, DispatchResult, DispatchTaskInput } from './seam.js';
@@ -30,53 +33,6 @@ import type { DispatchDeps, DispatchResult, DispatchTaskInput } from './seam.js'
 /** run 里带 targets 时，统一从这里取那句范围描述（分派与报告用同一份）。 */
 export function scopeTargetsText(run: Run): string {
   return run.scope.targets?.length ? describeTargets(run.scope.targets) : '';
-}
-
-/** 一条任务的执行：开子代理 → 等它回来 → 收结果 → 落状态。任何异常都变成任务的 `error`。 */
-async function runOne(deps: DispatchDeps, task: Task, provider: string): Promise<void> {
-  const { run, subagents } = deps;
-  if (!subagents) return;
-  task.state = 'running';
-  await deps.persist();
-  let child: Awaited<ReturnType<NonNullable<DispatchDeps['subagents']>['start']>> | undefined;
-  try {
-    // 复核任务走封闭契约（没有 findings 字段）；探针走发现契约。
-    child = await subagents.start(provider, {
-      label: `${run.title} · ${task.label}`.slice(0, 80),
-      prompt: [{ type: 'text', text: task.prompt }],
-      parent: deps.parent,
-      signal: deps.signal,
-      outputSchema: task.checkOf ? CHECK_OUTPUT_SCHEMA : CHILD_OUTPUT_SCHEMA,
-    });
-    const result = await child.result;
-    const structured = result.structured;
-    if (structured) {
-      const absorbed = task.checkOf ? absorbCheckResult(run, task, structured) : absorbChildResult(run, task, structured);
-      settleTask(run, task, { state: 'ok', ...absorbed });
-    } else {
-      // 没有结构化回传（子代理挂了、或没按契约回）：把它的自由文本留成一句摘要，状态记 `failed`。
-      const text = extractText(result.output);
-      settleTask(run, task, {
-        state: 'failed',
-        error: result.diagnostic ?? `子代理未按契约返回结构化结果（stopReason=${result.stopReason ?? 'unknown'}）`,
-        ...(text ? { summary: text.slice(0, 400) } : {}),
-      });
-    }
-  } catch (error) {
-    settleTask(run, task, { state: deps.signal.aborted ? 'aborted' : 'failed', error: error instanceof Error ? error.message : String(error) });
-  } finally {
-    try {
-      await child?.dispose();
-    } catch {
-      // dispose 失败没有补救动作：子代理已经不在我们的控制范围内。
-    }
-    const settled = task.state as Task['state'];
-    pushEvent(run, 'verify', `任务「${task.label}」${settled === 'ok' ? '完成' : '结束'}：${task.findingIds.length} 条发现 / ${task.commandsRun} 条命令`, {
-      task: task.id,
-      state: settled,
-    });
-    await deps.persist();
-  }
 }
 
 /**
@@ -92,6 +48,19 @@ export async function dispatch(
   input: { tasks?: DispatchTaskInput[]; strategies?: string[]; checks?: string[]; provider?: string; concurrency?: number; wait?: boolean },
 ): Promise<DispatchResult> {
   const { run, subagents } = deps;
+  /**
+   * 记一条 note：**落到 store 当前那份 run 上**（理由见 `worker.ts` 顶部）。
+   * 不抛：run 已经不在了（被重开/清空）就只留一行日志——绝不写进一份作废的副本。
+   */
+  const note = async (message: string, data?: Record<string, unknown>): Promise<void> => {
+    try {
+      await deps.mutate((current) => {
+        if (current.id === run.id) pushEvent(current, 'note', message, data);
+      });
+    } catch (error) {
+      deps.log?.('这条说明没落进 run', { message, error: error instanceof Error ? error.message : String(error) });
+    }
+  };
   if (!subagents) {
     return {
       started: [],
@@ -101,6 +70,10 @@ export async function dispatch(
       unavailable: '这台宿主没有 `subagents` 服务（DSH 没装上子代理提供方），无法并行分派。请改用单机顺序验证，或装好提供方再试。',
     };
   }
+  // 父代理是**硬前提**，不是可选件：子代理要挂到 `parent.ctx` 上，驱动还要读 `parent.options`（模型、
+  // 委派深度）。传 undefined 的后果不是"降级"，而是驱动里抛
+  // `Cannot read properties of undefined (reading 'options')`——那句话对用户毫无信息量，所以判据放在这里。
+  if (!deps.parent) return { started: [], settled: [], provider: '', concurrency: 0, unavailable: '这次调用没有可挂的父代理，子代理建不起来（子代理要挂到父代理的 ctx 上，模型与委派深度也从父代理来）。面板那条路：先打开要测的那个会话（从设置页打开时没有会话）；工具那条路：这次执行没有归属的 agent。' };
   const { provider, unavailable } = pickProvider(subagents, input.provider);
   if (!provider) return { started: [], settled: [], provider: '', concurrency: 0, ...(unavailable ? { unavailable } : {}) };
 
@@ -131,8 +104,8 @@ export async function dispatch(
     });
   }
   for (const task of tasks) if (task.strategy && !strategyById(task.strategy)) unknownStrategies.push(task.strategy);
-  if (unknownStrategies.length) pushEvent(run, 'note', `没有登记这些分析策略：${[...new Set(unknownStrategies)].join('、')}`, { unknown: [...new Set(unknownStrategies)] });
-  if (checkBuild.unknown.length) pushEvent(run, 'note', `要复核的发现找不到：${checkBuild.unknown.join('、')}`, { unknown: checkBuild.unknown });
+  if (unknownStrategies.length) await note(`没有登记这些分析策略：${[...new Set(unknownStrategies)].join('、')}`, { unknown: [...new Set(unknownStrategies)] });
+  if (checkBuild.unknown.length) await note(`要复核的发现找不到：${checkBuild.unknown.join('、')}`, { unknown: checkBuild.unknown });
   if (!tasks.length) {
     return { started: [], settled: [], provider, concurrency: 0, ...(unknownStrategies.length ? { unknownStrategies } : {}), ...(checkBuild.unknown.length ? { unknownChecks: checkBuild.unknown } : {}) };
   }
@@ -141,9 +114,23 @@ export async function dispatch(
   // 提交记录那条路：范围必须传到子代理手上，否则它会自己另挑一处测，报告就与提交记录脱钩了。
   const targets = deps.targets ?? scopeTargetsText(run);
   const scopes = scopesOfRun(run);
-  /** 同一方向的事实只采集一次，多个探针共用（事实是客观的，跑第二遍不会变）。 */
+  // 范围解析出 0 个文件时必须说出来：否则每个方向都会"采集了 0 条事实"，
+  // 看起来像"这个仓库没什么可说的"，实际是范围根本没落地（真事故：按描述入口 0 事实）。
+  if (!scopes.length) await note('范围没解析出任何文件：这次没有客观事实可用，探针得自己把事实跑出来。');
+  else {
+    // 提交记录那条路：范围里声明的文件数与真找到的对不上时必须说一声——路径没解析对（改名/引号）、
+    // 文件被删/移走，都会让事实只看了一部分，而 label 里还写着原来的条数（静默丢文件）。
+    const declared = (run.scope.targets ?? []).reduce((sum, target) => sum + target.files.length, 0);
+    const found = scopes.reduce((sum, scope) => sum + scope.files.length, 0);
+    if (declared > found) await note(`范围内声明了 ${declared} 个改动文件，磁盘上只找到 ${found} 个：事实只看了找到的那些（其余的可能是路径没解析对、或已被删/改名）`);
+  }
+  // 事实的采集单位是**提供方**（`size` 挂在 3 个方向下，从前跑 3 遍）、并且一次分派共享一份
+  // `SourceAccess`（每个文件只读一次盘）。事实内容不变，只是别把同一批文件同步读 11 遍。
+  const source = createSourceAccess();
+  const providerFacts = new Map<string, { facts: Fact[]; failed: { provider: string; reason: string }[] }>();
   const factsOf = new Map<string, { facts: Fact[]; evidenceIds: string[] }>();
   const created: Task[] = [];
+  const expected = run.id;
 
   for (const task of tasks) {
     const strategy = task.strategy ? strategyById(task.strategy) : undefined;
@@ -152,24 +139,39 @@ export async function dispatch(
     if (strategy) {
       let collected = factsOf.get(strategy.id);
       if (!collected) {
-        const { facts, failed } = await collectFacts(strategy, scopes);
-        const evidenceIds = facts.map(
-          (fact) =>
-            recordEvidence(run, {
-              command: fact.command,
-              output: fact.output,
-              ...(fact.exitCode === undefined ? {} : { exitCode: fact.exitCode }),
-              source: `facts:${strategy.id}`,
-            }).id,
-        );
+        const parts: { facts: Fact[]; failed: { provider: string; reason: string }[] }[] = [];
+        for (const ref of strategy.facts) {
+          let part = providerFacts.get(ref.id);
+          if (!part) {
+            part = await collectProviderFacts(ref.id, scopes, source);
+            providerFacts.set(ref.id, part);
+          }
+          parts.push(part);
+        }
+        const facts = dedupeFacts(parts.flatMap((part) => part.facts));
+        const failed = parts.flatMap((part) => part.failed);
+        // 事实按命令+输出归档成证据：**落到 store 当前那份 run 上**（理由见 `worker.ts` 顶部：
+        // 探针自己会调 tester_status，而它会重读盘、换掉 run 对象）。
+        const evidenceIds = await deps.mutate((current) => {
+          if (current.id !== expected) return [];
+          const ids = facts.map(
+            (fact) =>
+              recordEvidence(current, {
+                command: fact.command,
+                output: fact.output,
+                ...(fact.exitCode === undefined ? {} : { exitCode: fact.exitCode }),
+                source: `facts:${strategy.id}`,
+              }).id,
+          );
+          pushEvent(current, 'dispatch', `策略「${strategy.label}」采集了 ${facts.length} 条事实${failed.length ? `（${failed.map((item) => item.provider).join('、')} 采集失败，已如实记录）` : ''}`, {
+            strategy: strategy.id,
+            facts: facts.length,
+            evidence: ids.length,
+          });
+          return ids;
+        });
         collected = { facts, evidenceIds };
         factsOf.set(strategy.id, collected);
-        pushEvent(run, 'dispatch', `策略「${strategy.label}」采集了 ${facts.length} 条事实${failed.length ? `（${failed.map((item) => item.provider).join('、')} 采集失败，已如实记录）` : ''}`, {
-          strategy: strategy.id,
-          facts: facts.length,
-          evidence: evidenceIds.length,
-        });
-        await deps.persist();
       }
       factsText = renderFacts(collected.facts);
       factEvidenceIds = collected.evidenceIds;
@@ -186,22 +188,30 @@ export async function dispatch(
       ...(strategy ? { strategy: { label: strategy.label, skill: strategy.skill } } : {}),
       ...(factsText ? { facts: factsText } : {}),
     });
-    const createdTask = startTask(run, {
-      label: task.label,
-      area: task.area,
-      prompt: full,
-      provider,
-      ...(strategy ? { strategy: strategy.id, strategyLabel: strategy.label } : task.strategyLabel ? { strategyLabel: task.strategyLabel } : {}),
-      ...(task.checkOf ? { checkOf: task.checkOf } : {}),
-    });
     // 事实作为这个探针的输入证据挂上去：详情里能一眼看到"它当时手里有什么"。
-    createdTask.evidenceIds.push(...factEvidenceIds);
+    const createdTask = await createTask(
+      deps,
+      {
+        label: task.label,
+        area: task.area,
+        prompt: full,
+        provider,
+        ...(strategy ? { strategy: strategy.id, strategyLabel: strategy.label } : task.strategyLabel ? { strategyLabel: task.strategyLabel } : {}),
+        ...(task.checkOf ? { checkOf: task.checkOf } : {}),
+      },
+      factEvidenceIds,
+    );
+    if (!createdTask) {
+      // run 在分派过程中被换掉了（有人重开了一次测试 / 清空）：如实说，别把探针派进一份已经作废的 run。
+      return { started: [], settled: [], provider, concurrency: 0, unavailable: '这次测试在分派过程中被换掉了（被重开或清空），没有派探针。重新开一次测试。' };
+    }
     created.push(createdTask);
   }
-  pushEvent(run, 'dispatch', `并行分派 ${created.length} 个探针（provider=${provider}，并发 ${concurrency}）`, {
-    tasks: created.map((task) => task.label),
-  });
-  await deps.persist();
+  await deps.mutate((current) =>
+    pushEvent(current, 'dispatch', `并行分派 ${created.length} 个探针（provider=${provider}，并发 ${concurrency}）`, {
+      tasks: created.map((task) => task.label),
+    }),
+  );
 
   // 一个简单的信号量池：`pending` 里的任务谁先空出来谁先上。
   const queue = [...created];
@@ -227,8 +237,8 @@ export async function dispatch(
   }));
   if (!input.wait) {
     // 后台跑：宿主进程活着就继续；失败已经在 runOne 里落成任务状态。
-    void all;
-    return { started, settled: [], provider, concurrency, ...extras };
+    // `background` 一并交出去：分批派复核的那条路要等这一批落定再接下一批（`dispatch/verify.ts`）。
+    return { started, settled: [], provider, concurrency, background: all, ...extras };
   }
   await all;
   return {
@@ -242,6 +252,7 @@ export async function dispatch(
     })),
     provider,
     concurrency,
+    background: all,
     ...extras,
   };
 }

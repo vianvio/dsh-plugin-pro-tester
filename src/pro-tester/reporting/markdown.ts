@@ -8,19 +8,15 @@
  * 逐字读 `scope.paths` 会让一次按提交记录开的测试显示"（未指定）"——用户勾了东西，
  * 交付物却说没有来源，这正好打在"范围要有来源"上。
  */
-import { describeScope, formatMs } from '../domain/run.js';
+import { describeScope, formatMs, tallyLine, taskTally } from '../domain/run.js';
 import { compareFindings, kindLabel, scorecard, severityLabel } from '../domain/finding.js';
 import { isReproducible } from '../domain/evidence.js';
 import { checklistOf, checklistStats, checkStatusLabel } from '../domain/checklist.js';
+import { planStats } from '../domain/plan.js';
+import { fence } from '../method/text.js';
 import { clusterFindings, strategySummary } from './cluster.js';
 import type { Evidence, Finding, Run } from '../domain/types.js';
 
-const fence = (text: string, language = ''): string => {
-  // 内容里出现 ``` 时用更长的栅栏，避免把报告本身截断（命令行输出里带 markdown 是常事）。
-  const longest = Math.max(3, ...Array.from(text.matchAll(/`+/g), (match) => match[0].length + 1));
-  const barrier = '`'.repeat(longest);
-  return `${barrier}${language}\n${text}\n${barrier}`;
-};
 
 /** 小节编号用中文数字：报告读起来是文章，不是清单。 */
 const CN_NUM = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
@@ -40,7 +36,7 @@ function findingBlock(finding: Finding, evidence: Evidence[], index: number): st
   const lines: string[] = [];
   const where = finding.where ? ` · \`${finding.where}\`` : '';
   lines.push(`### ${index}. [${severityLabel(finding.severity)}] ${finding.title}`);
-  lines.push(`*类别*：${kindLabel(finding.kind)} · *区域*：${finding.area}${where} · *证据*：${finding.evidenceLevel === 'verified' ? '已跑过' : '仅静态'}`);
+  lines.push(`*类别*：${kindLabel(finding.kind)} · *区域*：${finding.area}${where} · *证据*：${finding.evidenceLevel === 'verified' ? '已验证' : '仅静态'}`);
   if (finding.repro.length) {
     lines.push('', '**复现**：');
     finding.repro.forEach((step, order) => lines.push(`${order + 1}. ${step}`));
@@ -74,23 +70,23 @@ export function renderReport(run: Run, options: ReportOptions = {}): string {
   lines.push(`- 生成时间：${new Date(generatedAt).toISOString()}`);
   lines.push(`- 范围：${describeScope(run.scope)}`);
   if (run.scope.claim) lines.push(`- 要验证的声称：${run.scope.claim}`);
-  lines.push(`- 探针：${run.tasks.length} 个（${run.tasks.filter((task) => task.state === 'ok').length} 完成 / ${run.tasks.filter((task) => task.state === 'failed').length} 失败），累计跑了 ${run.tasks.reduce((sum, task) => sum + task.commandsRun, 0)} 条命令`);
+  lines.push(`- ${tallyLine(taskTally(run.tasks))}，累计执行 ${run.tasks.reduce((sum, task) => sum + task.commandsRun, 0)} 条命令`);
   // 方向是覆盖面：把跑过的与没跑的都写出来——缺哪一块必须看得见。
   const summaries = strategySummary(run);
-  const strategyEntries = summaries.filter((item) => item.strategy !== '(custom)');
+  const strategyEntries = summaries.filter((item) => !item.custom);
   const uncovered = strategyEntries.filter((item) => !item.covered);
   if (strategyEntries.length) {
     const covered = strategyEntries.filter((item) => item.covered);
     lines.push(
       `- 分析方向：${covered.map((item) => `${item.label}（${item.tasks} 探针 / ${item.facts} 条事实 / ${item.findings} 条发现）`).join('；') || '（无）'}` +
-        `${uncovered.length ? `；**未跑：${uncovered.map((item) => item.label).join('、')}**` : ''}`,
+        `${uncovered.length ? `；**未执行：${uncovered.map((item) => item.label).join('、')}**` : ''}`,
     );
   }
   lines.push(`- 发现：${cards.total} 条（**已验证 ${cards.verified}** / 仅静态 ${cards.static}），其中阻塞 ${cards.blockers} 条`);
   if (run.findings.length) {
     const stats = checklistStats(run);
     lines.push(
-      `- 待检查项：${stats.total} 条（待检查 ${stats.open} / 已修复 ${stats.fixed} / 仍未修复 ${stats.unfixed} / 说不清 ${stats.unclear}${stats.dismissed ? ` / 已移除 ${stats.dismissed}` : ''}）`,
+      `- 待检查项：${stats.total} 条（待检查 ${stats.open} / 已修复 ${stats.fixed} / 仍未修复 ${stats.unfixed} / 说不清 ${stats.unclear}${stats.obsolete ? ` / 场景已变 ${stats.obsolete}` : ''}${stats.checking ? ` / **核验中 ${stats.checking}**` : ''}${stats.dismissed ? ` / 已移除 ${stats.dismissed}` : ''}）`,
     );
   }
   const first = run.events[0]?.at ?? run.createdAt;
@@ -131,11 +127,11 @@ export function renderReport(run: Run, options: ReportOptions = {}): string {
     lines.push('| 方向 | 状态 | 探针 | 事实 | 发现 | 已验证 | 阻塞 |');
     lines.push('| --- | --- | --- | --- | --- | --- | --- |');
     for (const item of strategyEntries) {
-      lines.push(`| ${item.label} | ${item.covered ? '已跑' : '**未跑**'} | ${item.tasks} | ${item.facts} | ${item.findings} | ${item.verified} | ${item.blockers} |`);
+      lines.push(`| ${item.label} | ${item.covered ? '已完成' : '**未执行**'} | ${item.tasks} | ${item.facts} | ${item.findings} | ${item.verified} | ${item.blockers} |`);
     }
     lines.push('');
     if (uncovered.length) {
-      lines.push(`> 未跑的方向（${uncovered.map((item) => item.label).join('、')}）不在本次结论里——要覆盖它们就再派一次。`);
+      lines.push(`> 未执行的方向（${uncovered.map((item) => item.label).join('、')}）不在本次结论里——要覆盖它们就再派一次。`);
       lines.push('');
     }
   }
@@ -159,13 +155,14 @@ export function renderReport(run: Run, options: ReportOptions = {}): string {
     lines.push(`## ${sectionNo(sectionIndex++)}、待检查项（${checks.length} 条）`);
     lines.push('');
     lines.push(
-      `> 复核状态：待检查 ${stats.open} · 已修复 ${stats.fixed} · 仍未修复 ${stats.unfixed} · 说不清 ${stats.unclear}` +
+      `> 复核状态：待检查 ${stats.open} · 已修复 ${stats.fixed} · 仍未修复 ${stats.unfixed} · 说不清 ${stats.unclear}${stats.obsolete ? ` · 场景已变 ${stats.obsolete}` : ''}` +
         `${stats.dismissed ? `；另有 ${stats.dismissed} 条被手动移除清单（报告与证据不受影响）` : ''}。复核只回答"这条还在不在"，不产生新问题。`,
     );
     lines.push('');
     for (const item of checks) {
       const finding = item.finding;
-      const box = item.status === 'fixed' ? '[x]' : item.status === 'unfixed' || item.status === 'unclear' ? '[ ]' : '[ ]';
+      // 场景已变用 `[-]`：它是结论（原判据已不存在），不是"还欠着"。
+      const box = item.status === 'fixed' ? '[x]' : item.status === 'obsolete' ? '[-]' : '[ ]';
       const where = finding.where ? ` · \`${finding.where}\`` : '';
       const note = item.result?.note ? ` —— ${item.result.note}` : '';
       lines.push(`- ${box} [${severityLabel(finding.severity)}] ${finding.title}${where} · ${checkStatusLabel(item.status)}${note}`);
@@ -176,16 +173,28 @@ export function renderReport(run: Run, options: ReportOptions = {}): string {
 
   lines.push(`## ${sectionNo(sectionIndex++)}、测试方案`);
   lines.push('');
-  lines.push(`### 单元测试（${run.plan.unit.length} 条）`);
+  lines.push('从这次发现推出来的一份**可执行的测试方案**：每条是一段能写进仓库、能实际执行的测试用例代码（面板「方案」页签上逐条可运行，输出按证据归档）。每条问题的改法与"能抓住它的测试"在上面的发现里。');
   lines.push('');
-  if (run.plan.unit.length) run.plan.unit.forEach((item, index) => lines.push(`${index + 1}. ${item}`));
-  else lines.push('（还没记录。用 `tester_plan` 补：每条要能照着写出来，而不是"加一些单测"。）');
+  const planStats_ = planStats(run);
+  if (planStats_.unit + planStats_.e2e) lines.push(`> 可运行 ${planStats_.runnable}/${planStats_.unit + planStats_.e2e} · 跑过 ${planStats_.ran}${planStats_.failing ? ` · 失败 ${planStats_.failing}` : ''}。`);
   lines.push('');
-  lines.push(`### 端到端（${run.plan.e2e.length} 条）`);
-  lines.push('');
-  if (run.plan.e2e.length) run.plan.e2e.forEach((item, index) => lines.push(`${index + 1}. ${item}`));
-  else lines.push('（还没记录。）');
-  lines.push('');
+  for (const [label, items] of [['单元测试', run.plan.unit], ['端到端', run.plan.e2e]] as const) {
+    lines.push(`### ${label}（${items.length} 条）`);
+    lines.push('');
+    if (!items.length) {
+      lines.push('（还没记录。用 `tester_plan` 补：每条必须带**可执行的测试用例代码**，不是描述。）');
+      lines.push('');
+      continue;
+    }
+    items.forEach((item, index) => {
+      const where = item.target ? ` · \`${item.target}\`` : '';
+      const last = item.run ? ` · 上次执行：${item.run.exitCode === 0 ? '通过' : `失败（exit ${item.run.exitCode}）`}` : ' · 尚未执行';
+      lines.push(`${index + 1}. **${item.title}**${where}${last}`);
+      if (item.code.trim()) lines.push('', fence(item.code, 'ts'));
+      else lines.push('', '> 还只是描述（没有可执行代码）：跑不了，也就没法验收。');
+      lines.push('');
+    });
+  }
 
   lines.push(`## ${sectionNo(sectionIndex++)}、过程`);
   lines.push('');
@@ -198,10 +207,16 @@ export function renderReport(run: Run, options: ReportOptions = {}): string {
   if (run.tasks.length) {
     lines.push('### 探针');
     lines.push('');
+    // 这一节是**过程**：重跑过的方向每次都列出来（面板上那块只显示每个方向的最新一次），
+    // 第几次派出去写在任务名后面，不然同一个方向会连着出现两行"失败 / 在跑"，看着像两个探针。
     lines.push('| 任务 | 范围 | 状态 | 命令 | 发现 | 摘要 |');
     lines.push('| --- | --- | --- | --- | --- | --- |');
+    const seen = new Map<string, number>();
     for (const task of run.tasks) {
-      lines.push(`| ${task.label} | ${task.area} | ${task.state}${task.error ? `（${task.error.replace(/\|/g, '\\|').slice(0, 80)}）` : ''} | ${task.commandsRun} | ${task.findingIds.length} | ${(task.summary ?? '').replace(/\|/g, '\\|').slice(0, 80)} |`);
+      const key = task.strategy ?? task.id;
+      const times = (seen.get(key) ?? 0) + 1;
+      seen.set(key, times);
+      lines.push(`| ${task.label}${times > 1 ? `（第 ${times} 次）` : ''} | ${task.area} | ${task.state}${task.error ? `（${task.error.replace(/\|/g, '\\|').slice(0, 80)}）` : ''} | ${task.commandsRun} | ${task.findingIds.length} | ${(task.summary ?? '').replace(/\|/g, '\\|').slice(0, 80)} |`);
     }
     lines.push('');
   }
