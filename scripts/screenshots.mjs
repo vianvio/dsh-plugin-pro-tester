@@ -23,6 +23,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const OUT_DIR = join(ROOT, 'docs', 'assets');
 const { ProTesterPanel } = await import(join(ROOT, 'src/pro-tester/panel/index.js'));
+// 说明弹窗那张要直接渲染「发现」页：`initialHelp` 是它给静态渲染留的开关（ProTesterPanel 不暴露它）。
+const { FindingsTab } = await import(join(ROOT, 'src/pro-tester/panel/tabs/findings.js'));
 const { createRun, recordEvidence, recordFinding, markReported, settleTask, startTask } = await import(join(ROOT, 'src/pro-tester/persistence/mutations.js'));
 const { absorbCheckResult, absorbChildResult } = await import(join(ROOT, 'src/pro-tester/dispatch/absorb.js'));
 const { collectFacts } = await import(join(ROOT, 'src/pro-tester/analysis/collect.js'));
@@ -298,8 +300,15 @@ const state = () => ({ run, parallelism: { available: true, providers: ['spawn']
 const shots = [
   ['panel-new.png', createElement(ProTesterPanel, { call: noop, state: { run: null, parallelism: { available: true, providers: ['spawn'] } }, repos, cwd: fixture }), 980, false],
   ['panel-process.png', createElement(ProTesterPanel, { call: async () => state(), state: state(), initialTab: 'process' }), 1120, false],
-  // 发现页就是"发现 + 待检查"合起来的那一份：等级、复核状态、两个动作、逐条移除都在这里。
+  // 发现页就是"发现 + 待检查"合起来的那一份：等级、复核状态、三个动作、逐条移除都在这里。
   ['panel-findings.png', createElement(ProTesterPanel, { call: async () => state(), state: state(), initialTab: 'findings' }), 1520, false],
+  // 说明那颗 ⓘ 点开的样子：**全局弹窗**（遮罩 + 居中对话框），解释文案都在这里，清单上不再铺一段。
+  [
+    'panel-help.png',
+    createElement('div', { style: { padding: 12 } }, createElement(FindingsTab, { run, sessionId: 'shot', busy: false, act: noop, openFinding: '', onToggle: () => undefined, initialHelp: true })),
+    760,
+    true, // 弹窗是 fixed 的：它盖住整屏，身后那份清单本来就比视口长——这张图要的就是弹窗本身。
+  ],
   ['panel-plan.png', createElement(ProTesterPanel, { call: async () => state(), state: state(), initialTab: 'plan' }), 1340, false],
 ];
 

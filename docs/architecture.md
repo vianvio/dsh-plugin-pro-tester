@@ -146,8 +146,9 @@ src/pro-tester/
     types.ts / theme.ts / labels.ts / parts.tsx（codeBlock 等样式原语唯一一份）
     direction-bar.tsx / filter-row.tsx / use-detail.ts
     finding-card.tsx / repo-picker.tsx / new-run-form.tsx / direction-picker.tsx / toggle.tsx
-    help-tip.tsx                动作行最右侧那颗说明 icon 的气泡（点开才显示解释文案）
-    findings-help.tsx           「发现」页那份解释文案（气泡的正文；数字来自 domain 的统计）
+    checklist-actions.tsx       「发现」页动作行：三个按钮 + loading + 那颗说明 ⓘ（判据来自 domain）
+    help-tip.tsx                说明 ⓘ 点开的**全局弹窗**（遮罩 + 居中对话框；× / 遮罩 / Esc 关闭）
+    findings-help.tsx           「发现」页那份解释文案（弹窗正文；数字来自 domain 的统计）
     tabs/process.tsx / tabs/findings.tsx / tabs/plan.tsx
                                 （报告不再是页签：内容与发现+方案重复，交付走表头的「复制报告」）
 src/utils/                     从 plugin-shared 复制进来的最小集合（vendored；见 src/utils/README.md）
@@ -200,6 +201,8 @@ src/utils/                     从 plugin-shared 复制进来的最小集合（v
 无头 Chrome 截图，截图后用 `--dump-dom` 读回布局度量自检（有没有被裁、控件在不在）。
 
 ![发现页签：一条问题一张卡（等级 + 复核状态 + 三个动作 + 说明 icon + 逐条移除）](assets/panel-findings.png)
+
+![说明弹窗：全局弹窗（遮罩 + 居中对话框），解释文案都在这里](assets/panel-help.png)
 
 其余界面（新建 / 过程 / 方案）见 [README 的截图](../README.md)。
 

@@ -1,46 +1,41 @@
 /**
- * 「说明」气泡：动作那一排**最右侧那颗 ⓘ**，点开才显示解释文案。
+ * 「说明」：动作行最右侧那颗 ⓘ 点开的**全局弹窗**。
  *
- * 为什么要有它：那些解释（两个动作各自干什么、"仅静态"是什么意思、已移除意味着什么）是**读一遍
- * 就不用再看**的东西，常驻在清单顶上只会把卡片推下去（真反馈：不用那么多说明文案）。收进弹窗后，
- * 页面上只留动作与当前状态；想不起来再点开看一眼。
+ * 为什么是全局弹窗，不是贴着按钮的小气泡：那一小块地方根本放不下这些说明——真反馈"看都看不清"
+ * （320px 宽、11px 字、还压在卡片上）。说明是**读完就关**的东西，占一次全屏换来正常字号与亮一点
+ * 的颜色，值。
  *
- * 关闭：再点一次图标 / 点气泡外面 / 按 Esc。`defaultOpen` 只给静态渲染用（测试、截图不会点）——
+ * 关闭：右上角 × / 点遮罩 / Esc。`defaultOpen` 只给静态渲染用（测试、截图不会点）——
  * 与「发现」页的 `initialDirection` 同一个理由。
  *
  * 它不认识任何业务：正文由调用点传进来（发现页那份在 `panel/findings-help.tsx`）。
  */
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { COLORS } from './theme.js';
 
-export function HelpTip({ children, defaultOpen = false }: { children: ReactNode; defaultOpen?: boolean }) {
-  const [open, setOpen] = useState(defaultOpen);
-  const box = useRef<HTMLDivElement | null>(null);
+/** 弹窗正文的颜色：比 `COLORS.muted` 亮一档（说明是要读的，不是背景注解）。 */
+const DIALOG_TEXT = '#cfd5dc';
 
+export function HelpTip({ children, defaultOpen = false, title = '说明' }: { children: ReactNode; defaultOpen?: boolean; title?: string }) {
+  const [open, setOpen] = useState(defaultOpen);
   useEffect(() => {
     if (!open) return undefined;
-    const outside = (event: MouseEvent) => {
-      if (!box.current?.contains(event.target as Node)) setOpen(false);
-    };
     const escape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setOpen(false);
     };
-    document.addEventListener('mousedown', outside);
     document.addEventListener('keydown', escape);
-    return () => {
-      document.removeEventListener('mousedown', outside);
-      document.removeEventListener('keydown', escape);
-    };
+    return () => document.removeEventListener('keydown', escape);
   }, [open]);
 
   return (
-    <div ref={box} style={{ position: 'relative', display: 'inline-flex' }}>
+    <>
       <button
         type="button"
         aria-label="说明"
+        aria-haspopup="dialog"
         aria-expanded={open}
         title="说明"
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => setOpen(true)}
         style={{ background: 'transparent', border: 0, padding: 0, cursor: 'pointer', lineHeight: 0, color: open ? COLORS.color : COLORS.muted }}
       >
         {/* 图标不画成字体符号：一个圈 + i，各平台都一样，也不会被当成 emoji。 */}
@@ -49,11 +44,11 @@ export function HelpTip({ children, defaultOpen = false }: { children: ReactNode
             display: 'inline-flex',
             alignItems: 'center',
             justifyContent: 'center',
-            width: 15,
-            height: 15,
+            width: 16,
+            height: 16,
             borderRadius: 999,
             border: '1px solid currentColor',
-            fontSize: 10,
+            fontSize: 11,
             fontWeight: 600,
             fontStyle: 'italic',
             fontFamily: 'serif',
@@ -63,31 +58,41 @@ export function HelpTip({ children, defaultOpen = false }: { children: ReactNode
         </span>
       </button>
       {open && (
+        // 遮罩铺满整个视口：面板挂在 dock 的层叠上下文里，`fixed` 就能盖住整屏——侧栏的 overflow 裁不掉它。
         <div
-          style={{
-            position: 'absolute',
-            right: 0,
-            top: 'calc(100% + 6px)',
-            zIndex: 40,
-            width: 320,
-            maxWidth: 'calc(100vw - 40px)',
-            maxHeight: 320,
-            overflow: 'auto',
-            // 实色底：气泡会压着卡片，半透明会让人以为还能看到下面那层。
-            background: '#191d23',
-            border: '1px solid #ffffff33',
-            borderRadius: 8,
-            padding: '8px 10px',
-            boxShadow: '0 10px 30px #00000099',
-            textAlign: 'left',
-            fontSize: 11,
-            lineHeight: 1.7,
-            color: COLORS.muted,
-          }}
+          onMouseDown={() => setOpen(false)}
+          style={{ position: 'fixed', inset: 0, zIndex: 9999, background: '#000000a6', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}
         >
-          {children}
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={title}
+            onMouseDown={(event) => event.stopPropagation()}
+            style={{
+              width: 'min(700px, 100%)',
+              maxHeight: '82vh',
+              overflow: 'auto',
+              background: '#20262e',
+              border: '1px solid #ffffff38',
+              borderRadius: 10,
+              padding: '12px 16px 14px',
+              boxShadow: '0 24px 60px #000000cc',
+              textAlign: 'left',
+              fontSize: 12,
+              lineHeight: 1.85,
+              color: DIALOG_TEXT,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', marginBottom: 8 }}>
+              <strong style={{ flex: 1, fontSize: 13, color: COLORS.color }}>{title}</strong>
+              <button type="button" aria-label="关闭" onClick={() => setOpen(false)} style={{ background: 'transparent', border: 0, color: COLORS.muted, cursor: 'pointer', padding: 0, fontSize: 18, lineHeight: 1 }}>
+                ×
+              </button>
+            </div>
+            {children}
+          </div>
         </div>
       )}
-    </div>
+    </>
   );
 }

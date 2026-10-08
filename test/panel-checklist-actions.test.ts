@@ -83,6 +83,22 @@ test('「移除已修复」只在清单上真有"已修复"的条目时可点（
   assert.equal(fixedChecks(run).length, 0, '已经移出清单的不是「移除已修复」的目标');
 });
 
+test('移除就是真的从清单里去掉：默认不显示，收进「已移除」里才调得出来恢复', () => {
+  const run = runWithBoth();
+  run.checklist!.dismissed = [run.findings[0]!.id];
+  const html = render(run);
+  assert.doesNotMatch(html, /已经修好的那条/, '移除的卡片当场消失（不是留一张标着"已移除"的卡占地方）');
+  assert.match(html, /已移除 1（点开可恢复）/, '清单上方给出它唯一的落脚点');
+  assert.match(html, /还没修的那条/, '没移除的照旧在');
+
+  // 点开「已移除」：这一支清单只列被移除的那些，恢复也在这里点。
+  const shown = render(run, { initialRemoved: true });
+  assert.match(shown, /已经修好的那条/);
+  assert.match(shown, /恢复/);
+  assert.doesNotMatch(shown, /还没修的那条/, '这一支清单不混进还在清单上的条目');
+  assert.match(shown, /回到清单（1）/);
+});
+
 test('宿主把主对话的 status 原样带给面板；判据只有 domain 的 agentWorking 一份', async () => {
   assert.equal(agentWorking('running'), true);
   assert.equal(agentWorking('idle'), false);
