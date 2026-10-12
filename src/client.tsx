@@ -1,20 +1,22 @@
 /**
  * dsh-pro-tester —— 客户端半（显示名：测试专家）。
  *
- * 三个挂载点：
+ * 两个挂载点：
  *
- * * 会话头部**右上角工具区**的「测试专家」按钮（`conversation.session.header.utilities`）——开/关右侧面板；
- * * 右侧那根**共享的栏**（`shell.overlay` → `DockHost`）——面板本体；输入框旁还兜底挂一份宿主，
- *   因为 `shell.overlay` 在别人的 DSH 版本里可能不存在（那会变成"设置能用、面板打不开"）；
- * * 设置里的「测试专家」（`settings.section`）——面板的同一份，外加怎么用的说明。
+ * * **对话区的视图**（`conversation.view`，id `pro-tester`）——与「对话 / 轨迹」同一行的一个 tab，
+ *   点它就把对话主区切成测试专家面板。**它既是入口，也是面板的家**；
+ * * 设置里的「测试专家」（`settings.section`）——面板的同一份，在设置页也能用。
  *
- * 面板本体在 `pro-tester/panel/`（按页签与小件分开）；这里只负责把三个挂载点接上，
+ * 为什么从"右上角按钮 + 右侧共享栏"搬到这里：右侧那根栏是**窄栏**（面板里的表格、证据块、方向行
+ * 在那里都要横着挤），而对话主区本来就是给"一整块内容"用的；搬过来之后入口与内容在同一个地方，
+ * 不用"先点按钮、再去找面板"。（`shell.overlay` 与输入框旁那两处兜底挂载随之删掉：面板不再住在那里。）
+ *
+ * 面板本体在 `pro-tester/panel/`（按页签与小件分开）；这里只负责把两个挂载点接上，
  * 并把 RPC 失败翻译成人能看懂的话。
  */
 import React from 'react';
-import { ProTesterPanel, ProTesterToggle } from './pro-tester/panel/index.js';
-import { DockHost } from './utils/dock/dock.js';
-import { yieldRightPanel } from './utils/right-panel.js';
+import { ProTesterPanel } from './pro-tester/panel/index.js';
+import { currentSessionId, sessionCwdOf, type SessionListLike } from './pro-tester/panel/current-session.js';
 import { describeRpcFailure } from './utils/rpc-error.js';
 import { logRpc, sharedLog } from './utils/diag.js';
 
@@ -24,7 +26,14 @@ const PLUGIN_VERSION = typeof __PLUGIN_VERSION__ === 'string' ? __PLUGIN_VERSION
 
 const diag = sharedLog('pro-tester-client');
 
-export const inject = ['slots', 'sessions', 'connection', 'layout'];
+/**
+ * 需要的服务。
+ *
+ * `slots`（挂载点）/ `sessions`（当前会话 id 与工作区）/ `connection`（面板那条 RPC 通道）。
+ * **`layout` 不再需要**：从前它只用来"关掉右侧栏里的详情"，现在面板住在对话视图里。
+ * 少一个必需服务 = 这台宿主上少一道加载门槛。
+ */
+export const inject = ['slots', 'sessions', 'connection'];
 type Call = (endpoint: string, payload?: unknown) => Promise<any>;
 
 export function apply(ctx: any) {
@@ -48,42 +57,54 @@ export function apply(ctx: any) {
   /**
    * 当前会话（id + 工作区）。
    *
-   * 两件事都从 DSH 的会话状态里**现取**，不靠 slot 传参：头部/输入框这些 slot 的 `inject`
-   * 都是无参调用的（DSH 自己的 agent-preset 也是这么读 `snapshot.current` 的），而且会话可以随时
-   * 切换——面板开着不动时也得跟着切。
+   * 两件事都从 DSH 的会话状态里**现取**，不靠 slot 传参：会话可以随时切换——视图开着不动时也得跟着切。
+   *
+   * 「哪个会话是当前的」这份判据住在 `panel/current-session.ts`：0.2.0 把快照上的 `current`
+   * 删了，只认它的写法在新版里会**静默**变成"没有工作区"（面板照开，只是找仓库时回落到宿主进程
+   * 目录 → "读不到 git"，且「按描述」的范围根记成了那个目录）。这里只管把两代的形状都喂进去。
    *
    * 找仓库必须按**用户的工作区**找，不能按宿主进程的 cwd（那是 app 自己的目录）。
    */
   const currentSession = (): { id?: string; cwd?: string } => {
     try {
-      const state = ctx.sessions.list.getSnapshot();
-      const id: string | undefined = state?.current;
-      return { ...(id ? { id } : {}), ...(id && state.byId?.[id]?.cwd ? { cwd: state.byId[id].cwd } : {}) };
+      const state = ctx.sessions.list.getSnapshot() as SessionListLike | undefined;
+      const id = currentSessionId(state);
+      const cwd = sessionCwdOf(state, id);
+      return { ...(id ? { id } : {}), ...(cwd ? { cwd } : {}) };
     } catch {
       return {};
     }
   };
+
+  /** 视图本体：填满对话主区，面板自己管内部滚动（窄栏里那套 `flex:1/minHeight:0` 照旧生效）。 */
+  const ProTesterView = ({ call: viewCall, session }: { call: Call; session?: () => { id?: string; cwd?: string } }) => (
+    <div style={{ height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+      <ProTesterPanel call={viewCall} session={session} />
+    </div>
+  );
+
   /**
-   * 入口：会话头部的**右上角工具区**。
+   * 入口 = 面板的家：「对话 / 轨迹」那一行多一个「测试专家」tab。
    *
-   * DSH 的会话头部把右侧分成三块（从左到右）：`header.actions` → `header.utilities` → `header.corner`。
-   * 放 utilities：与模型/布局那些控件同一排（右上角），又不占最角上留给窗口控件的那格。
-   * 输入框旁不再挂按钮——同一件事有一个入口就够了；面板容器仍保留 shell.overlay 与输入框旁的兜底挂载。
+   * 这个 slot 的契约（DSH 0.2.0 的 `dsh-client-ui-conversation`）：**`conversation.view` 的每个注册项
+   * 就是一个 tab**，`label` 是它的文字；`DefaultConversationViews` 只用 `only: <当前视图 id>` 渲染命中
+   * 的那一个组件——所以注册进去的组件是**视图本体**，不是按钮。`order` 决定它在 tab 行里的位置
+   * （对话在前、轨迹是 10，我们是 30）。
    */
-  ctx.slots.inject('conversation.session.header.utilities', () =>
+  ctx.slots.inject('conversation.view', () =>
     ctx.slots.register(
       {
-        name: 'conversation.session.header.utilities',
-        id: 'pro-tester-toggle',
-        order: 20,
-        inject: () => ({ call, session: currentSession, closeDetails: () => yieldRightPanel(ctx) }),
+        name: 'conversation.view',
+        id: 'pro-tester',
+        order: 30,
+        label: () => '测试专家',
+        inject: () => ({ call, session: currentSession }),
       },
-      ProTesterToggle,
+      ProTesterView,
     ),
   );
-  const DockMount = () => <DockHost />;
-  ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'pro-tester-dock', order: 55 }, DockMount));
-  ctx.slots.inject('conversation.input.left', () => ctx.slots.register({ name: 'conversation.input.left', id: 'pro-tester-dock-fallback', order: 998 }, DockMount));
+
+  // 设置页里的同一份面板（不占对话视图，也不依赖会话——从设置页打开时没有会话）。
   ctx.slots.inject('settings.section', () =>
     ctx.slots.register(
       {

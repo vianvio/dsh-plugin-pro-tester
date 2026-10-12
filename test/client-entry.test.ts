@@ -6,7 +6,7 @@
  * 挂载点名写错一个字母、少注册一个挂载点、`inject()` 少给一个服务，176 条测试全绿，只有用户那边
  * 的头部按钮/右侧面板整个不出现（真发现 f_f12b5f4b）。所以这里从产物这一层把装配钉死：
  *
- * * 四个挂载点逐字断言（名字错了就红）；
+ * * 两个挂载点逐字断言（名字错了就红）；
  * * 注册的组件 id 逐字断言（少注册一个也红）；
  * * `inject()` 给出去的 `call` / `session` 真跑一遍（错误翻译与当前会话读取都覆盖到）。
  */
@@ -46,7 +46,12 @@ function loadClient(): ClientModule | null {
 }
 
 /** 假 ctx：接住 inject/register，并记录每一次 RPC。 */
-function fakeCtx() {
+/**
+ * 假 ctx：接住 inject/register，并记录每一次 RPC。
+ *
+ * `snapshot` 可以换：**两代 DSH 的会话列表形状都要能读**（见下面那条回归）。
+ */
+function fakeCtx(snapshot: unknown = { current: 'session-1', byId: { 'session-1': { cwd: '/work/ws' } } }) {
   const injects: { name: string; make: () => Config }[] = [];
   const registered: Config[] = [];
   const rpcCalls: unknown[][] = [];
@@ -58,34 +63,58 @@ function fakeCtx() {
       register: (def: Config) => { registered.push(def); return def; },
     },
     connection: { rpc: { call: async (...args: unknown[]) => { rpcCalls.push(args); if (thrown) throw thrown; return reply; } } },
-    sessions: { list: { getSnapshot: () => ({ current: 'session-1', byId: { 'session-1': { cwd: '/work/ws' } } }) } },
+    sessions: { list: { getSnapshot: () => snapshot } },
     get: () => undefined,
   };
   return { ctx, injects, registered, rpcCalls, reply: (value: unknown) => { reply = value; }, fail: (error: Error) => { thrown = error; } };
 }
 
-const MOUNTS = ['conversation.session.header.utilities', 'shell.overlay', 'conversation.input.left', 'settings.section'];
-const IDS = ['pro-tester-toggle', 'pro-tester-dock', 'pro-tester-dock-fallback', 'pro-tester'];
+/**
+ * 挂载点清单（**入口 = 面板的家**）：
+ *
+ * * `conversation.view` —— 对话区「对话 / 轨迹」那一行多出来的「测试专家」tab，注册进去的组件就是视图本体；
+ * * `settings.section` —— 设置页里的同一份面板。
+ *
+ * 右侧那根共享栏（`shell.overlay`）与输入框旁的兜底挂载、以及头部右上角那颗开关，都已经删掉：
+ * 面板不再住在窄栏里（见 `src/client.tsx` 的文件头）。
+ */
+const MOUNTS = ['conversation.view', 'settings.section'];
+const IDS = ['pro-tester', 'pro-tester'];
 
-test('客户端半入口：四个挂载点与组件 id 一个不许少（加载真产物 lib/client.js）', async (t) => {
+test('客户端半入口：两个挂载点与组件 id 一个不许少（加载真产物 lib/client.js）', async (t) => {
   const client = loadClient();
   if (!client) return t.skip('还没跑 npm run build（npm test 会先构建）');
   const fake = fakeCtx();
   client.apply(fake.ctx);
 
-  assert.deepEqual(fake.injects.map((entry) => entry.name), MOUNTS, '挂载点名逐字钉住：写错一个字母，头部按钮/右栏就不出现');
+  assert.deepEqual(fake.injects.map((entry) => entry.name), MOUNTS, '挂载点名逐字钉住：写错一个字母，tab 与设置页就不出现');
   for (const entry of fake.injects) entry.make();
   assert.deepEqual(fake.registered.map((entry) => `${entry.name}#${entry.id}`), MOUNTS.map((name, index) => `${name}#${IDS[index]}`));
 
-  // 头部那个注册项就是开关：inject() 给出的 call / session / closeDetails 都要真的能用。
+  // 视图那个注册项就是面板本体：inject() 给出的 call / session 都要真的能用（不再有 closeDetails——
+  // 面板不在右侧栏了，"关掉右栏详情"这件事随之消失）。
   const payload = fake.registered[0]!.inject!();
   assert.equal(typeof payload.call, 'function');
-  assert.equal(typeof payload.closeDetails, 'function');
+  assert.equal(payload.closeDetails, undefined);
   const session = (payload.session as () => unknown)();
   assert.deepEqual(session, { id: 'session-1', cwd: '/work/ws' }, '当前会话是活读取（切会话要跟着切）');
   const value = await (payload.call as (endpoint: string, body?: unknown) => Promise<unknown>)('pro-tester/state', { sessionId: 'session-1' });
   assert.deepEqual(value, { hello: 1 });
   assert.deepEqual(fake.rpcCalls.at(-1), ['/pro-tester', 'pro-tester/state', { sessionId: 'session-1' }]);
+
+  // **0.2.0 的形状**（真事故）：快照上没有 `current`，屏幕上的会话由 `retainedBy.mainView > 0` 表示。
+  // 只认 `current` 的实现会在这里给出 `{}` —— 面板随后拿不到工作区，"读不到 git"与"按描述的路径不对"
+  // 都是从这一句开始的（判据在 `panel/current-session.ts`）。
+  const modern = fakeCtx({
+    byId: {
+      'session-old': { id: 'session-old', cwd: '/work/other', retainedBy: { sidebar: 1 } },
+      'session-new': { id: 'session-new', cwd: '/work/on-screen', retainedBy: { mainView: 1 } },
+    },
+  });
+  client.apply(modern.ctx);
+  modern.injects.forEach((entry) => entry.make());
+  const modernSession = (modern.registered[0]!.inject!().session as () => unknown)();
+  assert.deepEqual(modernSession, { id: 'session-new', cwd: '/work/on-screen' }, '0.2.0：主视图持有的那个会话才是当前会话');
 
   // 失败翻译：通道没接住（HTTP 405）时必须给出"宿主半没上线"那句人话。
   const failing = fakeCtx();
