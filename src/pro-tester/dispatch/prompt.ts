@@ -7,11 +7,12 @@
  * 这也是方法论"一份源、两个出口"的第二个出口：正文在 `method/skill.ts`，这里只是把它
  * 拼进提示词。两处共用同一个字符串，因此不会分叉。
  */
-import { COMMANDS_SCHEMA } from './schema.js';
+import { CASE_SCHEMA, COMMANDS_SCHEMA, JSON_DELIVERY_DISCIPLINE } from './schema.js';
 import { FINDING_KINDS, SEVERITIES } from '../domain/types.js';
 import { EVIDENCE_DISCIPLINE } from '../method/skill.js';
 
-export function childPrompt(input: {
+export function childPrompt(
+  input: {
   runTitle: string;
   scope: string;
   taskLabel: string;
@@ -24,9 +25,24 @@ export function childPrompt(input: {
   claim?: string;
   /** 这个探针用的分析策略：方向名 + 该方向的方法论（`method/strategies.ts`）。 */
   strategy?: { label: string; skill: string };
-  /** 宿主采集好的客观事实（命令 + 输出），是参考信息而不是结论。 */
-  facts?: string;
-}): string {
+    /** 宿主采集好的客观事实（命令 + 输出），是参考信息而不是结论。 */
+    facts?: string;
+  },
+  /**
+   * 「时效性核对」那一段的正文（`method/freshness.ts` 的 `webCheckRecipe` 的产物）。
+   *
+   * **由调用方传进来，不在这里解析**（真发现）：从前这个文件在模块顶层算它
+   * （`webCheckRecipe(resolveWebScripts())`），于是"import 这个模块"就等于"去碰文件系统"——
+   * 测试、面板、任何一处加载都会读盘，而且进程内改了环境变量也不生效（模块只求值一次）。
+   * 现在这里是纯函数：解析发生在分派那一刻的宿主侧（`host/install.ts` 注入，见 `dispatch/seam.ts`）。
+   */
+  webRecipe: string,
+  /**
+   * 「交回之前先自校」那段正文（`method/contract-check.ts` 渲染、宿主解析路径，见 `pool.ts`）。
+   * 不给就退化成"没有校验器、请手检"——这一步不能因为"宿主没注入"就从提示词里消失。
+   */
+  contractCheck: string,
+): string {
   const lines = [
     `你是这次测试里的一个**独立探针**。整次测试叫「${input.runTitle}」，你负责的范围是：${input.taskArea}。`,
     `你的任务：${input.taskLabel}。`,
@@ -45,6 +61,9 @@ export function childPrompt(input: {
     ...(input.facts?.trim()
       ? ['', '## 宿主已经采集的客观事实（命令 + 真实输出；可以直接引用，也可以自己再跑命令验证）', input.facts.trim()]
       : []),
+    '',
+    '## 时效性核对（怎么搜；**每个方向都用得上**，不只是性能）',
+    webRecipe,
     '',
     '## 必须遵守的证据纪律',
     EVIDENCE_DISCIPLINE,
@@ -67,7 +86,12 @@ export function childPrompt(input: {
             observed: '实际观察到什么',
             cause: '根因，落到 file:line 与那句判断',
             fix: '怎么改',
-            test: '什么样的测试能抓住它',
+            test: '什么样的测试能抓住它（一句话）',
+            case: {
+              code: "import test from 'node:test';\nimport assert from 'node:assert/strict';\n// 断言**正确行为**：这段跑失败 = 现象被抓住\ntest('这条路径应该怎样', () => { assert.equal(真实结果, 期望结果); });",
+              target: '.pro-tester/<发现 id>.test.mjs（不给 target 就用这个默认落点；要 import 仓库的 TS 源码就落到 .ts 并给 command）',
+              command: 'node --test <target>（.ts/.tsx → node --import tsx --test <target>；用仓库自己的 runner 就显式给）',
+            },
             evidenceIndex: 0,
           },
         ],
@@ -78,6 +102,14 @@ export function childPrompt(input: {
     '```',
     '`commandsRun` 是你真的执行过的命令；`findings[].evidenceIndex` 指向其中的第几条。',
     '**没有跑过的结论仍然要写，但 `commandsRun` 留空**——宿主会把它记成"仅静态"，不许编一条命令出来。',
+    '`findings[].case` 是**这段现象的用例**（能写就给；见上面证据纪律里的「用用例证明」）：宿主会把它落盘真跑、输出按证据归档，',
+    '以后复查时照着它能再看见一次。写不出用例的（纯结构判断）省略 `case`，并在 `test` 里说清为什么。',
+    '',
+    // 交回纪律（真事故：一个没转义的双引号让整轮探针白跑）。
+    JSON_DELIVERY_DISCIPLINE,
+    '',
+    // **自校那一步写在这里**：它必须在"交回"之前读到，位置比说得多重要。
+    contractCheck,
   ];
   return lines.join('\n');
 }
@@ -108,6 +140,7 @@ export const CHILD_OUTPUT_SCHEMA = {
           cause: { type: 'string' },
           fix: { type: 'string' },
           test: { type: 'string' },
+          case: CASE_SCHEMA,
           evidenceIndex: { type: 'integer' },
         },
       },

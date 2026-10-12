@@ -6,6 +6,7 @@
  * 而不是安静地假装并行。
  */
 import type { Run, Task } from '../domain/types.js';
+import type { ContractKind } from '../method/contract-check.js';
 
 export interface SubagentSeam {
   list(): string[];
@@ -33,6 +34,13 @@ export interface DispatchTaskInput {
   strategyLabel?: string;
   /** 这是复核任务：结构化回传走 `dispatch/check.ts` 的契约，回收时写进待检查清单，不产生新发现。 */
   checkOf?: string;
+  /**
+   * 这个任务的自校正文（写哪个文件、跑哪条命令校）。
+   *
+   * 为什么挂在任务上而不是在 `childPrompt` 里现算：探针与复核**两条提示词构造路径**都要它，
+   * 而"结果写哪"取决于任务（并行探针不能共用一个草稿文件）——同一个任务在两条路上必须是同一段话。
+   */
+  contractCheck?: string;
 }
 
 export interface DispatchDeps {
@@ -56,7 +64,34 @@ export interface DispatchDeps {
    * run；攥着旧对象改的后果是探针跑完了也没人看得到（真事故见 `dispatch/worker.ts` 顶部）。
    */
   mutate: <T>(change: (run: Run) => T) => Promise<T>;
+  /**
+   * 「时效性核对」那段正文（`method/freshness.ts` 的 `webCheckRecipe`）。
+   *
+   * **必须由宿主注入**（`host/install.ts`：`() => webCheckRecipe(resolveWebScripts())`）：
+   * dispatch 层不许 import `node:`，而解析脚本路径要读磁盘（`analysis/web-scripts.ts`）。
+   * 传函数而不是字符串：宿主每批都重新解析一次，于是进程内改环境变量立刻生效——
+   * 同一个 run 里的所有探针仍然看到同一条命令（它们在同一批里取同一次解析结果）。
+   */
+  webRecipe: () => string;
+  /**
+   * 「交回之前先自校」那段正文（宿主注入；见 `analysis/json-contract.ts`）。
+   *
+   * 传的是**函数**：这次结果写哪个文件、对着哪份 schema 校，都由这一层算好了再交给它渲染
+   * （schema 的绝对路径只有宿主解析得出来：插件可能装在 profile 下走产物、也可能在仓库里走源码）。
+   * 没注入时提示词仍会给一段"没有校验器、请手检并如实说明"的正文——绝不安静地不提这件事。
+   */
+  contractRecipe?: (input: { resultPath: string; kind: ContractKind }) => string;
   log?: (message: string, data?: Record<string, unknown>) => void;
+  /**
+   * **失败路径**的留痕口（宿主注入；见 `host/install.ts`）。
+   *
+   * 真发现：这一层从前只有一个 `log`（宿主把它接成 `diag.info`），于是"探针失败 / 说明没落进 run /
+   * 自动开跑失败"和"开始一次测试"在诊断报告里**同一个级别**——出事时只能靠肉眼在几百行 info 里找。
+   * 有它之后，失败用 warn（诊断报告里一眼能看到级别），过程留痕照旧 info。
+   *
+   * 可选：没注入就退回 `log`（`logWarn ?? log`），不会静默丢；宿主那条路始终会注入。
+   */
+  logWarn?: (message: string, data?: Record<string, unknown>) => void;
 }
 
 export interface DispatchResult {

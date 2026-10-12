@@ -15,7 +15,7 @@
  * * 只看文本，不猜语义——原样交给 `absorb.ts`，等级仍由证据推。
  */
 
-/** 契约的最小形状检查：不是完整 JSON Schema，只问"这是不是那条契约"。 */
+/** 契约的最小形状检查：不是完整 JSON Schema，只问"这是不是那条契约"（探针：`findings` 是数组；复核：`findingId` + `status`）。 */
 function looksLikeContract(value: unknown, kind: 'probe' | 'check'): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const payload = value as Record<string, unknown>;

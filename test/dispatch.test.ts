@@ -11,6 +11,7 @@ import { dispatch } from '../src/pro-tester/dispatch/pool.js';
 import { dispatchDeps } from './helpers/dispatch-deps.js';
 import { parallelism, pickProvider } from '../src/pro-tester/dispatch/provider.js';
 import { childPrompt, CHILD_OUTPUT_SCHEMA } from '../src/pro-tester/dispatch/prompt.js';
+import { contractCheckRecipe } from '../src/pro-tester/method/contract-check.js';
 import { createRun } from '../src/pro-tester/persistence/mutations.js';
 import { STRATEGY_IDS } from '../src/pro-tester/domain/strategy.js';
 import { scanRepos } from '../src/pro-tester/git/scan.js';
@@ -19,6 +20,7 @@ import { strategyList } from '../src/pro-tester/analysis/registry.js';
 import { fakeParent, fakeSubagents, findingsPayload } from './helpers/subagents.js';
 import { makeAnalysisFixture } from './helpers/analysis-fixture.js';
 import { makeRepo } from './helpers/git-repo.js';
+import { testWebRecipe } from './helpers/web-recipe.js';
 
 const step = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -233,5 +235,6 @@ test('选中提交记录时，探针拿到的提示词里带着那个范围', as
   assert.match(prompt, /没有跑过的，不叫发现，叫怀疑/);
   assert.match(prompt, /commandsRun/);
   assert.equal(CHILD_OUTPUT_SCHEMA.required.includes('findings'), true);
-  assert.match(childPrompt({ runTitle: 'T', scope: 'src', taskLabel: 'L', taskArea: 'A', taskPrompt: '去跑' }), /去跑/);
+  // 第三段是"交回前先自校"：无路径那支（本机没有校验器时就是这句）。
+  assert.match(childPrompt({ runTitle: 'T', scope: 'src', taskLabel: 'L', taskArea: 'A', taskPrompt: '去跑' }, testWebRecipe(), contractCheckRecipe({ resultPath: '/tmp/draft.json', kind: 'probe' })), /去跑/);
 });

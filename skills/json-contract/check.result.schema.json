@@ -1,0 +1,38 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://dsh.local/pro-tester/contracts/check.result.schema.json",
+  "title": "复核任务的结构化结果",
+  "description": "复核只回答一条待检查项「现在还成不成立」。契约是封闭的：没有 findings 字段，不许趁机评审新代码。交回之前请用 skills/json-contract/validate.mjs 校验到 OK。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["findingId", "status", "commandsRun"],
+  "properties": {
+    "findingId": {
+      "type": "string",
+      "description": "你在复核的那条发现的 id（原样抄回来）。"
+    },
+    "status": {
+      "type": "string",
+      "enum": ["fixed", "unfixed", "unclear", "obsolete"],
+      "description": "fixed=现象不再出现；unfixed=仍然出现；unclear=拿不准（命令跑不起来等）；obsolete=原判据/位置已不存在。"
+    },
+    "note": {
+      "type": "string",
+      "description": "一句话说明为什么是这个结论（obsolete 要写清原来的什么不存在了、现在是什么形状）。"
+    },
+    "commandsRun": {
+      "type": "array",
+      "description": "你重新跑过的命令（说 fixed/unfixed/obsolete 必须带）。",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["command", "output"],
+        "properties": {
+          "command": { "type": "string", "description": "重新跑的命令。" },
+          "exitCode": { "type": "integer", "description": "退出码；没拿到就省略。" },
+          "output": { "type": "string", "description": "它真实的输出。" }
+        }
+      }
+    }
+  }
+}

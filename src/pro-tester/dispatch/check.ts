@@ -12,10 +12,10 @@
  * 复核的依据是**当时的证据**（那条发现归档的命令与输出）——照着重新跑一遍，看现象是否还在。
  */
 import { commandBlock } from '../method/text.js';
-import { COMMANDS_SCHEMA } from './schema.js';
-import { describeScope } from '../domain/run.js';
+import { COMMANDS_SCHEMA, JSON_DELIVERY_DISCIPLINE } from './schema.js';
+import { describeScope } from '../domain/scope.js';
 import type { DispatchTaskInput } from './seam.js';
-import type { Evidence, Finding, Run } from '../domain/types.js';
+import { CHECK_STATUSES, type Evidence, type Finding, type Run } from '../domain/types.js';
 
 const MAX_EVIDENCE_CHARS = 900;
 
@@ -29,7 +29,7 @@ export function renderCheckEvidence(evidence: Evidence[]): string[] {
   });
 }
 
-export function checkPrompt(input: { runTitle: string; scope: string; finding: Finding; evidence: string[] }): string {
+export function checkPrompt(input: { runTitle: string; scope: string; finding: Finding; evidence: string[]; contractCheck?: string }): string {
   const finding = input.finding;
   return [
     `你在做一次**复核**：测试「${input.runTitle}」里的一条待检查项，只回答它**现在还成不成立**。`,
@@ -54,7 +54,9 @@ export function checkPrompt(input: { runTitle: string; scope: string; finding: F
     '- 说 `fixed` / `unfixed` / `obsolete` 都必须带上你跑的命令与真实输出；拿不准就写 `unclear`，不要猜。',
     '- **原判据可能已经变了**：修复/重构之后，当时的位置、文件、接口可能已经不存在。如果你能用命令证明',
     '  "原来的判据/位置没有了"（文件被删、符号被改名、接口整体换掉），就选 `obsolete`，并在 note 里写清',
-    '  "原来的什么不存在了、现在是什么形状"。**不要**趁机评审新代码、不要提出新问题——你只回答这一条。',
+    '  "原来的什么不存在了、现在是什么形状"——具体到**新的位置 / 名字 / 接口**（改名了写明改成什么）。',
+    '  这句说明会被带去「开始修复」：修的人只有它，才能按新场景判断这条问题是否还在。',
+    '  **不要**趁机评审新代码、不要提出新问题——你只回答这一条。',
     '- `obsolete` 不是逃生门：只是命令跑不起来 / 没看懂，写 `unclear`；现象还在写 `unfixed`；现象消失写 `fixed`。',
     '',
     '## 输出契约（必须是这个 JSON，不要加解释性前后文）',
@@ -70,6 +72,11 @@ export function checkPrompt(input: { runTitle: string; scope: string; finding: F
       2,
     ),
     '```',
+    '',
+    // 交回纪律：复核的 JSON 比探针小得多，但"没转义的双引号"是同一个坑（见 schema.ts 的说明）。
+    JSON_DELIVERY_DISCIPLINE,
+    // 自校那一步：复核同样要先写成文件校一遍再交回。
+    ...(input.contractCheck ? ['', input.contractCheck] : []),
   ]
     .filter(Boolean)
     .join('\n');
@@ -82,14 +89,15 @@ export const CHECK_OUTPUT_SCHEMA = {
   required: ['findingId', 'status', 'commandsRun'],
   properties: {
     findingId: { type: 'string' },
-    status: { type: 'string', enum: ['fixed', 'unfixed', 'unclear', 'obsolete'] },
+    // 取值清单取 domain 那一份：契约与标签表、读盘守卫是同一份名单（加一个状态不会只改一处）。
+    status: { type: 'string', enum: CHECK_STATUSES },
     note: { type: 'string' },
     commandsRun: COMMANDS_SCHEMA,
   },
 } as const;
 
 /** 把待复核的发现 id 列表展开成复核任务；不存在的 id 如实返回，不静默丢掉。 */
-export function buildCheckTasks(run: Run, findingIds: string[]): { tasks: DispatchTaskInput[]; unknown: string[] } {
+export function buildCheckTasks(run: Run, findingIds: string[], contractCheckFor?: (finding: Finding) => string): { tasks: DispatchTaskInput[]; unknown: string[] } {
   const tasks: DispatchTaskInput[] = [];
   const unknown: string[] = [];
   for (const findingId of findingIds) {
@@ -106,6 +114,7 @@ export function buildCheckTasks(run: Run, findingIds: string[]): { tasks: Dispat
         scope: describeScope(run.scope),
         finding,
         evidence: renderCheckEvidence(run.evidence.filter((item) => finding.evidenceIds.includes(item.id))),
+        ...(contractCheckFor ? { contractCheck: contractCheckFor(finding) } : {}),
       }),
       checkOf: finding.id,
     });

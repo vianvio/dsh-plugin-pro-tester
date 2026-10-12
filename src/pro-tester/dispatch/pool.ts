@@ -15,7 +15,7 @@
  * * **写 run 一律经过 `deps.mutate`（store 当前那一份），并按任务 id 定位**——理由与那次真事故写在
  *   `worker.ts` 顶部：探针自己会调 `tester_status`，而它会把 store 里的 run 换成新对象。
  */
-import { describeScope, describeTargets } from '../domain/run.js';
+import { describeScope, describeTargets } from '../domain/scope.js';
 import { STRATEGY_IDS } from '../domain/strategy.js';
 import { collectProviderFacts, dedupeFacts, renderFacts } from '../analysis/collect.js';
 import { createSourceAccess } from '../analysis/imports.js';
@@ -24,6 +24,7 @@ import { scopesOfRun } from '../analysis/scope.js';
 import { pushEvent, recordEvidence } from '../persistence/mutations.js';
 import { buildCheckTasks } from './check.js';
 import { childPrompt } from './prompt.js';
+import { fillProbeSelfChecks, selfCheckText } from './self-check.js';
 import { DEFAULT_CONCURRENCY, MAX_CONCURRENCY, pickProvider } from './provider.js';
 import { createTask, runOne } from './worker.js';
 import type { Fact } from '../analysis/types.js';
@@ -58,7 +59,7 @@ export async function dispatch(
         if (current.id === run.id) pushEvent(current, 'note', message, data);
       });
     } catch (error) {
-      deps.log?.('这条说明没落进 run', { message, error: error instanceof Error ? error.message : String(error) });
+      (deps.logWarn ?? deps.log)?.('这条说明没落进 run', { message, error: error instanceof Error ? error.message : String(error) });
     }
   };
   if (!subagents) {
@@ -70,9 +71,8 @@ export async function dispatch(
       unavailable: '这台宿主没有 `subagents` 服务（DSH 没装上子代理提供方），无法并行分派。请改用单机顺序验证，或装好提供方再试。',
     };
   }
-  // 父代理是**硬前提**，不是可选件：子代理要挂到 `parent.ctx` 上，驱动还要读 `parent.options`（模型、
-  // 委派深度）。传 undefined 的后果不是"降级"，而是驱动里抛
-  // `Cannot read properties of undefined (reading 'options')`——那句话对用户毫无信息量，所以判据放在这里。
+  // 父代理是**硬前提**：子代理挂在 `parent.ctx` 上、驱动还读 `parent.options`；传 undefined 会在驱动里
+  // 抛 `Cannot read properties of undefined (reading 'options')`——那句话对用户毫无信息量，所以判据放这里。
   if (!deps.parent) return { started: [], settled: [], provider: '', concurrency: 0, unavailable: '这次调用没有可挂的父代理，子代理建不起来（子代理要挂到父代理的 ctx 上，模型与委派深度也从父代理来）。面板那条路：先打开要测的那个会话（从设置页打开时没有会话）；工具那条路：这次执行没有归属的 agent。' };
   const { provider, unavailable } = pickProvider(subagents, input.provider);
   if (!provider) return { started: [], settled: [], provider: '', concurrency: 0, ...(unavailable ? { unavailable } : {}) };
@@ -83,8 +83,8 @@ export async function dispatch(
   const intent = (run.scope.strategies ?? []).filter((id) => strategyById(id));
   const requestedStrategies = input.strategies?.length ? input.strategies : input.tasks?.length || input.checks?.length ? [] : intent.length ? intent : [...STRATEGY_IDS];
   const tasks: DispatchTaskInput[] = [...(input.tasks ?? [])];
-  // 复核任务：与探针同一口并发池、同一套失败隔离，只是契约不同（见 dispatch/check.ts）。
-  const checkBuild = buildCheckTasks(run, input.checks ?? []);
+  // 复核任务：同一个并发池、同一套失败隔离，只是契约不同（见 dispatch/check.ts）；自校正文在这里就带上。
+  const checkBuild = buildCheckTasks(run, input.checks ?? [], (finding) => selfCheckText(deps, run, `check-${finding.id}`, 'check'));
   tasks.push(...checkBuild.tasks);
   const unknownStrategies: string[] = [];
   for (const id of requestedStrategies) {
@@ -106,16 +106,17 @@ export async function dispatch(
   for (const task of tasks) if (task.strategy && !strategyById(task.strategy)) unknownStrategies.push(task.strategy);
   if (unknownStrategies.length) await note(`没有登记这些分析策略：${[...new Set(unknownStrategies)].join('、')}`, { unknown: [...new Set(unknownStrategies)] });
   if (checkBuild.unknown.length) await note(`要复核的发现找不到：${checkBuild.unknown.join('、')}`, { unknown: checkBuild.unknown });
+  fillProbeSelfChecks(deps, run, tasks); // 探针的自校正文（复核那条已带）
+
   if (!tasks.length) {
     return { started: [], settled: [], provider, concurrency: 0, ...(unknownStrategies.length ? { unknownStrategies } : {}), ...(checkBuild.unknown.length ? { unknownChecks: checkBuild.unknown } : {}) };
   }
 
+  // 并发上限：调用方给的值与插件上限取小（一个探针一份子代理，开太多会互相抢）。
   const concurrency = Math.max(1, Math.min(input.concurrency ?? DEFAULT_CONCURRENCY, MAX_CONCURRENCY));
-  // 提交记录那条路：范围必须传到子代理手上，否则它会自己另挑一处测，报告就与提交记录脱钩了。
-  const targets = deps.targets ?? scopeTargetsText(run);
+  const targets = deps.targets ?? scopeTargetsText(run); // 提交记录那条路：范围必须传到子代理手上，否则它会另挑一处测
   const scopes = scopesOfRun(run);
-  // 范围解析出 0 个文件时必须说出来：否则每个方向都会"采集了 0 条事实"，
-  // 看起来像"这个仓库没什么可说的"，实际是范围根本没落地（真事故：按描述入口 0 事实）。
+  // 范围解析出 0 个文件必须说出来：否则每个方向都"采集了 0 条事实"，看着像"这仓库没什么可说的"。
   if (!scopes.length) await note('范围没解析出任何文件：这次没有客观事实可用，探针得自己把事实跑出来。');
   else {
     // 提交记录那条路：范围里声明的文件数与真找到的对不上时必须说一声——路径没解析对（改名/引号）、
@@ -124,8 +125,7 @@ export async function dispatch(
     const found = scopes.reduce((sum, scope) => sum + scope.files.length, 0);
     if (declared > found) await note(`范围内声明了 ${declared} 个改动文件，磁盘上只找到 ${found} 个：事实只看了找到的那些（其余的可能是路径没解析对、或已被删/改名）`);
   }
-  // 事实的采集单位是**提供方**（`size` 挂在 3 个方向下，从前跑 3 遍）、并且一次分派共享一份
-  // `SourceAccess`（每个文件只读一次盘）。事实内容不变，只是别把同一批文件同步读 11 遍。
+  // 事实按**提供方**采集（从前 `size` 挂 3 个方向就跑 3 遍），一次分派共享一份 `SourceAccess`。
   const source = createSourceAccess();
   const providerFacts = new Map<string, { facts: Fact[]; failed: { provider: string; reason: string }[] }>();
   const factsOf = new Map<string, { facts: Fact[]; evidenceIds: string[] }>();
@@ -187,7 +187,7 @@ export async function dispatch(
       ...(run.scope.claim ? { claim: run.scope.claim } : {}),
       ...(strategy ? { strategy: { label: strategy.label, skill: strategy.skill } } : {}),
       ...(factsText ? { facts: factsText } : {}),
-    });
+    }, deps.webRecipe(), task.contractCheck ?? '');
     // 事实作为这个探针的输入证据挂上去：详情里能一眼看到"它当时手里有什么"。
     const createdTask = await createTask(
       deps,
@@ -202,7 +202,7 @@ export async function dispatch(
       factEvidenceIds,
     );
     if (!createdTask) {
-      // run 在分派过程中被换掉了（有人重开了一次测试 / 清空）：如实说，别把探针派进一份已经作废的 run。
+      // run 在分派过程中被换掉了：如实说，别把探针派进一份已经作废的 run。
       return { started: [], settled: [], provider, concurrency: 0, unavailable: '这次测试在分派过程中被换掉了（被重开或清空），没有派探针。重新开一次测试。' };
     }
     created.push(createdTask);

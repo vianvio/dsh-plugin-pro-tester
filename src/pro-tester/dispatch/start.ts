@@ -15,6 +15,7 @@ import { dispatch } from './pool.js';
 import type { RunStore } from '../persistence/run-store.js';
 import type { Run } from '../domain/types.js';
 import type { DispatchResult, DispatchTaskInput, SubagentSeam } from './seam.js';
+import type { ContractKind } from '../method/contract-check.js';
 
 export interface ProbeStartDeps {
   /** 写 run 的唯一出口（host 装配时给的就是 `store.mutate` 的宿主 store）。 */
@@ -23,7 +24,13 @@ export interface ProbeStartDeps {
   /** 子代理挂在谁下面（面板：那个会话的活 agent；工具：`exec.agent`）。 */
   parent: unknown;
   signal: AbortSignal;
+  /** 「时效性核对」那段正文的解析口（宿主注入；见 `dispatch/seam.ts` 的 `DispatchDeps.webRecipe`）。 */
+  webRecipe: () => string;
+  /** 「交回之前先自校」那段正文（宿主注入；见 `dispatch/seam.ts` 的 `DispatchDeps.contractRecipe`）。 */
+  contractRecipe?: (input: { resultPath: string; kind: ContractKind }) => string;
   log?: (message: string, data?: Record<string, unknown>) => void;
+  /** 失败路径的留痕口（见 `dispatch/seam.ts` 的 `DispatchDeps.logWarn`）。 */
+  logWarn?: (message: string, data?: Record<string, unknown>) => void;
 }
 
 /** 一次"开跑"的结果：面板用它决定显示什么，工具用它决定回什么 JSON。 */
@@ -55,7 +62,7 @@ export async function startProbes(
   input: { strategies?: string[]; tasks?: DispatchTaskInput[]; checks?: string[]; wait?: boolean },
 ): Promise<ProbeStartOutcome> {
   return dispatch(
-    { run, subagents: deps.subagents, parent: deps.parent, signal: deps.signal, mutate: (change) => deps.store.mutate(change), log: deps.log },
+    { run, subagents: deps.subagents, parent: deps.parent, signal: deps.signal, webRecipe: deps.webRecipe, contractRecipe: deps.contractRecipe, mutate: (change) => deps.store.mutate(change), log: deps.log, logWarn: deps.logWarn },
     input,
   );
 }
@@ -71,8 +78,9 @@ export async function recordDispatchFailure(deps: ProbeStartDeps, runId: string,
       if (current.id !== runId) return;
       pushEvent(current, 'note', `自动开跑失败：${reason}`);
     });
-    deps.log?.('自动开跑失败', { runId, reason });
+    // 派不出去是**失败**，不是过程留痕：走 warn 口（宿主接的是 `diag.warn`）。
+    (deps.logWarn ?? deps.log)?.('自动开跑失败', { runId, reason });
   } catch (error) {
-    deps.log?.('自动开跑失败，而且这条原因没能记进 run（run 已经不在了？）', { runId, reason, error: error instanceof Error ? error.message : String(error) });
+    (deps.logWarn ?? deps.log)?.('自动开跑失败，而且这条原因没能记进 run（run 已经不在了？）', { runId, reason, error: error instanceof Error ? error.message : String(error) });
   }
 }

@@ -5,12 +5,13 @@
  * 这句纪律必须在 description 里出现一次，而不是只写在 skill 里（skill 可能没被加载）。
  */
 import type { Run } from '../domain/types.js';
+import type { ContractKind } from '../method/contract-check.js';
 import type { SubagentSeam } from '../dispatch/seam.js';
 import type { RunStore } from '../persistence/run-store.js';
 
-/** 工具的执行上下文里我们用到的那一点：`agent`（会话归属）与 `signal`（取消）。 */
+/** 工具的执行上下文里我们用到的那一点：`agent`（会话归属与会话工作区）与 `signal`（取消）。 */
 export interface ToolExec {
-  agent?: { session?: { id?: unknown } };
+  agent?: { session?: { id?: unknown; header?: { cwd?: unknown } } };
   /** 取消信号（分派把它传给子代理）。 */
   signal?: AbortSignal;
 }
@@ -23,7 +24,13 @@ export interface ToolDeps {
   storeFor: (sessionId?: string) => RunStore;
   /** 现取：这台宿主可能没有子代理服务，也可能晚于本插件上线。 */
   subagents: () => SubagentSeam | undefined;
+  /** 「时效性核对」正文的解析口（宿主注入；见 `dispatch/seam.ts` 的 `DispatchDeps.webRecipe`）。 */
+  webRecipe: () => string;
+  /** 「交回之前先自校」那段正文（宿主注入；见 `dispatch/seam.ts` 的 `DispatchDeps.contractRecipe`）。 */
+  contractRecipe?: (input: { resultPath: string; kind: ContractKind }) => string;
   log: (message: string, data?: Record<string, unknown>) => void;
+  /** 失败路径的留痕口（宿主接 `diag.warn`；见 `dispatch/seam.ts` 的说明）。没注入就退回 `log`。 */
+  logWarn?: (message: string, data?: Record<string, unknown>) => void;
 }
 
 /** 所有 tester_* 工具的输出都是纯文本内容块——只留这一份，免得七个文件各写一遍。 */
@@ -44,4 +51,35 @@ export async function requireRun(store: RunStore): Promise<Run> {
   const run = store.current();
   if (!run) throw new Error('还没有 run：先用 tester_run 开一个（或让用户在右侧面板里新建）。');
   return run;
+}
+
+/** 这次调用该在哪个目录里干活，以及这个判断是怎么来的（来源要能如实报给模型）。 */
+export interface CallCwd {
+  cwd: string;
+  /** `args` = 模型显式传的；`session` = 这次调用所属会话的工作区；`process` = 兜底（宿主进程目录）。 */
+  source: 'args' | 'session' | 'process';
+}
+
+/**
+ * 「从哪个目录找」的**唯一**默认值判据：`args.cwd` → 这次调用所属会话的工作区 → 最后才 `process.cwd()`。
+ *
+ * 为什么必须按会话取，而不是直接用 `process.cwd()`：`process.cwd()` 是**宿主进程**的目录，从来不是
+ * 会话工作区的契约。desktop/profile 架构下宿主是长驻单例进程，它的 cwd 是 app 自己的目录
+ * （`~/.dsh/profiles/<profile>` 或某个模块目录）——在那里扫仓库只会得到 `repos: []`；而内置工具与面板
+ * 走的是另一条路（`agent.session.header.cwd`），于是"只有这个插件掉队"（用户报的真实故障）。
+ *
+ * 会话工作区是官方契约：`@deepseek-ai/dsh-tool-bash` 的 `resolveWorkdir` 用
+ * `exec.agent?.session.header.cwd`，`dsh-tool-fs` 的 `sessionCwd()` 同源（它自己的注释写着"不是服务器的
+ * 启动目录"），17 个官方包在读它。我们本来就在同一个 `exec.agent.session` 上取 id（`sessionOf`），
+ * 取 cwd 不需要任何新能力。
+ *
+ * `process.cwd()` 只留作最后兜底（无 agent 的 SDK/PTC 调用、会话头里没有 cwd）——但**来源会跟着返回值
+ * 一起报出去**，让"找错目录"变成一句看得见的话，而不是一个看起来正常的空结果。
+ */
+export function cwdOf(exec: ToolExec | undefined, explicit?: string): CallCwd {
+  const asked = explicit?.trim();
+  if (asked) return { cwd: asked, source: 'args' };
+  const header = exec?.agent?.session?.header?.cwd;
+  if (typeof header === 'string' && header.trim()) return { cwd: header, source: 'session' };
+  return { cwd: process.cwd(), source: 'process' };
 }
