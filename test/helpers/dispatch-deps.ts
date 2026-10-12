@@ -7,6 +7,7 @@
  */
 import { scratchPath } from './scratch.js';
 import { fakeParent } from './subagents.js';
+import { webCheckRecipe } from '../../src/pro-tester/method/freshness.js';
 import { RunStore } from '../../src/pro-tester/persistence/run-store.js';
 import type { Run } from '../../src/pro-tester/domain/types.js';
 import type { DispatchDeps } from '../../src/pro-tester/dispatch/seam.js';
@@ -28,6 +29,9 @@ export function dispatchDeps(run: Run, extra: Partial<DispatchDeps> = {}): TestD
     subagents: undefined,
     parent: fakeParent(),
     signal: new AbortController().signal,
+    // 默认给一段"本机没有联网工具"的配方：测试不该因为这台机器上恰好有脚本而变红/变绿。
+    // 要断言"提示词里带着真命令"的测试自己覆盖它（见 test/freshness.test.ts）。
+    webRecipe: () => webCheckRecipe({}),
     mutate: (change) => store.mutate(change),
     store,
     ...extra,

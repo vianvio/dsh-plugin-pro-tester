@@ -50,7 +50,7 @@ async function edit(deps: DispatchDeps, taskId: string, change: LiveChange): Pro
       return task;
     });
   } catch (error) {
-    deps.log?.('这次改动没落上（run 已经不在了？）', { taskId, error: error instanceof Error ? error.message : String(error) });
+    (deps.logWarn ?? deps.log)?.('这次改动没落上（run 已经不在了？）', { taskId, error: error instanceof Error ? error.message : String(error) });
     return undefined;
   }
 }
@@ -67,7 +67,7 @@ export async function createTask(deps: DispatchDeps, input: Parameters<typeof st
     });
   } catch (error) {
     // store 里连 run 都没有了（被清空/被换掉）：不抛——调用方会如实说"这次测试被换掉了"。
-    deps.log?.('建任务没落上（run 已经不在了？）', { label: input.label, error: error instanceof Error ? error.message : String(error) });
+    (deps.logWarn ?? deps.log)?.('建任务没落上（run 已经不在了？）', { label: input.label, error: error instanceof Error ? error.message : String(error) });
     return undefined;
   }
 }
@@ -131,7 +131,7 @@ export async function runOne(deps: DispatchDeps, task: Task, provider: string): 
       // dispose 失败没有补救动作：子代理已经不在我们的控制范围内。但**不能无声吞掉**：
       // 子会话没被释放可能是资源泄漏的线索，而且它与相邻分支的留痕纪律是同一条（真发现 f_4a29193f：
       // 同文件里别的失败都记了 deps.log，只有这两处零留痕——复核说明没写进 run 时也查不到痕迹）。
-      deps.log?.('子代理 dispose 失败（没有补救动作，但如实留痕）', {
+      (deps.logWarn ?? deps.log)?.('子代理 dispose 失败（没有补救动作，但如实留痕）', {
         taskId: task.id,
         childId: task.childId,
         error: error instanceof Error ? error.message : String(error),
@@ -143,6 +143,11 @@ export async function runOne(deps: DispatchDeps, task: Task, provider: string): 
         state: live.state,
       }),
     );
+    // 任务**没跑成**（failed / aborted）走 warn：这是最常见的失败（探针没按契约交回、驱动报错），
+    // 从前它与"完成"在诊断报告里同一个级别（真发现）。异常早退的那条路不在这里——它已经记过了。
+    if (settled && settled.state !== 'ok') {
+      (deps.logWarn ?? deps.log)?.('探针结束但没有跑成', { taskId: task.id, label: settled.label, state: settled.state, error: settled.error?.slice(0, 300) });
+    }
     // 把最终状态抄回**调用方手里那份快照**：权威状态早就写进 store 了（上面每一次 edit），
     // 而 `dispatch({ wait: true })` 的回执读的是这份快照——期间有人重读盘、换过对象的话，快照会停在
     // "running"，回执就会对模型撒谎（真事故：回执说在跑，store 里已经 ok 且带 1 条发现）。
