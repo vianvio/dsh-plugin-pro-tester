@@ -15,12 +15,13 @@ import { makeAnalysisFixture } from './helpers/analysis-fixture.js';
 import { handlePanelEndpoint } from '../src/pro-tester/panel-rpc/router.js';
 import { RunStore } from '../src/pro-tester/persistence/run-store.js';
 import { STRATEGY_IDS } from '../src/pro-tester/domain/strategy.js';
+import { testWebRecipe } from './helpers/web-recipe.js';
 
 test('面板重跑方向：按选中的方向分派，与工具走同一条 dispatch', async () => {
   const fixture = makeAnalysisFixture();
   const fake = fakeSubagents(() => ({ structured: { summary: 'ok', commandsRun: [{ command: 'echo hi', output: 'hi' }], findings: [] } }));
   const store = new RunStore(scratchPath('panel-dispatch.json'));
-  const d = { store, storeFor: () => store, subagents: fake.seam, log: () => undefined, resolveParent: () => fakeParent() };
+  const d = { store, storeFor: () => store, subagents: fake.seam, log: () => undefined, webRecipe: testWebRecipe, resolveParent: () => fakeParent() };
 
   const created = await handlePanelEndpoint('pro-tester/new', { title: '面板派', paths: [fixture.srcDir], strategies: ['duplication'] }, d);
   assert.deepEqual((created.value as { run: { scope: { strategies: string[] } } }).run.scope.strategies, ['duplication'], '新建时选的方向要存进 run');
@@ -36,7 +37,7 @@ test('新建 = 开跑：新建之后探针已经在跑，不需要再点一次',
   const fixture = makeAnalysisFixture();
   const fake = fakeSubagents(() => ({ structured: { summary: 'ok', commandsRun: [], findings: [] } }));
   const store = new RunStore(scratchPath('panel-autostart.json'));
-  const d = { store, storeFor: () => store, subagents: fake.seam, log: () => undefined, resolveParent: () => fakeParent() };
+  const d = { store, storeFor: () => store, subagents: fake.seam, log: () => undefined, webRecipe: testWebRecipe, resolveParent: () => fakeParent() };
 
   const created = await handlePanelEndpoint('pro-tester/new', { title: '新建就开跑', paths: [fixture.srcDir] }, d);
   assert.equal(created.ok, true, created.error?.message ?? '');
@@ -60,7 +61,7 @@ test('自动开跑派不出去：run 照建，原因记进时间线，面板不�
   const fake = fakeSubagents(() => ({ structured: { summary: 'ok', commandsRun: [], findings: [] } }));
   const store = new RunStore(scratchPath('panel-autostart-refused.json'));
   // 拿不到这个会话的活代理（面板从设置页打开、或会话不在内存里）。
-  const d = { store, storeFor: () => store, subagents: fake.seam, log: () => undefined, resolveParent: () => undefined };
+  const d = { store, storeFor: () => store, subagents: fake.seam, log: () => undefined, webRecipe: testWebRecipe, resolveParent: () => undefined };
 
   const created = await handlePanelEndpoint('pro-tester/new', { title: '没拿到活代理', paths: [fixture.srcDir] }, d);
   assert.equal(created.ok, true, '新建本身必须成功：派不出去不等于这次测试不存在');
@@ -90,7 +91,7 @@ test('重跑：没有 run / 不能并行 / 没有父代理时都如实报错，�
 
   const created = await handlePanelEndpoint('pro-tester/new', { title: '没有并行' }, empty);
   assert.equal(created.ok, true);
-  const withoutSeam = { store: empty.store, storeFor: () => empty.store, subagents: undefined, log: () => undefined, resolveParent: () => fakeParent() };
+  const withoutSeam = { store: empty.store, storeFor: () => empty.store, subagents: undefined, log: () => undefined, webRecipe: testWebRecipe, resolveParent: () => fakeParent() };
   const reply = await handlePanelEndpoint('pro-tester/dispatch', { strategies: ['architecture'] }, withoutSeam);
   assert.equal(reply.ok, false);
   assert.match(reply.error?.message ?? '', /subagents/);
@@ -114,7 +115,7 @@ test('自动开跑的失败原因要落在 store 那份 run 上：并发重读�
     if (writes >= 2) await store.load(true);
     await persist(target);
   };
-  const d = { store, storeFor: () => store, subagents: fake.seam, log: () => undefined, resolveParent: () => undefined };
+  const d = { store, storeFor: () => store, subagents: fake.seam, log: () => undefined, webRecipe: testWebRecipe, resolveParent: () => undefined };
 
   const created = await handlePanelEndpoint('pro-tester/new', { title: '重读盘', paths: [fixture.srcDir] }, d);
   assert.equal((created.value as { autoDispatch: { started: boolean } }).autoDispatch.started, false);

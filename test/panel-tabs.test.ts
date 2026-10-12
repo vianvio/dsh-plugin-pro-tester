@@ -1,11 +1,12 @@
 /**
- * 三个页签的渲染测试：**过程 / 发现 / 方案**。
+ * 页签与发现卡片的渲染测试：**过程 / 发现 / 方案**。
  *
- * 这里的页签结构是用户拍过的：从前"发现"与"待检查"是两个页签（同一批数据说两遍），
- * "方案"又一页一页地列每条问题的改法（那是把清单再说一遍），"报告"又把前面所有内容再抄一遍。
- * 现在：发现 = 发现 + 待检查（一条问题一张卡，等级/复核状态/改法/能抓住它的测试/证据/移除都在上面），
- * 方案 = 从这批发现推出来的**测试方案**（单测 + 端到端：测哪条路径、造什么输入、断言什么），
+ * 页签结构是用户拍过的：从前"发现"与"待检查"是两个页签（同一批数据说两遍），"报告"又把前面所有内容
+ * 再抄一遍。现在：发现 = 发现 + 待检查（一条问题一张卡，等级、复核状态、改法、证据、移除都在上面），
  * 报告不再是页签。
+ *
+ * **方案页签的功能已经清掉**（用户拍的决定）：留页签、写 TODO 占位。所以下面钉的是"这一页只剩说明、
+ * 不再有运行入口"。卡片上「用例」那一块（chip / 代码块 / 「跑用例」按钮）在 `panel-finding-case.test.ts`。
  *
  * 这些测试只做最便宜也最值钱的事：喂一份真 run 渲染成 HTML，断言该在的在、不该在的不在——
  * 渲染崩掉（`run.findings` 上是 undefined 之类）是这类面板最常见的故障，一崩就是整根侧栏空白。
@@ -14,52 +15,27 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { FindingsTab } from '../src/pro-tester/panel/tabs/findings.js';
 import { PlanTab } from '../src/pro-tester/panel/tabs/plan.js';
 import { EMPTY_RUN } from '../src/pro-tester/domain/run.js';
 import { recordEvidence, recordFinding, settleTask, startTask } from '../src/pro-tester/persistence/mutations.js';
-import type { Run } from '../src/pro-tester/domain/types.js';
-
-/** 一份"有探针、有发现、有方案"的 run：两个页签都用它。 */
-function runWithFindings(): Run {
-  const run = EMPTY_RUN('run_tabs', '三种页签', { paths: ['src'], repo: '/work/repo', mode: 'describe', targets: [] });
-  const task = startTask(run, { label: '架构探针', area: 'src', prompt: 'p', provider: 'spawn', strategy: 'architecture', strategyLabel: '架构：分层与依赖' });
-  const evidence = recordEvidence(run, { command: 'node probe.mjs', output: 'handoffAttached=false', exitCode: 0, source: task.id });
-  recordFinding(run, {
-    title: '切换后没有附交接块',
-    kind: 'bug',
-    severity: 'blocker',
-    area: 'handoff',
-    where: 'handoff.ts:120',
-    cause: '判断写反',
-    repro: ['node probe.mjs'],
-    expected: '附上交接块',
-    observed: '没附',
-    fix: '改成 !switched',
-    test: '单测断言首轮带交接块',
-    source: task.id,
-    evidenceIds: [evidence.id],
-  });
-  // 这一条故意什么都不写：卡片上要说清"还缺改法 / 还缺能抓住它的测试"。
-  recordFinding(run, { title: '怀疑这里没加锁', kind: 'risk', severity: 'minor', area: 'lock', cause: '读代码看不到', source: 'host' });
-  settleTask(run, task, { state: 'ok' });
-  run.plan.unit.push({ id: 'plan_u1', title: '断言首轮带交接块', code: "test('首轮带交接块', () => { assert.ok(true); });", target: 'test/handoff.test.ts' });
-  run.plan.e2e.push({ id: 'plan_e1', title: '真机切一次模型', code: "test('切换后仍能继续', async () => { ok = await realSwitch(); assert.equal(ok, true); });" });
-  return run;
-}
-
-const renderFindings = (run: Run, extra: Record<string, unknown> = {}) =>
-  renderToStaticMarkup(
-    createElement(FindingsTab, { run, sessionId: 's_1', busy: false, error: '', act: async () => undefined, openFinding: '', onToggle: () => undefined, ...extra } as never),
-  );
+import { renderFindings, runWithFindings } from './helpers/panel-fixture.js';
 
 test('发现页签：一条问题一张卡——等级、复核状态、证据、移除都在上面', () => {
   const run = runWithFindings();
   run.checklist = { results: { [run.findings[0]!.id]: { status: 'unfixed', at: 3, note: '仍然没附上' } } };
   const html = renderFindings(run);
 
-  assert.match(html, /发现（2）/);
-  assert.match(html, /已验证 1 · 仅静态 1 · 待检查 1 · 已修复 0 · 仍未修复 1/);
+  // 抬头就是那几行**筛选标签**（真反馈："开头的发现(52)就不需要了…直接做成筛选标签即可"）：
+  // 总数在「清单」那颗上，等级、复核状态、用例覆盖各是一颗能点的标签。
+  assert.match(html, /按状态/);
+  assert.match(html, /按证据/);
+  assert.match(html, /清单 2/, '抬头给总数：还在清单上的是 2 条');
+  assert.match(html, /已验证 1/);
+  assert.match(html, /仅静态 1/);
+  assert.match(html, /有用例 0/, '用例覆盖也在标签上（这里一条都没有）');
+  assert.match(html, /待检查 1/);
+  assert.match(html, /仍未修复 1/);
+  assert.doesNotMatch(html, /发现（2）|已验证 1 ·/, '旧的标题与那行只读统计文字都不再画了');
   assert.match(html, /切换后没有附交接块/);
   assert.match(html, /仍未修复/, '复核结论就在卡片上（不再需要切到另一个页签）');
   assert.match(html, /移除/);
@@ -110,7 +86,8 @@ test('发现页签：只剩「仍未修复」时，「校验完成情况」照�
     },
   };
   const html = renderFindings(run);
-  assert.match(html, /待检查 0/);
+  assert.doesNotMatch(html, /待检查 \d/, '一条待检查都没有：那颗标签根本不画（0 的标签只会占地方）');
+  assert.match(html, /已修复 1/);
   assert.match(html, /仍未修复 1/);
   assert.doesNotMatch(html, /disabled/, '有待复核的"仍未修复"条目时，按钮不该是灰的');
 
@@ -130,53 +107,26 @@ test('发现页签空状态：说人话，不白屏', () => {
   const empty = EMPTY_RUN('run_empty', '空', { paths: [], mode: 'describe', targets: [] });
   const html = renderFindings(empty);
   assert.match(html, /还没有记录发现/);
-  assert.match(html, /发现（0）/);
+  assert.doesNotMatch(html, /按状态|按证据/, '一条发现都没有：没有可筛的，标签行不画（只剩那句人话）');
 });
 
-test('方案页签：每条是**可执行的用例代码**，带「运行」按钮（不是文字描述）', () => {
+test('方案页签：功能清掉后只留说明与 TODO（不再有「运行」按钮，也不假装还有入口）', () => {
   const run = runWithFindings();
-  const html = renderToStaticMarkup(createElement(PlanTab, { run, act: async () => ({ exitCode: 0 }), sessionId: 's_1' } as never));
-  assert.match(html, /单测 1 · 端到端 1 · 可运行 2 · 已执行 0/);
-  assert.match(html, /单元测试（1）/);
-  assert.match(html, /端到端（1）/);
-  assert.match(html, /断言首轮带交接块/);
-  assert.match(html, /test\/handoff\.test\.ts/, '落盘位置要写出来（点了运行它会真写进去）');
-  assert.match(html, /运行/, '有代码的条目要能一键跑');
-  assert.match(html, /尚未执行/);
-  // 代码默认收着：先看标题与结果，想看代码再展开。
-  assert.doesNotMatch(html, /assert\.ok\(true\)/);
-  const opened = renderToStaticMarkup(createElement(PlanTab, { run, act: async () => ({ exitCode: 0 }), sessionId: 's_1' } as never));
-  assert.match(opened, /运行/);
-
-  // 改法是发现记录的内容（发现卡展开可见、报告里也带）：方案页不转述。
-  assert.doesNotMatch(html, /改成 !switched/);
-  assert.doesNotMatch(html, /切换后没有附交接块/);
+  const html = renderToStaticMarkup(createElement(PlanTab, { run } as never));
+  assert.match(html, /测试方案（暂未开放）/, '页签还在（用户拍的：tab 本身保留）');
+  assert.match(html, /TODO/, '留下 TODO 占位，下一版从这里接着做');
+  assert.match(html, /每条发现自己带一段能跑的用例/, '说清功能去哪了——不是静默消失');
+  assert.match(html, /发现/, '指到真正能干这件事的地方');
+  assert.match(html, /单测 1 条 \/ 端到端 1 条（可运行 2 条）/, '记录还在：历史数据读得回来，报告照旧出');
+  assert.doesNotMatch(html, /「运行」/, '这一页不再有运行入口');
+  assert.doesNotMatch(html, /断言首轮带交接块/, '不再逐条列方案（那是"同一件事的第二套说法"）');
 });
 
-test('方案页签：只有描述、没有代码的条目要**标出来**（跑不了就不假装能跑）', () => {
-  const run = runWithFindings();
-  run.plan.unit.push({ id: 'plan_u2', title: '只写了句描述', code: '' });
-  const html = renderToStaticMarkup(createElement(PlanTab, { run, act: async () => ({ exitCode: 0 }) } as never));
-  assert.match(html, /还只是描述（没有可执行代码）/);
-  assert.match(html, /可运行 2/);
-  assert.match(html, /有 1 条还只是描述/);
-});
-
-test('方案页签：跑过的条目显示通过/失败 + 时间（结论来自真跑，不是自称）', () => {
-  const run = runWithFindings();
-  run.plan.e2e[0]!.run = { at: Date.now(), exitCode: 1, evidenceId: 'ev_1', command: 'node --test x' };
-  const html = renderToStaticMarkup(createElement(PlanTab, { run, act: async () => ({ exitCode: 0 }) } as never));
-  assert.match(html, /失败 exit 1/);
-  assert.match(html, /失败 1/);
-});
-
-test('方案页签空状态：说清"还没记"，并要求**带代码**', () => {
+test('方案页签空状态：照样是说明，不白屏', () => {
   const empty = EMPTY_RUN('run_plan_empty', '空方案', { paths: [], mode: 'describe', targets: [] });
   const html = renderToStaticMarkup(createElement(PlanTab, { run: empty } as never));
-  assert.match(html, /单测 0 · 端到端 0 · 可运行 0/);
-  assert.match(html, /还没记测试方案/);
-  assert.match(html, /tester_plan/);
-  assert.match(html, /不是描述/);
+  assert.match(html, /单测 0 条 \/ 端到端 0 条（可运行 0 条）/);
+  assert.match(html, /TODO/);
 });
 
 test('发现页签：正在核验的那条带逐条 loading，核验没跑成的那条说清"没验成"', () => {
@@ -190,8 +140,8 @@ test('发现页签：正在核验的那条带逐条 loading，核验没跑成的
   const html = renderFindings(run);
   assert.match(html, /核验中…/, '在跑的那一条要自己亮着——这是"具体哪几条在验"的答案');
   assert.equal((html.match(/aria-busy="true"/g) ?? []).length, 2, '核验中：两个动作按钮都进 loading（现在别再点了）');
+  assert.match(html, /核验中 1 条/, '面板上也要有一句总数——抬头那行统计没了，这句是它的落脚点');
   assert.match(renderFindings(run, { initialHelp: true }), /正在核验 1 条/, '说明里给一句总数，不用去「过程」数大任务');
-  assert.match(html, /核验中 1/, '统计行里也要有');
   assert.match(html, /核验失败/, '派出去过 ≠ 验过了：失败的那条要说出来，它仍是待检查');
 
   // 没跑成的那条：展开要能看到**原因**（不能让人去「过程」里自己找）。
@@ -220,7 +170,9 @@ test('发现页签：按分析方向筛选 + 每行计数（判据与报告同�
   run.findings[0]!.source = 't_arch';
 
   const html = renderFindings(run);
-  // 两行：**按类别**（与卡片上的 chip 逐字相同）+ **按方向**（哪个探针找的）。
+  // 四行：**按状态**（含「清单 / 已移除」）+ **按证据** + **按类别**（与卡片上的 chip 逐字相同）+ **按方向**（哪个探针找的）。
+  assert.match(html, /按状态/);
+  assert.match(html, /按证据/);
   assert.match(html, /按类别/);
   assert.match(html, /按方向/);
   assert.match(html, /全部 2/);
@@ -228,7 +180,7 @@ test('发现页签：按分析方向筛选 + 每行计数（判据与报告同�
   assert.match(html, /宿主 1/);
   assert.match(html, /实现错误 1/, '类别那行用的是卡上同一套词（kindLabel）');
   assert.match(html, /风险 1/);
-  assert.match(html, /aria-pressed="true"[^>]*>全部 2/, '默认选中的是"全部"');
+  assert.match(html, /aria-pressed="true"[^>]*>全部 2/, '每行都有自己的「全部」：清自己这一根轴，不用去够别处的按钮');
 
   // 卡片上也要有**方向标签**：筛选按方向、卡片只显示类别的话，人会以为"筛错了"（真反馈：筛选项和结果的 tag 不匹配）。
   assert.match(html, />架构：分层与依赖</, '卡上带方向标签（与筛选行同一根轴）');
@@ -240,10 +192,10 @@ test('发现页签：按分析方向筛选 + 每行计数（判据与报告同�
   assert.match(arch, /一个方向可以找出任何类别的问题/, '两根轴怎么分辨——说明里写清（页面上不再铺一段）');
   assert.match(arch, /切换后没有附交接块/);
   assert.doesNotMatch(arch, /怀疑这里没加锁/, '别的方向的条目不该出现在筛选后的清单里');
-  assert.match(arch, /发现（2）/, '抬头还是这份清单的总数（筛选只动清单，不动统计口径）');
+  assert.match(arch, /清单 1/, '其余的轴跟着收窄：这一批只剩 1 条（分面计数，不是永远显示整份 run 的数）');
 
   // 没有那条方向：筛选行不出现（一条发现时没什么可筛的）。
   const single = EMPTY_RUN('run_one', '单条', { paths: [] });
   recordFinding(single, { title: '唯一一条', kind: 'bug', severity: 'minor', area: 'a', cause: 'c', source: 'host' });
-  assert.doesNotMatch(renderFindings(single), /按方向筛选/);
+  assert.doesNotMatch(renderFindings(single), /按方向|按类别/, '只有一个取值的那几行不画（点了也只是原地不动）');
 });

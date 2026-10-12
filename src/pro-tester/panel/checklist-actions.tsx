@@ -7,7 +7,8 @@
  * **loading 的三种触发**（`working`）= 面板动作在飞 / 复核在跑 / 主对话正在干活：都是"现在别再点了"，
  * 两个主按钮一起转圈并禁用。「移除已修复」是本地清理，只在自己的请求在飞时转圈，不受前两者影响。
  *
- * 判据都不在这个文件里：要动手的集合是 domain 的 `verifyTargets`，已修复的是 `fixedChecks`。
+ * 判据都不在这个文件里：要处理（修复）的集合是 domain 的 `fixTargets`，要复核的是 `verifyTargets`，
+ * 已修复的是 `fixedChecks`——两颗主按钮的目标因此可以不一样（场景已变的只投不复核）。
  */
 import { useState, type ReactNode } from 'react';
 import { Spinner } from './parts.js';
@@ -16,7 +17,12 @@ import { COLORS } from './theme.js';
 import type { PanelEndpoint } from '../domain/panel-endpoints.js';
 
 export interface ChecklistActionsProps {
-  /** 「开始修复」投的就是这批；「校验完成情况」核的也是这批。 */
+  /**
+   * 「开始修复」投的就是这批：`domain/checklist.ts` 的 `fixTargets`（待检查 + 仍未修复 + **场景已变**）。
+   * 场景已变的那几条会带上"场景如何改变"的复核说明与当时的命令一起投出去。
+   */
+  fixIds: string[];
+  /** 「校验完成情况」核的就是这批：`verifyTargets`（待检查 + 仍未修复）。它比上面少最后一类。 */
   verifyIds: string[];
   /** 「移除已修复」的目标。 */
   fixedIds: string[];
@@ -34,7 +40,7 @@ export interface ChecklistActionsProps {
   initialHelp?: boolean;
 }
 
-export function ChecklistActions({ verifyIds, fixedIds, sessionId, act, error, working, say, help, initialHelp }: ChecklistActionsProps) {
+export function ChecklistActions({ fixIds, verifyIds, fixedIds, sessionId, act, error, working, say, help, initialHelp }: ChecklistActionsProps) {
   /** 只有"移除已修复"自己的请求在飞：它是本地清理，核验中/主对话在干时照样能用。 */
   const [removing, setRemoving] = useState(false);
 
@@ -63,7 +69,7 @@ export function ChecklistActions({ verifyIds, fixedIds, sessionId, act, error, w
     </button>
   );
 
-  /** 「开始修复」：投递之后**当场说清**投了几条、主对话会不会立刻开始。 */
+  /** 「开始修复」：投递之后**当场说清**投了几条、主对话会不会立刻开始（条数取宿主回话，不自己数）。 */
   const startFix = async () => {
     say('正在投递…');
     const reply = (await act('pro-tester/fix', { sessionId })) as { items?: number; woke?: boolean } | undefined;
@@ -118,7 +124,7 @@ export function ChecklistActions({ verifyIds, fixedIds, sessionId, act, error, w
 
   return (
     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 6 }}>
-      {action('开始修复', () => void startFix(), 'primary', working || verifyIds.length === 0, working)}
+      {action('开始修复', () => void startFix(), 'primary', working || fixIds.length === 0, working)}
       {action('校验完成情况', () => void startVerify(), 'secondary', working || verifyIds.length === 0, working)}
       {action('移除已修复', () => void removeFixed(), 'secondary', removing || fixedIds.length === 0, removing)}
       {/* 说明在最右：解释文案都住在这颗 ⓘ 的全局弹窗里，动作行本身只留按钮。 */}

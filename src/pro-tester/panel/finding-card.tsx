@@ -20,6 +20,8 @@ import { kindLabel, severityLabel } from '../domain/finding.js';
 import { checkStatusLabel } from '../domain/checklist.js';
 import { COLORS, severityColor } from './theme.js';
 import { chip, Output, Pulse } from './parts.js';
+import { caseChip, FindingCaseBlock } from './finding-case.js';
+import { EVIDENCE_LEVEL_NOTE, evidenceLevelLabel } from '../domain/evidence.js';
 import type { CheckStatus } from '../domain/types.js';
 import type { Run } from './types.js';
 
@@ -39,6 +41,10 @@ export function FindingCard({
   busy,
   onDismiss,
   detailLine,
+  onRunCase,
+  runningCase,
+  caseNote,
+  caseNoteBad,
 }: {
   finding: Run['findings'][number];
   evidence: Run['evidence'];
@@ -74,6 +80,17 @@ export function FindingCard({
    * 面板不推导它：拿不到的（宿主没回、还没回）就是 null。
    */
   detailLine?: ReactNode;
+  /**
+   * 「跑用例」：把这条发现里的用例代码落盘真跑（执行面在 `dispatch/run-case.ts`，IO 由宿主注入）。
+   * 没给 `onRunCase`（静态渲染）就只展示用例，不画按钮。
+   */
+  onRunCase?: () => void;
+  /** 这条的用例正在跑：按钮显示 loading，别让人连点。 */
+  runningCase?: boolean;
+  /** 上一次「跑用例」的回话（抓住现象 / 通过 各一句）。 */
+  caseNote?: string;
+  /** 那次回话是坏的（红字）。 */
+  caseNoteBad?: boolean;
 }) {
   const verified = finding.evidenceLevel === 'verified';
   const own = evidence.filter((item) => finding.evidenceIds.includes(item.id));
@@ -121,7 +138,9 @@ export function FindingCard({
             ? '复核结论：原场景已变——修复/重构之后原来的判据或位置已经不存在，按原样复核已无从谈起（展开看复核说明里的命令与原因）'
             : '复核状态：点上面的「校验完成情况」会按当时的证据重跑一遍',
         )}
-        {chip(verified ? '已验证' : '仅静态', verified ? COLORS.ok : COLORS.warn, verified ? '有实际执行过的命令与输出' : '只做过静态分析：属于怀疑，不是可复现的问题')}
+        {/* **等级 chip 必须在**（真发现）：它被「用例」chip 挤掉之后，单条发现就看不出有多硬了。 */}
+        {chip(evidenceLevelLabel(finding.evidenceLevel), verified ? COLORS.ok : COLORS.warn, EVIDENCE_LEVEL_NOTE[finding.evidenceLevel])}
+        {caseChip(finding)}
         {onDismiss && (
           <button type="button" onClick={() => onDismiss(Boolean(dismissed))} disabled={busy} style={small} title="只从清单里移除/恢复，不删发现与证据">
             {dismissed ? '恢复' : '移除'}
@@ -174,11 +193,12 @@ export function FindingCard({
           {own.length > 0 && (
             <div style={{ marginTop: 6 }}>
               <div style={{ color: COLORS.muted }}>证据（{own.length} 条）</div>
-              {own.map((item) => (
-                <Output key={item.id} evidence={item} />
+              {own.map((entry) => (
+                <Output key={entry.id} evidence={entry} />
               ))}
             </div>
           )}
+          <FindingCaseBlock finding={finding} busy={busy} runningCase={runningCase} onRunCase={onRunCase} caseNote={caseNote} caseNoteBad={caseNoteBad} />
           {!verified && <div style={{ marginTop: 6, color: COLORS.warn, fontSize: 11 }}>这条还没有跑过的证据：先构造输入跑一遍，再把它拿出去当结论。</div>}
           {checking && (
             <div style={{ marginTop: 6, color: COLORS.accent, fontSize: 11 }}>

@@ -45,17 +45,27 @@ export interface CheckItem {
   checkTaskId?: string;
 }
 
-const LABEL: Record<CheckStatus | 'open', string> = {
-  open: '待检查',
-  fixed: '已修复',
-  unfixed: '仍未修复',
-  unclear: '说不清',
-  // 修复之后原判据/位置可能已经不存在（重构、接口换掉、文件删了）——复核要能如实说"场景已变"。
-  obsolete: '场景已变',
-};
-
+/**
+ * 状态名：**穷举 switch，没有 `?? status` 兜底**。
+ *
+ * 从前它是一张 `Record` 再 `?? status`——那张表把"加了一个状态但忘了写名字"这件事吞掉了：
+ * 面板上会出现一个英文 id（或者干脆什么都没写），而没有任何测试会红。穷举 switch 让
+ * 新增状态时**编译期就报错**（`CheckStatus` 与 `CHECK_STATUSES` 在 `domain/types.ts`）。
+ */
 export function checkStatusLabel(status: CheckStatus | 'open'): string {
-  return LABEL[status] ?? status;
+  switch (status) {
+    case 'open':
+      return '待检查';
+    case 'fixed':
+      return '已修复';
+    case 'unfixed':
+      return '仍未修复';
+    case 'unclear':
+      return '说不清';
+    // 修复之后原判据/位置可能已经不存在（重构、接口换掉、文件删了）——复核要能如实说"场景已变"。
+    case 'obsolete':
+      return '场景已变';
+  }
 }
 
 /** 一条发现**最近一次**复核任务：`run.tasks` 是只追加的，最后一条就是最近那次。 */
@@ -107,11 +117,25 @@ export function checklistOf(run: Run): CheckItem[] {
  * 为什么不是"只复核待检查"：复核的时机就是**修完之后**——你按工单修了 7 条"仍未修复"，再点校验，
  * 想知道的正是"这几条现在还在不在"。只认待检查的话，修完那一刻按钮反而变成灰的
  * （真反馈："为什么我点不了校验完成情况的按钮了"）。
- * 已修复 / 场景已变的不在这里：它们已经是结论（场景已变是"原判据不存在"，不是"还要修"），
+ * 已修复 / 场景已变的不在这里：它们已经是结论（场景已变是"原判据不存在"，不是"还要复核"），
  * 除非显式指名（`tester_dispatch({checks:[…]})` 仍可按 id 点单条）。
  */
 export function verifyTargets(run: Run): CheckItem[] {
   return checklistOf(run).filter((item) => item.status === 'open' || item.status === 'unfixed');
+}
+
+/**
+ * 「开始修复」要投出去的条目：**待检查 + 仍未修复 + 场景已变**（用户拍的口径）。
+ *
+ * 与 `verifyTargets` 只差最后一类，而这一类正是从前被落下的：`obsolete`（场景已变）看着像"已经有了
+ * 结论"，于是既不复核也不再投——可**判据没了不等于问题没了**。修复/重构之后它常常只是**搬了家**
+ * （原来的文件/符号/接口不在了，新场景里还没有人按它验过一遍），而"场景已变"这四个字本身什么也没说清。
+ * 所以它跟着一起投，代价是必须带上**场景怎么变的**（复核说明 + 当初那几条命令，见 `fixRequestText`）。
+ *
+ * `unclear`（复核没验成）不在这里：它什么都没证明，投出去等于把"没验成"当成工单发给模型。
+ */
+export function fixTargets(run: Run): CheckItem[] {
+  return checklistOf(run).filter((item) => item.status === 'open' || item.status === 'unfixed' || item.status === 'obsolete');
 }
 
 /** 还没复核的条目（「校验完成情况」默认复核这些）。 */
@@ -167,40 +191,4 @@ export function checklistStats(run: Run): ChecklistStats {
     if (item.checking) stats.checking += 1;
   }
   return stats;
-}
-
-/**
- * 「开始修复」要投出去的消息。
- *
- * 只包含待检查（`open`）与仍未修复（`unfixed`）的条目——已修复的不再打扰。
- * 有上限：消息会进会话的持久记录，它是**工单**，不是报告的副本。
- */
-export function fixRequestText(run: Run, limit = 40): string {
-  const items = checklistOf(run).filter((item) => item.status === 'open' || item.status === 'unfixed');
-  const lines = items.slice(0, limit).map((item, index) => {
-    const finding = item.finding;
-    const parts = [
-      `${index + 1}. [${finding.severity}] ${finding.title}`,
-      finding.where ? `   位置：${finding.where}` : '',
-      `   根因：${finding.cause}`,
-      finding.repro.length ? `   复现：${finding.repro.join(' / ')}` : '',
-      finding.expected ? `   期望：${finding.expected}` : '',
-      finding.observed ? `   实际：${finding.observed}` : '',
-    ];
-    return parts.filter(Boolean).join('\n');
-  });
-  return [
-    `【测试专家】「${run.title}」有 ${items.length} 条待检查项（按主次排序${items.length > limit ? `，这里列出前 ${limit} 条` : ''}）：`,
-    '',
-    ...lines,
-    '',
-    // 这条消息是**给模型干活的工单**：只留"干什么、别自吹"。复核怎么走是用户自己在面板上的操作，
-    // 不该塞进模型的任务里（真反馈：后半句多余）。也不用 markdown（这条消息以纯文本呈现）。
-    // 还有一条真反馈：多条问题常常共享同一个改动点（同一处判据 / 同一张表 / 同一段编排），
-    // 逐条打补丁的结果往往是同一规则又写一份——所以先归组、共享点只改一次，并说清覆盖了哪几条。
-    '请逐条修复。',
-    '动手前先归组：多条问题可能共享同一个改动点（同一处判据 / 同一张表 / 同一段编排）。先按根因归类，把共享点改一次，别逐条打补丁——逐条补出来的，往往就是同一规则的第二份实现。',
-    '改完对照每条的来源与复现，说清这次改动覆盖（或牵连）了哪几条，没动的单独列出来；被牵连到的条目要回去确认没有回退。',
-    '修完不要自己宣布通过。',
-  ].join('\n');
 }

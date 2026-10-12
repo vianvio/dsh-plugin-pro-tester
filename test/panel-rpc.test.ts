@@ -17,6 +17,8 @@ import { goodTesterTools } from '../src/pro-tester/tools/index.js';
 import { snapshot } from '../src/pro-tester/persistence/run-store.js';
 import { RunStore } from '../src/pro-tester/persistence/run-store.js';
 import { recordFinding } from '../src/pro-tester/persistence/mutations.js';
+import { testWebRecipe } from './helpers/web-recipe.js';
+import { runCaseRequest } from '../src/pro-tester/domain/panel-endpoints.js';
 
 test('面板端点：读状态、新建、出报告、清空，且都只回数据', async () => {
   const d = deps('basic');
@@ -56,7 +58,7 @@ test('面板端点：读状态、新建、出报告、清空，且都只回数�
 
 test('端点清单只有一份：列出来的每一个都能路由到（且面板不认识的会被拒）', async () => {
   const d = deps('contract');
-  (d as { runPlan?: unknown }).runPlan = async () => ({ ok: true, exitCode: 0, command: 'node --test x', evidenceId: 'ev_x', output: 'ok' }); // 执行面由宿主注入：这里只证明端点路由得通
+  (d as { runCase?: unknown }).runCase = async () => ({ ok: true, exitCode: 0, reproduced: true, command: 'node --test x', evidenceId: 'ev_x', output: 'ok' }); // 执行面由宿主注入：这里只证明端点路由得通
   // 先跑不依赖内容的那些端点。
   for (const [endpoint, body] of [
     ['pro-tester/state', {}],
@@ -84,6 +86,9 @@ test('端点清单只有一份：列出来的每一个都能路由到（且面�
     ['pro-tester/verify', { ids: [finding.id] }],
     ['pro-tester/fix', {}],
     ['pro-tester/dismiss', { ids: [finding.id] }],
+    // 「跑用例」也要真路由一次：执行面是替身，端点这条路必须通。请求体走共享构造函数，
+    // 这样"面板发什么、端点读什么"是同一份（真发现：面板发 id、端点读 findingId → 点了没反应）。
+    ['pro-tester/run-case', runCaseRequest(undefined, finding.id)],
   ] as const) {
     const reply = await handlePanelEndpoint(endpoint, body, d);
     assert.equal(reply.ok, true, `${endpoint} 应该能路由到：${reply.error?.message ?? ''}`);
@@ -101,7 +106,7 @@ test('端点清单只有一份：列出来的每一个都能路由到（且面�
     'pro-tester/new',
     'pro-tester/report',
     'pro-tester/repos',
-    'pro-tester/run-plan',
+    'pro-tester/run-case',
     'pro-tester/state',
     'pro-tester/verify',
   ]);
@@ -131,7 +136,7 @@ test('复核：只回答每条还在不在，写进清单、不产生新发现',
     structured: { findingId: 'ignored-on-purpose', status: 'still-here', note: '还是坏的', commandsRun: [{ command: 'node probe.mjs', output: 'still broken', exitCode: 1 }] },
   }));
   const store = new RunStore(scratchPath('panel-verify.json'));
-  const depsWithSeam = { store, storeFor: () => store, subagents: fake.seam, log: () => undefined, notifyMainSession: () => ({ ok: true as const }), resolveParent: () => fakeParent() };
+  const depsWithSeam = { store, storeFor: () => store, subagents: fake.seam, log: () => undefined, webRecipe: testWebRecipe, notifyMainSession: () => ({ ok: true as const }), resolveParent: () => fakeParent() };
   await handlePanelEndpoint('pro-tester/new', { title: '复核' }, depsWithSeam);
   const { finding } = recordFinding(store.current()!, {
     title: '重试次数不对',
@@ -192,9 +197,9 @@ test('开始修复：把待检查项投进会话；投不出去就如实报错',
   assert.doesNotMatch(sent[0]!.text, /复核由/);
   assert.doesNotMatch(sent[0]!.text, /\*\*/);
   // 面板要据实显示"投进去之后主对话会不会立刻开始"（`inject` 不唤醒）。
-  assert.deepEqual(reply.value, { injected: true, items: 1, woke: true });
+  assert.deepEqual(reply.value, { injected: true, items: 1, obsolete: 0, woke: true });
   const noWake = { ...d, notifyMainSession: () => ({ ok: true as const, woke: false }) };
-  assert.deepEqual((await handlePanelEndpoint('pro-tester/fix', {}, noWake)).value, { injected: true, items: 1, woke: false });
+  assert.deepEqual((await handlePanelEndpoint('pro-tester/fix', {}, noWake)).value, { injected: true, items: 1, obsolete: 0, woke: false });
 
   // 投递口失败：错误如实冒出来。
   const failing = { ...d, notifyMainSession: () => ({ ok: false as const, reason: '主对话不在内存里' }) };

@@ -7,6 +7,7 @@
  */
 import { scratchPath } from './scratch.js';
 import { fakeParent, fakeSubagents, type FakeSubagents } from './subagents.js';
+import { testWebRecipe } from './web-recipe.js';
 import { RunStore } from '../../src/pro-tester/persistence/run-store.js';
 
 export interface PanelTestDeps {
@@ -17,6 +18,8 @@ export interface PanelTestDeps {
   log: (message: string, data?: Record<string, unknown>) => void;
   notifyMainSession: (sessionId: string | undefined, text: string) => { ok: boolean; reason?: string };
   resolveParent: (sessionId?: string) => unknown;
+  /** 「时效性核对」配方（测试里固定"本机没有联网工具"，见 `test/helpers/web-recipe.ts`）。 */
+  webRecipe: () => string;
   /** 假缝本身：要断言"探针真的收到了什么提示词"时用它。 */
   fake: FakeSubagents;
 }
@@ -34,6 +37,7 @@ export function panelDeps(name: string): PanelTestDeps {
     notifyMainSession: () => ({ ok: true as const }),
     // 「派探针」的父代理：真宿主给的是活 Agent（会话 id → agent）。
     resolveParent: () => fakeParent(),
+    webRecipe: testWebRecipe,
     fake,
   };
 }

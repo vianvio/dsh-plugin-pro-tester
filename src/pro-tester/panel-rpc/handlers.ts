@@ -5,97 +5,36 @@
  * 没有发生的空间——两边读的是同一份 run。
  */
 import { dismissChecks } from '../persistence/mutations.js';
-import { snapshot, type RunStore } from '../persistence/run-store.js';
+import { readHandlers } from './read-handlers.js';
+import type { RunStore } from '../persistence/run-store.js';
+// 「新建」的回话也走**面板读侧那条契约**（只送画得出来的字段）：它带的 run 刚派完探针，
+// 每条任务上挂着一份约 3 万字的提示词，而面板从不渲染它。载荷的裁剪判据只有一处（`panelRun`）。
+import { panelRun } from '../domain/panel-payload.js';
+import { expandSelections, cwdForPanel, probeDeps, textOf, type HandlerDeps, type PanelBody, type PanelHandler } from './panel-deps.js';
 import { recordDispatchFailure, startProbes, type AutoDispatch, type ProbeStartDeps } from '../dispatch/start.js';
 import { verifyChecks } from '../dispatch/verify.js';
-import { expandSelections, mainStatus, probeDeps, textOf, type PanelBody } from './panel-deps.js';
 import { handleDiagnostics } from './diagnostics.js';
 import { splitStrategies, startRun } from '../dispatch/start-run.js';
-import { fixRequestText, verifyTargets } from '../domain/checklist.js';
-import { PANEL_ENDPOINTS, type PanelEndpoint } from '../domain/panel-endpoints.js';
+import { fixTargets, verifyTargets } from '../domain/checklist.js';
+import { fixRequestText } from '../domain/fix-request.js';
+import { PANEL_ENDPOINTS, RUN_CASE_KEYS, type PanelEndpoint, type RunCaseReply } from '../domain/panel-endpoints.js';
 import { STRATEGY_IDS } from '../domain/strategy.js';
-import { renderReport } from '../reporting/markdown.js';
-import { renderStatus } from '../reporting/status.js';
-import { detailOf } from '../reporting/detail.js';
-import { parallelism } from '../dispatch/provider.js';
-import { scanRepos } from '../git/scan.js';
 import { expandTargets } from '../git/targets.js';
 import type { SubagentSeam } from '../dispatch/seam.js';
 import type { HostBuildInfo } from '../panel/types.js';
-import type { RunPlanResult } from '../dispatch/run-plan.js';
+import type { RunCaseResult } from '../dispatch/run-case.js';
 import type { Run } from '../domain/types.js';
 
-export interface HandlerDeps {
-  /**
-   * **这个会话**的那份 run（按会话隔离）。面板每次调用都带当前会话 id，宿主据此取 store——
-   * 会话之间互不干扰（真事故：全局一个文件时，A 会话的诊断结论会出现在 B 会话的面板上）。
-   */
-  storeFor: (sessionId?: string) => RunStore;
-  subagents: SubagentSeam | undefined;
-  /** 面板的"新建 run"要落盘，也要在日志里留一行。 */
-  log: (message: string, data?: Record<string, unknown>) => void;
-  /**
-   * 「开始修复」的投递口（宿主装配时注入；没有 agents 服务时为 undefined，面板会如实报错）。
-   * `woke`: 投进去之后主对话会不会**立刻开始**（见 `host/notify.ts`：`inject` 不唤醒，`followup` 会）。
-   */
-  notifyMainSession?: (sessionId: string | undefined, text: string) => { ok: boolean; woke?: boolean; reason?: string };
-  /**
-   * 「派探针」的父代理（宿主装配时注入：会话 id → 活的 Agent）。
-   *
-   * **必须拿到真的 Agent**：子代理要挂到它的 ctx 上，驱动还会读它的 `options` 与 `session`。
-   * 传 `undefined` 会让驱动抛 `Cannot read properties of undefined (reading 'options')`——面板上只能看到
-   * 这句天书，这就是"探针全挂了"的那次故障。所以这里宁可如实拒绝，也不把 undefined 递下去。
-   */
-  resolveParent?: (sessionId?: string) => unknown | undefined;
-  /** 宿主半的构建信息：面板拿它在界面上说清"宿主是不是旧代码"（客户端有 HMR、宿主半没有）。 */
-  hostBuild?: () => HostBuildInfo;
-  /**
-   * 「运行这条方案」的执行面（宿主装配时注入，见 `dispatch/run-plan.ts`）：落盘 → 真跑 → 按证据归档。
-   * 没注入就如实拒绝——面板不自己伪造一个"跑过了"。
-   */
-  runPlan?: (store: RunStore, runId: string, itemId: string) => Promise<RunPlanResult>;
-  /**
-   * 诊断报告的**读侧**（宿主装配时注入，见 `utils/diag.ts`）：客户端日志上送（adopt）+ 合并报告导出。
-   * 没注入就如实拒绝——面板不自己伪造一份"诊断"。
-   */
-  diagnostics?: {
-    report: (consumerId?: string | null) => string;
-    adopt: (entries: unknown[], source?: string) => void;
-    consumerId: () => string;
-  };
-}
 
-export const panelHandlers: Record<PanelEndpoint, (body: PanelBody, deps: HandlerDeps) => Promise<unknown>> = {
-  'pro-tester/state': async (body: PanelBody, deps: HandlerDeps) => {
-    const store = deps.storeFor(textOf(body, 'sessionId'));
-    await store.load(Boolean(body.reload));
-    return { run: snapshot(store.current()), parallelism: parallelism(deps.subagents), host: deps.hostBuild?.() ?? null, main: mainStatus(deps, body) };
-  },
-
-  'pro-tester/detail': async (body: PanelBody, deps: HandlerDeps) => {
-    const store = deps.storeFor(textOf(body, 'sessionId'));
-    await store.load();
-    const run = store.current();
-    if (!run) return null;
-    return detailOf(run, typeof body.id === 'string' ? body.id : '');
-  },
-
-  'pro-tester/report': async (body: PanelBody, deps: HandlerDeps) => {
-    const store = deps.storeFor(textOf(body, 'sessionId'));
-    await store.load();
-    const run = store.current();
-    return { report: run ? renderReport(run) : '', status: run ? renderStatus(run) : renderStatus(null) };
-  },
-
-  'pro-tester/repos': async (body: PanelBody) => {
-    // 面板第二种入口要用它：把工作区里的仓库、未提交改动、分支、提交列出来让人勾。
-    const cwd = typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : process.cwd();
-    return scanRepos({ cwd });
-  },
-
+export const panelHandlers: Record<PanelEndpoint, PanelHandler> = {
+  // 读侧四件（state / detail / report / repos）住在 `read-handlers.ts`：这里只把名字挂上。
+  ...readHandlers,
   'pro-tester/new': async (body: PanelBody, deps: HandlerDeps) => {
     const store = deps.storeFor(textOf(body, 'sessionId'));
-    const cwd = typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : process.cwd();
+    // 范围根（`buildScope` 的 cwd）也走**同一份判据**：面板带过来的工作区 → 按会话 id 反查 → 进程目录。
+    // 从前这里只认 `body.cwd`，客户端读不到会话时就安静地把根记成宿主进程目录
+    // （`~/.dsh/profiles/<profile>`）——用户看到的正是"按描述写入后识别出的路径不对"。
+    const { cwd, source: cwdSource } = cwdForPanel(deps, body);
     const targets = await expandSelections(body, cwd);
     // 方向合法性**只有一份判据**（`splitStrategies`）：未知方向一律拒，不静默丢——
     // 静默丢会让"这次没收窄"变成一句看不出来的谎（真发现的原文：一边拒、一边静默丢）。
@@ -130,7 +69,8 @@ export const panelHandlers: Record<PanelEndpoint, (body: PanelBody, deps: Handle
       await recordDispatchFailure(probes, run.id, reason);
       autoDispatch = { started: false, reason };
     }
-    return { run: snapshot(run), autoDispatch };
+    // `cwdSource` 一并回给面板：范围根是怎么定下来的要看得见（`body`/`session`/`process` 三选一）。
+    return { run: panelRun(run), autoDispatch, cwdSource };
   },
 
   /**
@@ -160,28 +100,38 @@ export const panelHandlers: Record<PanelEndpoint, (body: PanelBody, deps: Handle
   },
 
   /**
-   * 面板点「运行」：把这条方案的用例代码**落盘真跑**，输出归档成证据（`dispatch/run-plan.ts`）。
+   * 面板点「跑用例」：把这条发现里的用例代码**落盘真跑**，输出归档成证据（`dispatch/run-case.ts`）。
    *
-   * 一条方案从此有结论：通过 / 失败（exit≠0）/ 还没跑过——而不是一页读起来很顺的描述。
+   * 一条发现从此有结论：现象被抓住 / 这条路径这次是好的 / 超时 / 没跑起来 / 还没跑过——
+   * 而不是一句读起来很顺的描述。回执就是 `RunCaseReply`（窄契约，键名与面板共用一份）。
    */
-  'pro-tester/run-plan': async (body: PanelBody, deps: HandlerDeps) => {
-    const store = deps.storeFor(textOf(body, 'sessionId'));
+  'pro-tester/run-case': async (body: PanelBody, deps: HandlerDeps) => {
+    const store = deps.storeFor(textOf(body, RUN_CASE_KEYS.session));
     await store.load();
     const run = store.current();
     if (!run) throw new Error('还没有 run。');
-    const id = textOf(body, 'id');
-    const sessionId = textOf(body, 'sessionId');
-    if (!id) throw new Error('要跑哪一条方案？没给 id。');
-    if (!deps.runPlan) throw new Error('这台宿主没有接上「跑方案」的执行面（插件版本对不上）。');
-    const result = await deps.runPlan(store, run.id, id);
+    const id = textOf(body, RUN_CASE_KEYS.finding);
+    const sessionId = textOf(body, RUN_CASE_KEYS.session);
+    if (!id) throw new Error(`要跑哪条发现的用例？没给 ${RUN_CASE_KEYS.finding}。`);
+    if (!deps.runCase) throw new Error('这台宿主没有接上「跑用例」的执行面（插件版本对不上）。');
+    const result = await deps.runCase(store, run.id, id);
     if (!result.ok) {
-      // 失败分支也要留一行（带 sessionId / runId / itemId）：从前只有成功那一步记日志，
-      // "方案不存在 / 不可运行"在端点层零痕迹（真发现 f_3bd2e917）。
-      deps.log('跑方案失败', { sessionId, runId: run.id, planItem: id, reason: result.reason ?? '这条方案跑不起来。' });
-      throw new Error(result.reason ?? '这条方案跑不起来。');
+      // 失败分支也要留一行（带 sessionId / runId / findingId）：从前只有成功那一步记日志，
+      // "发现不存在 / 没有用例"在端点层零痕迹（真发现 f_3bd2e917）。
+      (deps.logWarn ?? deps.log)('跑用例失败', { sessionId, runId: run.id, finding: id, reason: result.reason ?? '这条用例跑不起来。' });
+      throw new Error(result.reason ?? '这条用例跑不起来。');
     }
-    deps.log('跑了一条方案', { sessionId, runId: run.id, planItem: id, exitCode: result.exitCode, ...(result.timedOut ? { timedOut: true } : {}) });
-    return result;
+    deps.log('跑了一条用例', { sessionId, runId: run.id, finding: id, exitCode: result.exitCode, outcome: result.outcome, reproduced: result.reproduced ?? false, ...(result.timedOut ? { timedOut: true } : {}) });
+    // 只回窄契约：完整输出在证据里（`evidenceId` 指过去），跨通道带的是它的短版本。
+    const reply: RunCaseReply = {
+      outcome: result.outcome ?? 'not-run',
+      exitCode: result.exitCode ?? -1,
+      evidenceId: result.evidenceId ?? '',
+      reply: result.reply ?? result.output ?? '',
+      command: result.command ?? '',
+      file: result.file ?? '',
+    };
+    return reply;
   },
 
   /** 从待检查清单里删除（`undo` 则恢复）：只动清单，不删发现与证据。 */
@@ -222,7 +172,9 @@ export const panelHandlers: Record<PanelEndpoint, (body: PanelBody, deps: Handle
   },
 
   /**
-   * 面板点「开始修复」：把待检查（含仍未修复）的条目作为一条用户消息投进主对话，**并唤醒它**。
+   * 面板点「开始修复」：把要处理的条目（待检查 + 仍未修复 + **场景已变**）作为一条用户消息投进主对话，
+   * **并唤醒它**。判据只有 `domain/checklist.ts` 的 `fixTargets` 一份——面板那颗按钮用的也是它，
+   * 所以按钮上"有几条"与消息里"投了几条"不会各说各话。
    *
    * 投不出去（没有 agents 服务 / 会话不在内存里）就**如实报错**；投得出去但没能唤醒（宿主只支持
    * `inject`）也如实回报 `woke: false`，面板会说清"它不会自己开始"（见 `host/notify.ts`）。
@@ -232,20 +184,28 @@ export const panelHandlers: Record<PanelEndpoint, (body: PanelBody, deps: Handle
     await store.load();
     const run = store.current();
     if (!run) throw new Error('还没有 run。');
-    const items = verifyTargets(run);
-    if (!items.length) throw new Error('没有待修复的条目：清单为空，或全部都复核成"已修复"了。');
+    const items = fixTargets(run);
+    if (!items.length) throw new Error('没有要处理的条目：清单为空，或全部都复核成"已修复 / 说不清"了。');
     if (!deps.notifyMainSession) throw new Error('这台宿主没接上主对话通道（agents 服务），无法把清单投进去。');
     const sessionId = textOf(body, 'sessionId');
     const injected = deps.notifyMainSession(sessionId, fixRequestText(run));
     if (!injected.ok) throw new Error(injected.reason ?? '投递失败。');
-    deps.log('把待检查清单投进主对话', { runId: run.id, items: items.length, woke: injected.woke ?? true });
-    return { injected: true, items: items.length, woke: injected.woke ?? true };
+    const obsolete = items.filter((item) => item.status === 'obsolete').length;
+    deps.log('把要处理的清单投进主对话', { runId: run.id, items: items.length, obsolete, woke: injected.woke ?? true });
+    return { injected: true, items: items.length, obsolete, woke: injected.woke ?? true };
   },
 
   'pro-tester/clear': async (body: PanelBody, deps: HandlerDeps) => {
     const store = deps.storeFor(textOf(body, 'sessionId'));
+    // **先取现场再清**（真发现）：`clear()` 之后 run 就没了，再想记"清掉的是哪一份、里面有什么"
+    // 只能靠猜。清空不可逆，日志里必须留下"清掉的是什么"。
+    await store.load();
+    const before = store.current();
+    const counts = before
+      ? { runId: before.id, title: before.title, findings: before.findings.length, tasks: before.tasks.length, evidence: before.evidence.length }
+      : {};
     await store.clear();
-    deps.log('面板清空了 run');
+    deps.log('面板清空了 run', { sessionId: textOf(body, 'sessionId'), ...counts });
     return { cleared: true };
   },
 

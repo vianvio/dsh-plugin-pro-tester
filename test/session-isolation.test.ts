@@ -17,6 +17,7 @@ import { createRun } from '../src/pro-tester/persistence/mutations.js';
 import { RunStores } from '../src/pro-tester/persistence/stores.js';
 import { goodTesterHome, legacyRunPath, runPath } from '../src/pro-tester/persistence/home.js';
 import { fakeParent, fakeSubagents } from './helpers/subagents.js';
+import { testWebRecipe } from './helpers/web-recipe.js';
 
 // **先自检再动手**：这个文件会真的读写 run 文件，一旦临时 home 没生效，就会写到用户真实的
 // `~/.agent-mesh/pro-tester/` 上（真事故：漏了这一行，把用户的 run 迁走并覆盖了）。
@@ -28,7 +29,7 @@ assert.ok(
 /** 面板端点的依赖：store 按会话取，父代理与子代理给假的（这里不测分派）。 */
 function deps(stores: RunStores) {
   const fake = fakeSubagents(() => ({ structured: { summary: 'ok', commandsRun: [], findings: [] } }));
-  return { storeFor: (sessionId?: string) => stores.for(sessionId), subagents: fake.seam, log: () => undefined, resolveParent: () => fakeParent() };
+  return { storeFor: (sessionId?: string) => stores.for(sessionId), subagents: fake.seam, webRecipe: testWebRecipe, log: () => undefined, resolveParent: () => fakeParent() };
 }
 
 const runOf = (reply: { value?: unknown }) => (reply.value as { run: { title: string } | null }).run;

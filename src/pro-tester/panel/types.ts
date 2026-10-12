@@ -37,7 +37,18 @@ export interface HostBuildInfo {
 }
 
 export interface PanelState {
-  run: Run | null;
+  /**
+   * 这一份 run。
+   *
+   * 宿主说"没变"时会**省略**它（`unchanged: true`）：那说明客户端手里那份就是最新的，合并时保留
+   * 原对象引用即可（`view.tsx` 的 `useMemo(..., [run])` 因此才可能命中）。所以类型上它是可选的
+   * ——读的地方一律写 `state?.run ?? null`。
+   */
+  run?: Run | null;
+  /** 这一份 run 是哪个版本（`domain/panel-payload.ts` 的 `panelRevision`）：下次轮询带回去当变更判据。 */
+  rev?: string;
+  /** 宿主说"你手里那份没变"：`run` 缺席，其余几个轻量字段照旧。 */
+  unchanged?: boolean;
   parallelism: Parallelism;
   /** 宿主半的构建/加载信息；老宿主没有这一项（那就是 `undefined`）。 */
   host?: HostBuildInfo | null;

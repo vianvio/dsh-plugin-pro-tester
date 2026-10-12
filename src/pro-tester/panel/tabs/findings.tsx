@@ -5,31 +5,48 @@
  * 只会让人来回切着看，然后发现"同一条卡在两边的说法不一样"。现在一条问题只有一张卡：等级、复核
  * 状态、证据、移除全在这一张上，顶上是这份清单的**三个动作**（开始修复 / 校验完成情况 / 移除已修复）。
  *
+ * **抬头不再有标题与统计文字**（真反馈："开头的发现(52)就不需要了…直接做成筛选标签即可"）：页签本身
+ * 就写着「发现」，而原来那行 `已验证 0 · 仅静态 52 · 待检查 0 · 已移除 52` 里的每个数现在都是一颗
+ * **能点的筛选标签**——数字与"只看这一批"合成一件事。被移除的那支清单从前是顶部一颗独立的切换按钮
+ * （点开一支单独清单、再点「回到清单」切回来），现在它就是状态轴上的一个取值：看它们点「已移除」，
+ * 回来点「清单」。四根轴与判据在 `../finding-filters.ts`。
+ *
  * 动作行是用户拍过的样子：**按钮 + 最右侧一颗 ⓘ**。解释文案都收进那颗 ⓘ 的**全局弹窗**
- * （正文在 `findings-help.tsx`，弹窗本体在 `../help-tip.tsx`），页面上只留**当前状态**：抬头那行统计、
+ * （正文在 `findings-help.tsx`，弹窗本体在 `../help-tip.tsx`），页面上只留**当前状态**：标签上的数、
  * 按钮上的 loading、卡片上的 chip。loading 的三种触发（`busy` / `stats.checking` / `mainWorking`）
  * 见 `../checklist-actions.tsx`。
  *
  * **移除 = 真的从清单里去掉**（真反馈："不是只打个标签，界面上还是一大堆"）：移除的卡片当场消失，
- * 它们被收进「已移除 N」那支单独的清单——默认不占版面，点开才能逐条恢复。报告与证据照旧完整。
+ * 要看/要恢复就去点那颗「已移除 N」。报告与证据照旧完整。
  *
  * 排序用 domain 的 `compareFindings`（与报告同一份规则）：第一条就是最该先修的；每条问题的改法与
  * "能抓住它的测试"跟着卡片走（展开可见），「方案」页签不重复逐条改法。
  */
 import { useEffect, useRef, useState } from 'react';
 import { directionOf } from '../../domain/run.js';
-import { STRATEGY_TEXT_LIST } from '../../method/strategies.js';
 import { FilterRow } from '../filter-row.js';
-import { compareFindings, kindLabel, scorecard } from '../../domain/finding.js';
-import { FINDING_KINDS, type Finding } from '../../domain/types.js';
-import { checkItemOf, checklistStats, fixedChecks, verifyTargets } from '../../domain/checklist.js';
+import { compareFindings, scorecard } from '../../domain/finding.js';
+import { checkItemOf, checklistStats, fixedChecks, fixTargets, verifyTargets } from '../../domain/checklist.js';
+import {
+  activeLabels,
+  directionEntries,
+  evidenceEntries,
+  kindEntries,
+  poolSize,
+  stateEntries,
+  visible,
+  type EvidenceValue,
+  type FilterItem,
+  type FilterPicks,
+  type StateValue,
+} from '../finding-filters.js';
 import { FindingCard } from '../finding-card.js';
 import { ChecklistActions } from '../checklist-actions.js';
 import { FindingsHelp } from '../findings-help.js';
 import { useFindingDetail } from '../use-detail.js';
-import { section } from '../parts.js';
 import { COLORS } from '../theme.js';
-import type { PanelEndpoint } from '../../domain/panel-endpoints.js';
+import { caseReplyNote, runCaseRequest, type PanelEndpoint, type RunCaseReply } from '../../domain/panel-endpoints.js';
+import type { Finding, FindingKind } from '../../domain/types.js';
 import type { Run } from '../types.js';
 
 /** 一次「校验完成情况」的批次上限由宿主定（`dispatch/verify.ts` 的 `CHECK_BATCH`）：面板只发"要复核哪些"。 */
@@ -50,57 +67,51 @@ export interface FindingsTabProps {
   initialDirection?: string | null;
   /** 静态渲染（测试、截图）用：一打开就展开那颗 ⓘ 的说明（默认收起）。 */
   initialHelp?: boolean;
-  /** 静态渲染（测试、截图）用：一打开就停在「已移除」那支清单上（默认停在正常清单）。 */
-  initialRemoved?: boolean;
+  /** 静态渲染（测试、截图）用：一打开就停在某颗状态标签上（`'dismissed'` = 已移除）。 */
+  initialStatus?: StateValue;
+  /** 静态渲染（测试、截图）用：一打开就停在某颗证据标签上（`'case'` = 有用例）。 */
+  initialEvidence?: EvidenceValue;
 }
 
-export function FindingsTab({ run, sessionId, busy, mainWorking, error, act, openFinding, onToggle, initialDirection, initialHelp, initialRemoved }: FindingsTabProps) {
+export function FindingsTab({ run, sessionId, busy, mainWorking, error, act, openFinding, onToggle, initialDirection, initialHelp, initialStatus, initialEvidence }: FindingsTabProps) {
   const dismissed = new Set(run.checklist?.dismissed ?? []);
-  /**
-   * 两行筛选，**两种轴分开**：
-   *
-   * * **类别**（`finding.kind`）——与卡片上那个 chip 逐字相同（重复代码 / 测试缺口…），筛出来的每张卡都有这个标签；
-   * * **方向**（`directionOf`，哪个探针找出来的）——与报告的方向汇总同一份判据。
-   *
-   * 为什么必须有类别这一行：真反馈"筛选项和结果的 tag 不匹配"——人按「架构：分层与依赖」筛，看到一屏
-   * 「重复代码」。那是两根轴（方向 vs 类别），只给方向那行时，卡片上就没有同名标签可对。两行都给，
-   * 各自标清轴名，还能叠加（例如：方向=架构 且 类别=重复代码）。
-   */
-  const [direction, setDirection] = useState<string | null>(initialDirection ?? null);
-  const [kind, setKind] = useState<string | null>(null);
-  const all = [...run.findings]
+  /** 这份清单的材料：发现 + 它的复核状态 + 在不在清单上 + 哪个探针找的（四根轴的原料，判据都在 domain）。 */
+  const items: FilterItem[] = [...run.findings]
     .sort(compareFindings)
-    .map((finding) => ({ ...checkItemOf(run, finding), dismissed: dismissed.has(finding.id), direction: directionOf(run, finding.source), kind: finding.kind }));
-  const live = all.filter((item) => !item.dismissed);
-  const removed = all.filter((item) => item.dismissed);
-  /** 「已移除」是一支单独的清单：默认不看它（移除就是真的从清单里消失），想看/想恢复再调出来。 */
-  const [showRemoved, setShowRemoved] = useState(Boolean(initialRemoved));
-  /** 这次画的是哪一批：默认是"还在清单上的"；「已移除」打开时换成被移除的那批。 */
-  const scoped = showRemoved ? removed : live;
-  /** 轴 → 计数（按当前这批清单；顺序按 domain 的定义走，不在这里另排一套）。 */
-  const counts = (list: typeof all, pick: (item: (typeof all)[number]) => string, order: readonly string[]) => {
-    const buckets = new Map<string, number>();
-    for (const item of list) buckets.set(pick(item), (buckets.get(pick(item)) ?? 0) + 1);
-    return [...buckets.entries()].sort((left, right) => {
-      const at = order.indexOf(left[0]);
-      const bt = order.indexOf(right[0]);
-      return (at === -1 ? 99 : at) - (bt === -1 ? 99 : bt);
-    });
-  };
-  const kindCounts = counts(scoped, (item) => item.kind, FINDING_KINDS);
-  const directionCounts = counts(scoped, (item) => item.direction, [...STRATEGY_TEXT_LIST.map((strategy) => strategy.label), '宿主', '自定义探针']);
-  const picked = (list: typeof all) => list.filter((item) => (!direction || item.direction === direction) && (!kind || item.kind === kind));
-  const items = picked(scoped);
+    .map((finding) => ({ ...checkItemOf(run, finding), dismissed: dismissed.has(finding.id), direction: directionOf(run, finding.source) }));
+  /**
+   * 四根轴的当前取值：**状态 / 证据 / 类别 / 方向**（轴怎么分、计数怎么算都在 `../finding-filters.ts`）。
+   *
+   * 状态轴的默认值就是「清单」——被移除的不占版面（移除就是真的从清单里去掉）。
+   */
+  const [state, setState] = useState<StateValue>(initialStatus ?? 'checklist');
+  const [evidence, setEvidence] = useState<EvidenceValue | null>(initialEvidence ?? null);
+  const [kind, setKind] = useState<FindingKind | null>(null);
+  const [direction, setDirection] = useState<string | null>(initialDirection ?? null);
+  const picks: FilterPicks = { state, evidence, kind, direction };
+  const shown = visible(items, picks);
+  const labels = activeLabels(picks);
   const stats = checklistStats(run);
   const cards = scorecard(run);
-  /** 要动手的集合：**只认 domain 的 `verifyTargets`**——面板不再写第四份判据（真发现 #2/#4）；两个动作共同的目标就是它。 */
+  const removed = items.filter((item) => item.dismissed).length;
+  /**
+   * 两个动作各自的集合，都**只认 domain**——面板不再写第四份判据（真发现 #2/#4）：
+   * 「校验完成情况」核 `verifyTargets`（待检查 + 仍未修复），「开始修复」投 `fixTargets`
+   * （再多一类**场景已变**：它带着复核说明与当时的命令一起投，见 `domain/checklist.ts`）。
+   */
   const targets = new Set(verifyTargets(run).map((item) => item.finding.id));
-  /** 动作的目标只算**还在清单上**的那些（与"正在翻已移除"无关）：回头看历史不该把动作也停掉。 */
-  const todo = picked(live).filter((item) => targets.has(item.finding.id));
-  const verifyIds = todo.map((item) => item.finding.id);
+  const fixables = new Set(fixTargets(run).map((item) => item.finding.id));
+  /**
+   * 动作的目标只算**还在清单上**的那些：状态那根轴按「清单」算，别处的筛选照跟——
+   * 于是"回头翻已移除"不会把动作停掉，而按类别/方向筛着看时，动作就是所见即所得。
+   */
+  const actionScope = visible(items, { ...picks, state: 'checklist' });
+  const verifyIds = actionScope.filter((item) => targets.has(item.finding.id)).map((item) => item.finding.id);
+  /** 「开始修复」的目标：`fixTargets` 那一份（比复核多"场景已变"），同样跟着当前筛选走。 */
+  const fixIds = actionScope.filter((item) => fixables.has(item.finding.id)).map((item) => item.finding.id);
   /** 「移除已修复」的目标：domain 的 `fixedChecks`（已移除的不在其中），再按当前筛选收窄——所见即所得。 */
   const fixed = new Set(fixedChecks(run).map((item) => item.finding.id));
-  const fixedIds = picked(live).filter((item) => fixed.has(item.finding.id)).map((item) => item.finding.id);
+  const fixedIds = actionScope.filter((item) => fixed.has(item.finding.id)).map((item) => item.finding.id);
   /**
    * 上一次动作的回话。三个动作都是**异步**的（清单进的是主对话的下一回合；复核要派子代理跑几分钟），
    * 点完必须当场有个回话——否则就是"点了没反应"（真事故：失败信息只出现在面板最顶上的横幅里，
@@ -118,54 +129,65 @@ export function FindingsTab({ run, sessionId, busy, mainWorking, error, act, ope
   useEffect(() => () => clearTimeout(noteTimer.current), []);
   /** 展开一条发现时向宿主取详情（`pro-tester/detail`）；带时序的部分在 use-detail.ts。 */
   const detail = useFindingDetail(act, sessionId, openFinding);
+  /**
+   * 「跑用例」：把这条发现带的用例落盘真跑（宿主执行面在 `dispatch/run-case.ts`）。
+   *
+   * 与其它动作一样是异步的（真起子进程、真等测试跑完），所以点完当场要有回话：跑失败说的不是
+   * "出错了"，而是**现象被抓住了**——那是这条发现最硬的证据。回话只放在这张卡上（`caseNote`），
+   * 因为一次只跑一条，全局那行会被别处的动作盖掉。
+   */
+  const [caseRunning, setCaseRunning] = useState('');
+  const [caseNotes, setCaseNotes] = useState<Record<string, { text: string; bad: boolean }>>({});
+  const runCase = async (finding: Finding) => {
+    const label = finding.title.slice(0, 24);
+    setCaseRunning(finding.id);
+    setCaseNotes((current) => ({ ...current, [finding.id]: { text: `正在执行「${label}」的用例…`, bad: false } }));
+    // 请求体与回话键名都取 domain 的那一份（`RUN_CASE_KEYS`）：两边各写一个字面串，改一边就是"点了没反应"。
+    const reply = (await act('pro-tester/run-case', runCaseRequest(sessionId, finding.id))) as RunCaseReply | undefined;
+    setCaseRunning('');
+    if (!reply) {
+      setCaseNotes((current) => ({ ...current, [finding.id]: { text: `这条用例没跑成：${error || '宿主没有回话——看顶上那条报错。'}`, bad: true } }));
+      return;
+    }
+    // 文案由判词决定（`caseReplyNote`，纯函数、单测钉着）：抓住现象 / 通过 / 超时 / 没跑起来各有各的说法。
+    setCaseNotes((current) => ({ ...current, [finding.id]: caseReplyNote(reply, label) }));
+  };
   /** 三个按钮共用的"现在在干活"：面板动作在飞、复核在跑、主对话在干（见 checklist-actions.tsx）。 */
   const working = busy || stats.checking > 0 || Boolean(mainWorking);
-  const emptyText = showRemoved
-    ? '没有已移除的条目。'
-    : live.length === 0 && cards.total > 0
-      ? `清单空了：${removed.length} 条都在「已移除」里，点上面那颗按钮可以调出来恢复。`
-      : '还没有记录发现（或当前筛选下没有条目）。';
+  /** 一条都没有时说的话：清单空但有已移除的，要说清它们在哪、怎么调出来。 */
+  const emptyText =
+    cards.total === 0
+      ? '还没有记录发现。'
+      : state === 'dismissed'
+        ? '「已移除」里没有条目。'
+        : labels.length === 0 && removed > 0
+          ? `清单空了：${removed} 条都在「已移除」里——点上面那颗「已移除 ${removed}」看它们（在那里能逐条恢复）。`
+          : '当前筛选下没有条目——再点一次那颗标签（或它那行的「全部」）回到不筛。';
 
   return (
     <>
-      {section(
-        `发现（${cards.total}）`,
-        <span style={{ fontSize: 11, color: COLORS.muted }}>
-          已验证 {cards.verified} · 仅静态 {cards.static} · 待检查 {stats.open}
-          {stats.checking ? ` · 核验中 ${stats.checking}` : ''} · 已修复 {stats.fixed} · 仍未修复 {stats.unfixed} · 说不清 {stats.unclear}
-          {stats.obsolete ? ` · 场景已变 ${stats.obsolete}` : ''}
-          {stats.dismissed ? ` · 已移除 ${stats.dismissed}` : ''}
-        </span>,
+      {/* 抬头就是这四行标签：数字与"只看这一批"是同一件事（从前它是一行只读的统计文字）。 */}
+      {cards.total > 0 && (
+        <FilterRow
+          axis="按状态"
+          entries={stateEntries(items, picks)}
+          active={state}
+          total={items.length}
+          // 「清单」是默认那一支，也是这一行的复位：点它（或点当前的标签）就回到不筛状态。
+          onPick={(value) => setState(value ?? 'checklist')}
+        />
       )}
-
-      {kindCounts.length > 1 && (
-        <FilterRow axis="按类别" entries={kindCounts.map(([value, count]) => ({ value, label: kindLabel(value as Finding['kind']), count }))} active={kind} total={scoped.length} onPick={setKind} showAll />
+      {cards.total > 0 && (
+        <FilterRow axis="按证据" entries={evidenceEntries(items, picks)} active={evidence} total={poolSize(items, picks, 'evidence')} onPick={setEvidence} showAll />
       )}
-      {directionCounts.length > 1 && (
-        <FilterRow axis="按方向" entries={directionCounts.map(([label, count]) => ({ value: label, label, count }))} active={direction} total={scoped.length} onPick={setDirection} />
+      {kindEntries(items, picks).length > 1 && (
+        <FilterRow axis="按类别" entries={kindEntries(items, picks)} active={kind} total={poolSize(items, picks, 'kind')} onPick={setKind} showAll />
       )}
-      {removed.length > 0 && (
-        <div style={{ marginBottom: 4 }}>
-          {/* 已移除的不在清单上：这支清单是它们唯一的落脚点，恢复也只能从这里点。 */}
-          <button
-            type="button"
-            aria-pressed={showRemoved}
-            onClick={() => setShowRemoved((value) => !value)}
-            style={{
-              background: showRemoved ? `${COLORS.accent}22` : 'transparent',
-              border: `1px solid ${showRemoved ? COLORS.accent : '#ffffff33'}`,
-              color: showRemoved ? COLORS.accent : COLORS.muted,
-              borderRadius: 999,
-              padding: '1px 8px',
-              fontSize: 11,
-              cursor: 'pointer',
-            }}
-          >
-            {showRemoved ? `回到清单（${live.length}）` : `已移除 ${removed.length}（点开可恢复）`}
-          </button>
-        </div>
+      {directionEntries(items, picks).length > 1 && (
+        <FilterRow axis="按方向" entries={directionEntries(items, picks)} active={direction} total={poolSize(items, picks, 'direction')} onPick={setDirection} showAll />
       )}
       <ChecklistActions
+        fixIds={fixIds}
         verifyIds={verifyIds}
         fixedIds={fixedIds}
         sessionId={sessionId}
@@ -173,16 +195,15 @@ export function FindingsTab({ run, sessionId, busy, mainWorking, error, act, ope
         error={error}
         working={working}
         say={say}
-        help={<FindingsHelp stats={stats} staticCount={cards.static} todo={todo.length} />}
+        help={<FindingsHelp stats={stats} staticCount={cards.static} fixable={fixIds.length} />}
         initialHelp={initialHelp}
       />
       {note && <div style={{ fontSize: 11, color: noteBad ? COLORS.bad : COLORS.ok, marginBottom: 6 }}>{note}</div>}
-      {(direction || kind) && (
+      {/* 复核是分钟级的后台活：抬头那行统计没了之后，这句就是"现在有几条在验"的落脚点（逐条的 loading 在卡片上）。 */}
+      {stats.checking > 0 && <div style={{ fontSize: 11, color: COLORS.muted, marginBottom: 6 }}>核验中 {stats.checking} 条——卡片上带「核验中…」的那几张正在跑，每跑完一条就把结论写回它自己。</div>}
+      {labels.length > 0 && (
         <div style={{ fontSize: 11, color: COLORS.muted, marginBottom: 6 }}>
-          筛选中：{direction && <strong>{direction}</strong>}
-          {direction && kind ? ' · ' : ''}
-          {kind && <strong>{kindLabel(kind as Finding['kind'])}</strong>}
-          （{items.length} 条）——计数与下面的清单都只算这一批；再点一次标签回到全部（两根轴怎么区分见右边的说明）。
+          筛选中：{labels.join(' · ')}（{shown.length} 条）——再点一次那颗标签（或它那行的「全部」）回到不筛；四根轴各筛各的，可以叠加（怎么分见右边那颗 ⓘ）。
         </div>
       )}
       {/* 宿主的报错只要在，就原样显示（刷新成功后 `error` 会被清掉，不会积着）。 */}
@@ -192,8 +213,8 @@ export function FindingsTab({ run, sessionId, busy, mainWorking, error, act, ope
         </div>
       )}
 
-      {items.length === 0 && <div style={{ color: COLORS.muted, fontSize: 12 }}>{emptyText}</div>}
-      {items.map((item) => (
+      {shown.length === 0 && <div style={{ color: COLORS.muted, fontSize: 12 }}>{emptyText}</div>}
+      {shown.map((item) => (
         <FindingCard
           key={item.finding.id}
           finding={item.finding}
@@ -211,10 +232,15 @@ export function FindingsTab({ run, sessionId, busy, mainWorking, error, act, ope
           busy={busy}
           onDismiss={(undo) => {
             // 卡片会当场消失：回话说清它去哪了，别让人以为"点丢了"。
-            say(undo ? '已放回清单。' : '已移除 1 条：在「已移除」里可以恢复。');
+            say(undo ? '已放回清单。' : '已移除 1 条：点上面那颗「已移除」能调出来恢复。');
             void act('pro-tester/dismiss', { ids: [item.finding.id], undo, sessionId });
           }}
           detailLine={openFinding === item.finding.id ? detail : null}
+          onRunCase={() => void runCase(item.finding)}
+          {...(caseRunning === item.finding.id ? { runningCase: true } : {})}
+          {...(caseNotes[item.finding.id]
+            ? { caseNote: caseNotes[item.finding.id]?.text, caseNoteBad: caseNotes[item.finding.id]?.bad }
+            : {})}
         />
       ))}
     </>

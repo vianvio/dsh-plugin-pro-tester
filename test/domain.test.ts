@@ -1,15 +1,16 @@
 /**
  * domain 层单测：证据纪律、标签与排序、范围摘要、阶段推导。
  *
- * 这一层是纯函数，所以测试也最直接——它们钉住的是这个插件的**宪法**：
- * 一条发现凭什么算"已验证"、范围怎么说得出来、阶段从什么推出来。
+ * 这一层是纯函数，所以测试也最直接——它们钉住的是这个插件的**宪法**：一条发现凭什么算"已验证"、
+ * 范围怎么说得出来、阶段从什么推出来。
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { clipOutput, evidenceLevelOf, isDecisive, isReproducible } from '../src/pro-tester/domain/evidence.js';
 import { compareFindings, kindLabel, scorecard, severityLabel } from '../src/pro-tester/domain/finding.js';
-import { EMPTY_RUN, buildScope, describeScope, formatMs, latestAttempts, phaseFor } from '../src/pro-tester/domain/run.js';
-import { checkItemOf, checklistOf, checklistStats, fixRequestText, openChecks, verifyTargets } from '../src/pro-tester/domain/checklist.js';
+import { EMPTY_RUN, formatMs, latestAttempts, phaseFor } from '../src/pro-tester/domain/run.js';
+import { buildScope, describeScope } from '../src/pro-tester/domain/scope.js';
+import { checkItemOf, checklistOf, checklistStats, openChecks, verifyTargets } from '../src/pro-tester/domain/checklist.js';
 import { settleTask, startTask } from '../src/pro-tester/persistence/mutations.js';
 import type { Finding } from '../src/pro-tester/domain/types.js';
 
@@ -115,7 +116,7 @@ test('phaseFor：阶段从状态推，不是谁记得写的一笔账', () => {
   assert.equal(phaseFor({ ...base, findings: [{} as never] }), 'verify');
 });
 
-test('待检查清单：按主次排序、可移除、状态统计、修复请求文本', () => {
+test('待检查清单：按主次排序、可移除、状态统计（工单正文见 fix-request-obsolete）', () => {
   const run = EMPTY_RUN('run_c', '清单', { paths: [] });
   const minor = finding({ id: 'f_a', title: '次要的一条', severity: 'minor', where: 'a.ts:1' });
   const blocker = finding({ id: 'f_b', title: '阻塞的一条', severity: 'blocker', where: 'b.ts:2' });
@@ -125,8 +126,7 @@ test('待检查清单：按主次排序、可移除、状态统计、修复请�
   assert.equal(checklistStats(run).open, 2);
   assert.equal(openChecks(run).length, 2);
 
-  // 正在核验的那一条要认得出来（面板的逐条 loading 读的就是这里）：
-  // 复核任务派出去了但还没落定 → checking；它自己的结论仍没写。
+  // 正在核验的那一条要认得出来（面板的逐条 loading 读的就是这里）： // 复核任务派出去了但还没落定 → checking；它自己的结论仍没写。
   const runningCheck = startTask(run, { label: '复核：次要的一条', area: 'a.ts:1', prompt: 'p', provider: 'spawn', checkOf: 'f_a' });
   assert.equal(checkItemOf(run, minor).checking, true);
   assert.equal(checkItemOf(run, minor).checkTaskId, runningCheck.id);
@@ -153,14 +153,8 @@ test('待检查清单：按主次排序、可移除、状态统计、修复请�
 
   run.checklist.results = { f_a: { status: 'unfixed', at: 1, note: '还是坏的' } };
   assert.equal(checklistStats(run).unfixed, 1, '复核结论进统计');
-  const text = fixRequestText(run);
-  assert.match(text, /1 条待检查项/);
-  assert.match(text, /次要的一条/, '仍未修复的要列进修复请求');
-  assert.match(text, /不要自己宣布通过/);
-  // 修复阶段的新纪律：多条问题可能共享同一个改动点——先归组、共享点只改一次，并说清覆盖/牵连了哪几条。
-  assert.match(text, /共享同一个改动点[\s\S]*覆盖（或牵连）了哪几条/);
+  // 后面那段"再复核又挂了"要拿这条旧结论当底：状态保留上一次的结论。
   run.checklist.results = { f_a: { status: 'fixed', at: 2 } };
-  assert.match(fixRequestText(run), /0 条待检查项/, '已修复的不再打扰');
 
   // 已经有结论之后再复核、又挂了：状态保留上一次的结论，但必须标出"这一次没验成"——
   // 否则卡片静默显示旧结论，看着像"这次验过、结论没变"。

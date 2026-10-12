@@ -117,7 +117,7 @@ export async function verifyChecks(deps: ProbeStartDeps, runId: string, input: V
     } catch (error) {
       // 记不上也要留痕：这正是"面板状态与真实状态分叉"的场景（同函数 `note` 的 catch 已经这么做）。
       // 从前这里只有一句注释"记不上就算了"，排查时最需要的恰好是这一行（真发现 f_4a29193f）。
-      deps.log?.('放掉上一轮校验时，那条说明没落进 run', { runId, error: error instanceof Error ? error.message : String(error) });
+      (deps.logWarn ?? deps.log)?.('放掉上一轮校验时，那条说明没落进 run', { runId, error: error instanceof Error ? error.message : String(error) });
     }
   }
 
@@ -135,7 +135,7 @@ export async function verifyChecks(deps: ProbeStartDeps, runId: string, input: V
         if (current.id === runId) pushEvent(current, 'verify', message, data);
       });
     } catch (error) {
-      deps.log?.('这条复核说明没落进 run', { message, error: error instanceof Error ? error.message : String(error) });
+      (deps.logWarn ?? deps.log)?.('这条复核说明没落进 run', { message, error: error instanceof Error ? error.message : String(error) });
     }
   };
 

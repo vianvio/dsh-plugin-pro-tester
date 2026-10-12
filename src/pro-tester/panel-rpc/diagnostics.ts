@@ -9,8 +9,7 @@
  *
  * 单独一个文件：`handlers.ts` 顶着 260 行预算，这条读侧逻辑拆出来两边都清爽。
  */
-import type { HandlerDeps } from './handlers.js';
-import type { PanelBody } from './panel-deps.js';
+import type { HandlerDeps, PanelBody } from './panel-deps.js';
 
 export async function handleDiagnostics(body: PanelBody, deps: HandlerDeps): Promise<unknown> {
   if (!deps.diagnostics) throw new Error('这台宿主没有接上诊断能力（插件版本对不上）。');

@@ -14,8 +14,16 @@
  * ```
  */
 
+/**
+ * 范围（`RunScope` / `ScopeTarget` / `TargetSelection`）的形状住在 `domain/scope.ts`——
+ * 它们的量级撑满了一整个模块，而这里只做转载：**形状的定义只有一份**（那边）。
+ */
+import type { RunScope } from './scope.js';
+
+export type { RunMode, RunScope, ScopeTarget, TargetKind, TargetSelection } from './scope.js';
+
 /** 一条发现的类别。前四个是"系统问题"，后两个是"测试缺口"。 */
-export const FINDING_KINDS = ['bug', 'architecture', 'implementation', 'duplication', 'test-gap', 'risk'] as const;
+export const FINDING_KINDS = ['bug', 'architecture', 'implementation', 'duplication', 'test-gap', 'risk', 'dead-code'] as const;
 export type FindingKind = (typeof FINDING_KINDS)[number];
 
 /** 严重度。`blocker` 只给"这条路径根本不工作"或"会丢数据/越权"这类。 */
@@ -48,6 +56,15 @@ export interface Evidence {
   source: string;
 }
 
+import type { TestCase } from './case.js';
+
+/**
+ * 用例相关的形状（`TestCase` / `CaseRun` / `CaseOutcome`）住在 `domain/case.ts`——
+ * 它们与"怎么归一化、怎么判结局、统计多少条跑过"是同一件事，而这里只做转载：
+ * **形状的定义只有一份**（那边）。`Finding.case` 用的就是那一个 `TestCase`。
+ */
+export type { CaseOutcome, CaseRun, TestCase } from './case.js';
+
 export interface Finding {
   id: string;
   title: string;
@@ -68,15 +85,26 @@ export interface Finding {
   cause: string;
   /** 改法。 */
   fix?: string;
-  /** 什么样的测试能抓住它。 */
+  /** 什么样的测试能抓住它（一句话）。**能写成可执行用例的，用例优先**：见 `case`。 */
   test?: string;
+  /**
+   * 这条发现的**可执行用例**：跑它就能把现象再看见一次（`dispatch/run-case.ts` 落盘真跑，
+   * 输出归档成证据）。给不出用例的发现照样收，但面板/报告会把它标成「无用例」——
+   * 让"只是一句话"这件事看得见，而不是当成等价结论。
+   */
+  case?: TestCase;
   evidenceIds: string[];
   /** `host` 或子代理任务 id。 */
   source: string;
   at: number;
 }
 
-export type TaskState = 'queued' | 'running' | 'ok' | 'failed' | 'aborted';
+/**
+ * 任务的五种状态。**这一份是唯一来源**：读盘时的守卫（`persistence/normalize.ts`）从前自己
+ * 又抄了一遍这个数组——加一个状态时改一处漏一处，漏的那处会把新状态静默改成 `failed`。
+ */
+export const TASK_STATES = ['queued', 'running', 'ok', 'failed', 'aborted'] as const;
+export type TaskState = (typeof TASK_STATES)[number];
 
 /** 一次并行分派里的一个子任务（一个子代理）。 */
 export interface Task {
@@ -117,9 +145,14 @@ export interface Task {
 
 export type Phase = 'scout' | 'dispatch' | 'verify' | 'report' | 'done';
 
-/** 复核一条待检查项的结论：`fixed` / `unfixed` / `unclear` / `obsolete`（原场景已变：原判据/位置已不存在，
- * 要有命令证明）。四种都只回答这一条，**不产生新问题**——修复/重构后原场景变了，结论也该跟着演化。 */
-export type CheckStatus = 'fixed' | 'unfixed' | 'unclear' | 'obsolete';
+/**
+ * 复核一条待检查项的结论：`fixed` / `unfixed` / `unclear` / `obsolete`（原场景已变：原判据/位置已不存在，
+ * 要有命令证明）。四种都只回答这一条，**不产生新问题**——修复/重构后原场景变了，结论也该跟着演化。
+ *
+ * `CHECK_STATUSES` 与类型同为**唯一来源**（面板的标签表、复核契约、读盘守卫都读它）。
+ */
+export const CHECK_STATUSES = ['fixed', 'unfixed', 'unclear', 'obsolete'] as const;
+export type CheckStatus = (typeof CHECK_STATUSES)[number];
 
 /** 一次复核的结果。 */
 export interface CheckResult {
@@ -155,21 +188,13 @@ export interface RunEvent {
  * 方案里的一条：**具体到能落盘、能跑的测试用例代码**，不是一句描述。
  *
  * 真反馈：「端到端测试方案应该是具体的测试用例代码，并且可交互执行的，而不是现在这样只是文字描述」。
- * 所以每一条都带 `code`（一段真的测试用例），面板上能一键运行，跑出来的输出按证据归档
+ * 形状与「发现的用例」是同一份（`TestCase`）：能一键运行，跑出来的输出按证据归档
  * （`run.evidence`），结论不再是「我觉得应该这么测」。
  */
-export interface PlanItem {
+export interface PlanItem extends Omit<TestCase, 'run'> {
   id: string;
   /** 一句话：这条测哪条真实路径（面板与报告的行标题）。 */
   title: string;
-  /** 测试用例代码本体。空字符串 = 还只是描述（面板会标出来：不可运行）。 */
-  code: string;
-  /** 落到哪个文件（相对仓库根）。不给就落到 `<repo>/.pro-tester/<id>.test.mjs`（默认规则的唯一权威表述在 `dispatch/run-plan.ts`）。 */
-  target?: string;
-  /** 跑它的命令；不给用默认：`.mjs`/`.js` → `node --test <target>`，`.ts`/`.tsx` → `node --import tsx --test <target>`。 */
-  command?: string;
-  /** 最近一次真跑：结论进 `run.evidence`（`evidenceId` 指过去），面板显示「通过/失败 + 输出」。 */
-  run?: { at: number; exitCode: number; evidenceId: string; command: string };
 }
 
 export interface RunPlan {
@@ -177,56 +202,6 @@ export interface RunPlan {
   unit: PlanItem[];
   /** 端到端方案。 */
   e2e: PlanItem[];
-}
-
-/**
- * 这次测的是什么。两种来源，**必须是其中一种**：
- *
- * * `git` —— 用户（或模型）从提交记录里点出来的：未提交改动 / 某次提交 / 某条分支；
- * * `describe` —— 一句话描述；描述为空就是"模型自行判断"（这时运行记录里要如实说）。
- */
-export type RunMode = 'git' | 'describe';
-
-export type TargetKind = 'uncommitted' | 'commit' | 'branch';
-
-/** 面板/工具里一个被勾选的目标（还没展开）。 */
-export interface TargetSelection {
-  repo: string;
-  kind: TargetKind;
-  /** 提交 sha 或分支名；`uncommitted` 不用。 */
-  ref?: string;
-}
-
-/** 展开后的范围：具体到哪些提交、哪些文件。探针按这个跑，不按"随便看看这个目录"。 */
-export interface ScopeTarget {
-  repo: string;
-  name: string;
-  kind: TargetKind;
-  ref?: string;
-  /** 一行说明（面板与报告都用它）。 */
-  label: string;
-  commits: { sha: string; subject: string }[];
-  files: string[];
-  /** 分支目标才有：相对哪条基线。 */
-  base?: string;
-  /** 展开失败时写这里。**失败要如实说**，不能假装范围很明确。 */
-  error?: string;
-}
-
-/** 这次测试的范围。两种入口写出来的形状只有一种。 */
-export interface RunScope {
-  repo?: string;
-  paths: string[];
-  claim?: string;
-  /** 这次测试是怎么起头的。 */
-  mode?: RunMode;
-  /** 从提交记录里选的那些目标（展开后）。 */
-  targets?: ScopeTarget[];
-  /**
-   * 这次要跑哪些分析方向（面板多选或工具传入的意图）。**缺省 = 全部方向**——
-   * 收窄必须是显式动作，而且报告会把没跑的方向标出来。
-   */
-  strategies?: string[];
 }
 
 export interface Run {

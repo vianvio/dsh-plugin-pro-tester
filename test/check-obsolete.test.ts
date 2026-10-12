@@ -97,7 +97,7 @@ test('报告与面板都看得见「场景已变」：统计行、卡片状态�
   assert.match(opened, /原场景已变/, 'chip 的悬浮说明要解释这是什么结论');
 });
 
-test('老 run 文件里的四种结论都合法；未知值仍归一化成"说不清"', () => {
+test('老 run 文件里的四种结论都合法；认不出来的值**丢掉并在时间线上说清**（不许顶替成"说不清"）', () => {
   const normalized = normalizeRun({
     id: 'run_legacy',
     title: '老文件',
@@ -110,5 +110,35 @@ test('老 run 文件里的四种结论都合法；未知值仍归一化成"说�
     checklist: { results: { f_ok: { status: 'obsolete', at: 1 }, f_bad: { status: 'weird', at: 2 } } },
   });
   assert.equal(normalized.checklist?.results?.f_ok?.status, 'obsolete', '老文件里的场景已变要保留');
-  assert.equal(normalized.checklist?.results?.f_bad?.status, 'unclear', '未知值仍然归一化成说不清');
+  // 真发现：从前认不出来的值会被**静默改写成 `unclear`**（"说不清"）。那是替复核者说话——读盘时
+  // 多出的一条结论，形状和真结论一模一样，谁都看不出来它是编的。现在：丢掉 + 时间线上留一行。
+  assert.equal(normalized.checklist?.results?.f_bad, undefined, '认不出来的值丢掉，不伪装成一条结论');
+  const dropped = normalized.events.filter((event) => /待检查清单里有认不出来的复核结论/.test(event.message));
+  assert.equal(dropped.length, 1, '丢掉这件事要留痕（否则用户只看到那条复核"又回到待检查了"）');
+  assert.match(dropped[0]!.message, /f_bad/, '留痕要指得出是哪一条');
+  // 再读一次不许重复记（读盘是反复发生的：每次打开面板都要 load）。
+  const again = normalizeRun(normalized);
+  assert.equal(again.events.filter((event) => /认不出来的复核结论/.test(event.message)).length, 1, '同一条只记一次');
+});
+
+test('磁盘上**全部**结论都认不出来时也要丢掉：不许从 `...checklist` 那一句漏回面板', () => {
+  // 真发现：丢掉逻辑从前写成"有保留项时才重建表"（`...(kept.length ? {results} : {})`），于是
+  // 全是未知值的那种 run 会把**原始结果表**整份 spread 回去——认不出来的状态原样回到面板，
+  // 而 `checkStatusLabel` 对它给不出标签（面板上是一片空白，比"回到待检查"更糟）。
+  const normalized = normalizeRun({
+    id: 'run_all_bad',
+    title: '全是未知结论',
+    scope: { paths: [], targets: [] },
+    tasks: [],
+    findings: [],
+    evidence: [],
+    events: [],
+    plan: { unit: [], e2e: [] },
+    checklist: { results: { f_a: { status: 'weird', at: 1 }, f_b: { status: 'other', at: 2 } } },
+  });
+  assert.deepEqual(normalized.checklist?.results, {}, '一条都不留（不是原样漏回去）');
+  const dropped = normalized.events.filter((event) => /待检查清单里有认不出来的复核结论/.test(event.message));
+  assert.equal(dropped.length, 1);
+  assert.match(dropped[0]!.message, /f_a/);
+  assert.match(dropped[0]!.message, /f_b/);
 });

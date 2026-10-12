@@ -21,12 +21,13 @@ import { verifyChecks } from '../src/pro-tester/dispatch/verify.js';
 import { handlePanelEndpoint } from '../src/pro-tester/panel-rpc/router.js';
 import type { ProbeStartDeps } from '../src/pro-tester/dispatch/start.js';
 import type { Run } from '../src/pro-tester/domain/types.js';
+import { testWebRecipe } from './helpers/web-recipe.js';
 
 /** 一个真 RunStore + 一副假子代理：`respond` 拿到子代理的提示词，按内容作答。 */
 function verifyDeps(name: string, respond: (prompt: string) => unknown) {
   const store = new RunStore(scratchPath(`verify-${name}.json`));
   const fake = fakeSubagents(({ prompt }) => ({ structured: respond(prompt) }));
-  const deps: ProbeStartDeps = { store, subagents: fake.seam, parent: fakeParent(), signal: new AbortController().signal, log: () => undefined };
+  const deps: ProbeStartDeps = { store, subagents: fake.seam, parent: fakeParent(), signal: new AbortController().signal, webRecipe: testWebRecipe, log: () => undefined };
   return { store, fake, deps };
 }
 
@@ -102,7 +103,7 @@ test('已经在校验时再点一次：只回 alreadyRunning，不重复派', as
   });
   const store = new RunStore(scratchPath('verify-dup.json'));
   const fake = fakeSubagents(({ prompt }) => ({ structured: checkPayload(prompt) }), { until: gate });
-  const deps: ProbeStartDeps = { store, subagents: fake.seam, parent: fakeParent(), signal: new AbortController().signal, log: () => undefined };
+  const deps: ProbeStartDeps = { store, subagents: fake.seam, parent: fakeParent(), signal: new AbortController().signal, webRecipe: testWebRecipe, log: () => undefined };
   const run = runWithFindings('dup', 3, store);
 
   const first = await verifyChecks(deps, run.id, { batch: 2 });
@@ -136,7 +137,7 @@ test('一轮校验名存实亡时不再扣着 alreadyRunning：没有在飞任�
   });
   const store = new RunStore(scratchPath('verify-stale.json'));
   const fake = fakeSubagents(({ prompt }) => ({ structured: checkPayload(prompt) }), { until: gate });
-  const deps: ProbeStartDeps = { store, subagents: fake.seam, parent: fakeParent(), signal: new AbortController().signal, log: () => undefined };
+  const deps: ProbeStartDeps = { store, subagents: fake.seam, parent: fakeParent(), signal: new AbortController().signal, webRecipe: testWebRecipe, log: () => undefined };
   const run = runWithFindings('stale', 2, store);
 
   const first = await verifyChecks(deps, run.id, { batch: 1 });
@@ -176,7 +177,7 @@ test('修完之后再点校验：**仍未修复**的那几条也要被重新复�
 test('派不出去：如实停下——原因与"还剩几条"都写进时间线，清单一条不动', async () => {
   const store = new RunStore(scratchPath('verify-unavailable.json'));
   const run = runWithFindings('unavailable', 3, store);
-  const deps: ProbeStartDeps = { store, subagents: undefined, parent: fakeParent(), signal: new AbortController().signal, log: () => undefined };
+  const deps: ProbeStartDeps = { store, subagents: undefined, parent: fakeParent(), signal: new AbortController().signal, webRecipe: testWebRecipe, log: () => undefined };
 
   const outcome = await verifyChecks(deps, run.id, {});
   assert.equal(outcome.dispatched, 0);
@@ -189,7 +190,7 @@ test('派不出去：如实停下——原因与"还剩几条"都写进时间线
 test('复核任务挂了的那条不无限重派：仍是待检查，收尾说清"再点一次可以重试"', async () => {
   const store = new RunStore(scratchPath('verify-failed-check.json'));
   const fake = fakeSubagents(({ prompt }) => (prompt.includes('第 1 条问题') ? { error: '复核子代理挂了' } : { structured: checkPayload(prompt) }));
-  const deps: ProbeStartDeps = { store, subagents: fake.seam, parent: fakeParent(), signal: new AbortController().signal, log: () => undefined };
+  const deps: ProbeStartDeps = { store, subagents: fake.seam, parent: fakeParent(), signal: new AbortController().signal, webRecipe: testWebRecipe, log: () => undefined };
   const run = runWithFindings('failed', 2, store);
 
   const outcome = await verifyChecks(deps, run.id, { batch: 1, wait: true });
@@ -209,7 +210,7 @@ test('复核任务挂了的那条不无限重派：仍是待检查，收尾说�
 test('面板端点：回执说清"先派了几条、还剩几条会自动接着派"，跑完再点就如实说没得可复核', async () => {
   const store = new RunStore(scratchPath('verify-endpoint.json'));
   const fake = fakeSubagents(({ prompt }) => ({ structured: checkPayload(prompt) }));
-  const panelDeps = { store, storeFor: () => store, subagents: fake.seam, log: () => undefined, notifyMainSession: () => ({ ok: true as const }), resolveParent: () => fakeParent() };
+  const panelDeps = { store, storeFor: () => store, subagents: fake.seam, webRecipe: testWebRecipe, log: () => undefined, notifyMainSession: () => ({ ok: true as const }), resolveParent: () => fakeParent() };
   runWithFindings('endpoint', 8, store);
 
   const reply = await handlePanelEndpoint('pro-tester/verify', {}, panelDeps);

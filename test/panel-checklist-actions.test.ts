@@ -5,7 +5,8 @@
  * 弹窗；两个动作按钮在"核验中 / 主对话正在干 / 面板动作在飞"时一起进 loading——"点了没反应"与
  * "点了又点"是同一件事的两面。第三个动作「移除已修复」把复核成 fixed 的条目一次移出清单。
  *
- * 判据都不住在这个文件里：要动手的集合是 domain 的 `verifyTargets`，"已修复"是 `fixedChecks`，
+ * 判据都不住在这个文件里：要复核的是 domain 的 `verifyTargets`、要修复的是 `fixTargets`（多一类"场景已变"），
+ * "已修复"是 `fixedChecks`，
  * "主对话在忙吗"是 `agentWorking`（宿主把活代理的 status 原样带过来，`panel-deps.ts` 只搬不判）。
  */
 import assert from 'node:assert/strict';
@@ -14,7 +15,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { FindingsTab } from '../src/pro-tester/panel/tabs/findings.js';
 import { EMPTY_RUN, agentWorking } from '../src/pro-tester/domain/run.js';
-import { fixedChecks } from '../src/pro-tester/domain/checklist.js';
+import { fixedChecks, fixTargets, verifyTargets } from '../src/pro-tester/domain/checklist.js';
 import { handlePanelEndpoint } from '../src/pro-tester/panel-rpc/router.js';
 import { panelDeps } from './helpers/panel-deps.js';
 import { recordEvidence, recordFinding, settleTask, startTask } from '../src/pro-tester/persistence/mutations.js';
@@ -83,20 +84,31 @@ test('「移除已修复」只在清单上真有"已修复"的条目时可点（
   assert.equal(fixedChecks(run).length, 0, '已经移出清单的不是「移除已修复」的目标');
 });
 
-test('移除就是真的从清单里去掉：默认不显示，收进「已移除」里才调得出来恢复', () => {
+test('移除就是真的从清单里去掉：默认不显示，点「已移除」那颗标签才看得见（在那里恢复）', () => {
   const run = runWithBoth();
   run.checklist!.dismissed = [run.findings[0]!.id];
   const html = render(run);
   assert.doesNotMatch(html, /已经修好的那条/, '移除的卡片当场消失（不是留一张标着"已移除"的卡占地方）');
-  assert.match(html, /已移除 1（点开可恢复）/, '清单上方给出它唯一的落脚点');
+  assert.match(html, /已移除 1/, '它现在就是状态那行的一颗筛选标签（从前是顶上单独一颗切换按钮）');
   assert.match(html, /还没修的那条/, '没移除的照旧在');
+  assert.doesNotMatch(html, /点开可恢复|回到清单/, '切换按钮与「回到清单」都不画了：看/回都是点标签');
 
-  // 点开「已移除」：这一支清单只列被移除的那些，恢复也在这里点。
-  const shown = render(run, { initialRemoved: true });
+  // 点那颗标签：这一支清单只列被移除的那些，恢复也在这里点。
+  const shown = render(run, { initialStatus: 'dismissed' });
   assert.match(shown, /已经修好的那条/);
   assert.match(shown, /恢复/);
   assert.doesNotMatch(shown, /还没修的那条/, '这一支清单不混进还在清单上的条目');
-  assert.match(shown, /回到清单（1）/);
+  assert.match(shown, /aria-pressed="true"[^>]*>已移除 1/, '停在那颗标签上（它自己亮着）');
+  assert.match(shown, /清单 1/, '「清单」那颗照旧在：点它回到还在清单上的那些');
+});
+
+test('清单空但有条目被移除：说清它们在哪、怎么调出来（不用去猜那颗标签）', () => {
+  const run = runWithBoth();
+  run.checklist!.dismissed = run.findings.map((finding) => finding.id);
+  const html = render(run);
+  assert.match(html, /清单空了：2 条都在「已移除」里——点上面那颗「已移除 2」看它们/, '空状态指到那颗标签上');
+  // 一条都没移除过时，那颗标签根本不画；真停在那一支上也只是空话一句（不是把整份清单又列一遍）。
+  assert.match(render(runWithBoth(), { initialStatus: 'dismissed' }), /「已移除」里没有条目。/, '这一支真的空时才说这句');
 });
 
 test('宿主把主对话的 status 原样带给面板；判据只有 domain 的 agentWorking 一份', async () => {
@@ -113,4 +125,17 @@ test('宿主把主对话的 status 原样带给面板；判据只有 domain 的 
   d.resolveParent = () => undefined;
   const gone = await handlePanelEndpoint('pro-tester/state', {}, d);
   assert.equal((gone.value as { main: { status: string | null } }).main.status, null, '会话不在内存里：如实给 null');
+});
+
+test('复核成「场景已变」的条目照样进「开始修复」（它从前两边都不投：不复核，也不再修）', () => {
+  const run = EMPTY_RUN('run_obsolete', '场景已变', { paths: ['src'], mode: 'describe', targets: [] });
+  recordFinding(run, { title: '判据搬了家的那条', kind: 'bug', severity: 'major', area: 'src', cause: 'c', source: 'probe' });
+  run.checklist = { results: { [run.findings[0]!.id]: { status: 'obsolete', at: 9, note: '原文件已经拆掉了' } } };
+
+  assert.equal(verifyTargets(run).length, 0, '复核集合里没有它（场景已变不是"还要复核"）');
+  assert.equal(fixTargets(run).length, 1, '修复集合里有它');
+  const html = render(run);
+  assert.doesNotMatch(html.match(/<button[^>]*>开始修复<\/button>/)![0], /disabled/, '只剩"场景已变"时它照样可点——从前这一刻这颗按钮与整条工单一起消失');
+  assert.match(html.match(/<button[^>]*>校验完成情况<\/button>/)![0], /disabled/, '这批已经不复核了：两颗主按钮的目标从今天起不一样');
+  assert.match(render(run, { initialHelp: true }), /「场景已变」的那几条会连/, '说明里写清它带着"场景如何改变"的说明与当时的命令一起投');
 });

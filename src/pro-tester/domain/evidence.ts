@@ -56,6 +56,26 @@ export function isReproducible(finding: Finding): boolean {
   return finding.evidenceLevel === 'verified' && finding.evidenceIds.length > 0;
 }
 
+/**
+ * 证据等级的两句文案：**面板卡片 / 筛选标签 / 报告都取这一份**。
+ *
+ * 真发现：发现卡片上那颗「已验证 / 仅静态」的 chip 被后来加的「用例」chip 挤掉之后，单条发现
+ * 再也看不出证据等级（与 README、架构文档说的正好相反）；而这两个词在别处还各写了一遍
+ * （报告里一行三元、筛选里一张表）。文案放这里，改一处三处一起对。
+ */
+export const EVIDENCE_LEVEL_LABEL: Record<EvidenceLevel, string> = { verified: '已验证', static: '仅静态' };
+
+/** 这一条有多硬（一句话，鼠标停着 / 报告里跟在后面）。 */
+export const EVIDENCE_LEVEL_NOTE: Record<EvidenceLevel, string> = {
+  verified: '有真跑过的命令和它的输出：照着重跑就能再看见一次，这是可复现的问题。',
+  static: '只做过静态分析（读代码推出来的怀疑），不是可复现的问题——拿去改之前先实际执行一遍。',
+};
+
+/** 等级的中文名（取 `EVIDENCE_LEVEL_LABEL`）。 */
+export function evidenceLevelLabel(level: EvidenceLevel): string {
+  return EVIDENCE_LEVEL_LABEL[level];
+}
+
 /** 输出截断：头尾都留——失败现场常在最后几行（栈、退出原因），而"跑了什么"在前面。 */
 export function clipOutput(text: string, limit = MAX_OUTPUT_CHARS): { text: string; truncated: boolean } {
   if (text.length <= limit) return { text, truncated: false };

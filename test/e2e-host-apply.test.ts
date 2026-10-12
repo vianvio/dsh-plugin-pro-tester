@@ -10,55 +10,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import './helpers/scratch.js';
-import { checkPayload, fakeParent, fakeSubagents, findingsPayload } from './helpers/subagents.js';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { existsSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { fakeHost, invoker, loadBuiltHost } from './helpers/built-host.js';
+import { checkPayload, fakeParent, fakeSubagents, findingsPayload } from './helpers/subagents.js';
 import { STRATEGY_IDS } from '../src/pro-tester/domain/strategy.js';
-
-async function loadBuiltHost() {
-  const bundle = new URL('../lib/index.js', import.meta.url);
-  if (!existsSync(bundle)) return null;
-  return import(pathToFileURL(bundle.pathname).href);
-}
-
-/** 最小假宿主：工具、skill、webServer/connection 三个注册面（可选：agents 服务 + 一副假子代理）。 */
-function fakeHost(options: { seam?: unknown; agents?: unknown } = {}) {
-  const tools: string[] = [];
-  /** 工具对象本身（要真调一次 `tester_plan` 时用）。 */
-  const toolList: { name: string; execute: (args: unknown, exec: unknown) => Promise<unknown> }[] = [];
-  const skills: { name: string; content: string; whenToUse?: string }[] = [];
-  const routes: string[] = [];
-  const registered: { path?: string; handler: (request: unknown, response: unknown) => Promise<void> }[] = [];
-  const webServer = {
-    register: (route: { path?: string }) => {
-      registered.push(route as (typeof registered)[number]);
-      routes.push(String(route?.path ?? 'route'));
-      return route;
-    },
-  };
-  const connection = { requestRejection: () => undefined, rpc: { handle: () => undefined } };
-  const ctx = {
-    tools: { register: (tool: { name: string; execute: (args: unknown, exec: unknown) => Promise<unknown> }) => { tools.push(tool.name); toolList.push(tool); } },
-    // 服务用 `ctx.get` 读（注入无关的安全读法）；`webServer`/`connection` 如实测那样是**属性**。
-    webServer,
-    connection,
-    get: (name: string) => {
-      if (name === 'subagents') return options.seam ?? { list: () => ['spawn'], start: async () => { throw new Error('not used'); } };
-      if (name === 'skills') return { register: (skill: { name: string; content: string; whenToUse?: string }) => { skills.push(skill); return () => undefined; } };
-      if (name === 'agents') return options.agents;
-      return undefined;
-    },
-    effect: (callback: () => unknown) => {
-      const dispose = callback();
-      return () => void (typeof dispose === 'function' ? dispose() : undefined);
-    },
-    logger: { error: () => undefined, warn: () => undefined },
-  };
-  return { ctx, tools, toolList, skills, routes, registered };
-}
+import { runCaseRequest } from '../src/pro-tester/domain/panel-endpoints.js';
 
 test('构建产物的宿主半能 apply：注册 skill、八个工具与面板通道', async (t) => {
   const host = await loadBuiltHost();
@@ -105,29 +63,6 @@ test('面板那条真 HTTP 路由走得通：新建 → 读状态 → 出报告'
 });
 
 /** 线上形状与 DSH 的 rpcFetchHandler 一致：POST 一个 client-request 到那条真路由。 */
-function invoker(route: { handler: (request: unknown, response: unknown) => Promise<void> }) {
-  return async (method: string, payload: unknown): Promise<{ status: number; result: { ok: boolean; value: any; error?: { message: string } } }> => {
-    const body = JSON.stringify({ type: 'client-request', rpcId: 'r1', method, payload });
-    const request = {
-      method: 'POST',
-      url: `/pro-tester/${method}`,
-      headers: { 'content-type': 'application/json' },
-      on(event: string, listener: (chunk?: unknown) => void) {
-        if (event === 'data') listener(Buffer.from(body));
-        if (event === 'end') listener();
-      },
-    };
-    let status = 0;
-    let text = '';
-    const response = {
-      writeHead: (code: number) => { status = code; },
-      end: (chunk?: string) => { text = String(chunk ?? ''); },
-    };
-    await route.handler(request as never, response as never);
-    const envelope = JSON.parse(text) as { result: { ok: boolean; value: any; error?: { message: string } } };
-    return { status, result: envelope.result };
-  };
-}
 
 test('构建产物：一次「校验完成情况」把待检查项复核到底（分批 + 自动接续，不是只跑第一批）', async (t) => {
   const host = await loadBuiltHost();
@@ -147,11 +82,14 @@ test('构建产物：一次「校验完成情况」把待检查项复核到底�
   assert.equal(created.result.ok, true, created.result.error?.message ?? '');
   for (let tick = 0; tick < 400; tick += 1) {
     const run = await runNow();
-    if (run && run.tasks.every((task: { checkOf?: string; state: string }) => task.checkOf || task.state === 'ok')) break;
+    // 探针都落定（这会儿还没派复核任务，见下）：判据用 state，不用 `checkOf`——面板读侧那条
+    // 契约只送画得出来的字段，`checkOf` 不在其中（见 `domain/panel-payload.ts`）。
+    if (run && run.tasks.every((task: { state: string }) => task.state === 'ok')) break;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   const start = await runNow();
-  const probes = start.tasks.filter((task: { checkOf?: string }) => !task.checkOf);
+  // 「校验完成情况」在这之后才派：此刻 tasks 里全是探针。
+  const probes = start.tasks;
   assert.ok(probes.length >= 5, `默认把方向全放出去（实际 ${probes.length} 个）`);
   assert.equal(start.findings.length, probes.length * 2, '每个探针两条发现 → 待检查项就是这么多');
 
@@ -169,7 +107,7 @@ test('构建产物：一次「校验完成情况」把待检查项复核到底�
   }
   const done = await runNow();
   assert.equal(Object.keys(done.checklist.results).length, start.findings.length, '每一条都复核出了结论');
-  assert.equal(done.tasks.filter((task: { checkOf?: string }) => task.checkOf).length, start.findings.length, '复核任务数 = 待检查项数（不重派）');
+  assert.equal(done.tasks.length - probes.length, start.findings.length, '复核任务数 = 待检查项数（不重派）：探针之外的任务总数就是复核任务');
   assert.ok(
     done.events.some((event: { message: string }) => event.message.startsWith('复核分批：')),
     '时间线里能看到分批——面板与报告读的就是它',
@@ -200,33 +138,46 @@ test('构建产物：面板新建那一刻探针真的派出去了（父代理�
   assert.equal(missing.result.value.run.tasks.length, 0);
 });
 
-test('构建产物：方案里的**测试用例代码**真能落盘跑起来（工具写方案 → 面板端点运行 → 证据归档）', async (t) => {
+test('构建产物：发现里的**测试用例代码**真能落盘跑起来（工具写发现+用例 → 面板端点跑用例 → 证据归档）', async (t) => {
   const host = await loadBuiltHost();
   if (!host) return t.skip('还没跑 npm run build（npm test 会先构建）');
-  const repo = mkdtempSync(join(tmpdir(), 'built-plan-'));
+  const repo = mkdtempSync(join(tmpdir(), 'built-case-'));
   const built = fakeHost();
   host.apply(built.ctx as never);
   const invoke = invoker(built.registered[0]!);
-  const planTool = built.toolList.find((tool) => tool.name === 'tester_plan')!;
+  const findingTool = built.toolList.find((tool) => tool.name === 'tester_finding')!;
 
-  const created = await invoke('pro-tester/new', { title: '跑方案', sessionId: 'session-plan', repo });
+  const created = await invoke('pro-tester/new', { title: '跑用例', sessionId: 'session-case', repo });
   assert.equal(created.result.ok, true, created.result.error?.message ?? '');
 
-  // 工具收下"带代码的方案"（用真工具，不走替身）。
-  const planned = JSON.parse(
-    String(await planTool.execute({ unit: [{ title: '加法', code: "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('加法', () => { assert.equal(1 + 1, 2); });\n" }] }, { agent: { session: { id: 'session-plan' } } })),
-  ) as { added: { id: string }[] };
-  assert.equal(planned.added.length, 1);
+  // 工具收下"带可执行用例的发现"（用真工具，不走替身）。
+  const recorded = JSON.parse(
+    String(
+      await findingTool.execute(
+        {
+          title: '加法算错了',
+          kind: 'bug',
+          severity: 'major',
+          area: 'math',
+          cause: 'math.ts:1 的加法实现写错了',
+          case: { code: "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('加法', () => { assert.equal(1 + 1, 2); });\n" },
+        },
+        { agent: { session: { id: 'session-case' } } },
+      ),
+    ),
+  ) as { id: string; case: string };
+  assert.match(recorded.case, /带了可执行用例/, '回执要说清这条发现能不能跑');
 
-  // 面板端点把它**真跑**：exit 0 + 证据落到 run 里。
-  const ran = await invoke('pro-tester/run-plan', { id: planned.added[0]!.id, sessionId: 'session-plan' });
+  // 面板端点把它**真跑**：exit 0 + 证据落到 run 里。请求体走共享构造函数（键名只有一份，
+  // 从前这里是手写的 `id`，而端点在等 `findingId`——这条端到端就红在这上面）。
+  const ran = await invoke('pro-tester/run-case', runCaseRequest('session-case', recorded.id));
   assert.equal(ran.result.ok, true, ran.result.error?.message ?? '');
   assert.equal(ran.result.value.exitCode, 0, ran.result.value.output ?? '');
 
-  const state = await invoke('pro-tester/state', { sessionId: 'session-plan' });
-  const item = state.result.value.run.plan.unit[0];
-  assert.equal(item.run?.exitCode, 0, '结论写在方案自己身上（面板据此显示"通过"）');
-  assert.equal(state.result.value.run.evidence.some((event: { source: string }) => event.source.startsWith('plan:')), true, '跑出来的输出按证据归档');
+  const state = await invoke('pro-tester/state', { sessionId: 'session-case' });
+  const finding = state.result.value.run.findings[0];
+  assert.equal(finding.case?.run?.exitCode, 0, '结论写在发现自己身上（面板据此显示"用例通过"）');
+  assert.equal(state.result.value.run.evidence.some((item: { source: string }) => item.source.startsWith('case:')), true, '跑出来的输出按证据归档');
 });
 
 test('方法论能注册进 DSH 的真 skill 注册表，并且取回正文', async () => {

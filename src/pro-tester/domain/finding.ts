@@ -13,6 +13,7 @@ const KIND_LABEL: Record<FindingKind, string> = {
   duplication: '重复代码',
   'test-gap': '测试缺口',
   risk: '风险',
+  'dead-code': '可删减：死代码 / 空转闭环',
 };
 
 const SEVERITY_LABEL: Record<Severity, string> = { blocker: '阻塞', major: '重要', minor: '次要', nit: '细节' };

@@ -4,7 +4,8 @@
  * 与 `plugin-agent-mesh` 同一个约定：端点清单只有这一份（面板从这里调，宿主半在这里答），
  * 所以两边不可能对"有哪些端点"产生分歧。端点一律返回纯数据；面板不做任何推导。
  */
-import { panelHandlers, type HandlerDeps } from './handlers.js';
+import { panelHandlers } from './handlers.js';
+import type { HandlerDeps } from './panel-deps.js';
 
 /** 端点清单只有一份，住在 domain（客户端半与宿主半都读它，见 `domain/panel-endpoints.ts`）。 */
 export { PANEL_ENDPOINTS } from '../domain/panel-endpoints.js';

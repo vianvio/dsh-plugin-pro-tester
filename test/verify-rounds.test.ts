@@ -14,6 +14,7 @@ import { RunStore } from '../src/pro-tester/persistence/run-store.js';
 import { verifyChecks, sweepVerifyJobs, VERIFY_JOB_MAX_AGE_MS } from '../src/pro-tester/dispatch/verify.js';
 import type { ProbeStartDeps } from '../src/pro-tester/dispatch/start.js';
 import type { Run } from '../src/pro-tester/domain/types.js';
+import { testWebRecipe } from './helpers/web-recipe.js';
 
 /** 一份"有 N 条待检查项"的 run。 */
 function runWithFindings(name: string, count: number, store: RunStore): Run {
@@ -40,7 +41,7 @@ test('被放掉的那一轮不许复活：不再派、也不动新一轮的槽�
   });
   const store = new RunStore(scratchPath('verify-no-revive.json'));
   const fake = fakeSubagents(({ prompt }) => ({ structured: checkPayload(prompt) }), { until: gate });
-  const deps: ProbeStartDeps = { store, subagents: fake.seam, parent: fakeParent(), signal: new AbortController().signal, log: () => undefined };
+  const deps: ProbeStartDeps = { store, subagents: fake.seam, parent: fakeParent(), signal: new AbortController().signal, webRecipe: testWebRecipe, log: () => undefined };
   const run = runWithFindings('no-revive', 2, store);
 
   // 第 1 轮：派出 1 条，子代理被闸门扣住（它一直"在跑"）。
@@ -68,7 +69,7 @@ test('子代理永远不回话：到期后照样能放掉那一轮，剩下的�
   const never = new Promise<void>(() => undefined); // 永不落定
   const store = new RunStore(scratchPath('verify-hung.json'));
   const fake = fakeSubagents(() => ({ structured: {} }), { until: never });
-  const deps: ProbeStartDeps = { store, subagents: fake.seam, parent: fakeParent(), signal: new AbortController().signal, log: () => undefined };
+  const deps: ProbeStartDeps = { store, subagents: fake.seam, parent: fakeParent(), signal: new AbortController().signal, webRecipe: testWebRecipe, log: () => undefined };
   const run = runWithFindings('hung', 3, store);
 
   const first = await verifyChecks(deps, run.id, { batch: 1 });
@@ -89,7 +90,7 @@ test('槽位有定时兜底：一轮卡死的复核不会永远占着 alreadyRun
   const never = new Promise<void>(() => undefined); // 子代理永不回话
   const store = new RunStore(scratchPath('verify-sweep.json'));
   const fake = fakeSubagents(() => ({ structured: {} }), { until: never });
-  const deps: ProbeStartDeps = { store, subagents: fake.seam, parent: fakeParent(), signal: new AbortController().signal, log: () => undefined };
+  const deps: ProbeStartDeps = { store, subagents: fake.seam, parent: fakeParent(), signal: new AbortController().signal, webRecipe: testWebRecipe, log: () => undefined };
   const run = runWithFindings('sweep', 2, store);
 
   const first = await verifyChecks(deps, run.id, { batch: 1 });
@@ -118,6 +119,7 @@ test('放掉上一轮时那条说明没落进 run：要留一行日志（真发�
     subagents: fake.seam,
     parent: fakeParent(),
     signal: new AbortController().signal,
+    webRecipe: testWebRecipe,
     log: (message, data) => logs.push({ message, ...(data ? { data } : {}) }),
   };
   const run = runWithFindings('log-failure', 2, store);

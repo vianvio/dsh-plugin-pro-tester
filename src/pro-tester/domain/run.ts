@@ -21,78 +21,18 @@ export const EMPTY_RUN = (id: string, title: string, scope: RunScope): Run => ({
 });
 
 /**
- * 范围的一行摘要——面板抬头、报告抬头、`tester_status` 三处共用，免得各写一遍。
+ * 工作流的四个阶段：面板的阶段条、报告里的阶段名、以及给模型看的流程，读的都是这一份。
  *
- * 提交记录那条路**必须**从这里说：`scope.paths` 对 git 模式通常是空的，逐字读 paths
- * 会显示"（未指定）"——用户明明勾了提交，交付物却说范围没有来源。这正是这条规则存在的理由。
+ * 放在 domain 而不是 `method/skill.ts`：它是**数据**（阶段 id + 显示名 + 一句话提示），
+ * 而 `method/` 是给探针读的正文。面板只要显示名，从前却因为它在 method 里而把整段 skill 正文
+ * 一起拉进客户端包（真发现）。
  */
-export function describeScope(scope: RunScope): string {
-  if (scope.targets?.length) {
-    // 展开失败必须说出来——只给一个 label 会让人以为范围很正常（而探针其实拿不到具体文件）。
-    const parts = scope.targets.map((target) =>
-      target.error ? `${target.label || `仓库 ${target.name}`}（展开失败：${target.error}）` : target.label || `仓库 ${target.name}`,
-    );
-    return `${parts.join('；')}${scope.paths.length ? ` · 另看 ${scope.paths.join('、')}` : ''}`;
-  }
-  if (scope.paths.length) return scope.paths.join(' · ');
-  // 按描述那条路：描述就是范围（它比"工作区根在哪"更说明这次要干什么）；留空才是"模型自行判断"。
-  if (scope.mode === 'describe') return scope.claim?.trim() || '模型自行判断';
-  if (scope.repo) return `仓库 ${scope.repo}`;
-  return '未指定';
-}
-
-/**
- * 开一次测试时的**范围构造**：工具与面板共用这一份。
- *
- * 为什么必须共用：这段逻辑原本在 `tools/run.ts` 与 `panel-rpc/handlers.ts` 各写一遍，很快就分叉了
- * （`claim` 一边被 description 覆盖、未知方向一边拒一边静默丢）。范围是这次测试的凭据，
- * 凭据的构造不该有两个版本。
- *
- * `repo` **总是给一个具体的根**（`repo ?? cwd`）：按描述那条路既没有 targets 也没有 paths，留空的后果是
- * `analysis/scope.ts` 解析出 0 个作用域——事实一条不采，时间线上只写一句"采集了 0 条事实"。
- */
-export function buildScope(input: {
-  /** 这次测试的工作区根：没给 repo/paths/targets 时，它就是"整个仓库"。 */
-  cwd: string;
-  targets?: ScopeTarget[];
-  paths?: string[];
-  repo?: string;
-  claim?: string;
-  mode?: RunMode;
-  strategies?: string[];
-}): RunScope {
-  const targets = input.targets ?? [];
-  const claim = input.claim?.trim();
-  return {
-    paths: input.paths ?? [],
-    repo: input.repo?.trim() || input.cwd,
-    ...(claim ? { claim } : {}),
-    mode: input.mode ?? (targets.length ? 'git' : 'describe'),
-    targets,
-    ...(input.strategies?.length ? { strategies: input.strategies } : {}),
-  };
-}
-
-/**
- * 给探针看的一句话范围描述（`scope.targets` 的展开版）。
- *
- * 这是"测试要有来源"落地的地方：探针看到的必须是**具体的提交与文件**，而不是"随便看看这个目录"。
- * 纯文本渲染，所以留在 domain——不管范围是 git 展开出来的还是别的方式得到的，这里的说法只有一份。
- */
-export function describeTargets(targets: ScopeTarget[]): string {
-  if (!targets.length) return '';
-  return targets
-    .map((target) => {
-      const where = `仓库 ${target.name}（${target.repo}）`;
-      if (target.error) return `${where}：${target.label} —— **展开失败：${target.error}**（先把它修好再看，别猜）`;
-      const parts = [`${where}：${target.label}`];
-      if (target.base) parts.push(`基线：${target.base}`);
-      if (target.commits.length) parts.push(`提交：${target.commits.slice(0, 20).map((commit) => `${commit.sha.slice(0, 8)} ${commit.subject.slice(0, 50)}`).join('；')}`);
-      if (target.files.length) parts.push(`改动文件：${target.files.slice(0, 40).join(', ')}${target.files.length > 40 ? ` …（共 ${target.files.length} 个）` : ''}`);
-      return parts.join('\n  ');
-    })
-    .join('\n');
-}
+export const PHASES = [
+  { id: 'scout', label: '侦察', hint: '先看真实入口与真实数据，不猜' },
+  { id: 'dispatch', label: '并行分派', hint: '按模块切片，多个子代理同时跑' },
+  { id: 'verify', label: '验证', hint: '每条发现都要有跑过的命令与输出' },
+  { id: 'report', label: '报告', hint: '可复现 bug 列表 + 方案 + 改进意见' },
+] as const;
 
 /**
  * 一条发现/一次派发属于哪个**分析方向**：按它的来源任务取方向名；宿主自己记的算"宿主"。
@@ -102,8 +42,17 @@ export function describeTargets(targets: ScopeTarget[]): string {
  */
 export function directionOf(run: Pick<Run, 'tasks'>, source: string): string {
   const task = run.tasks.find((candidate) => candidate.id === source);
-  return task?.strategyLabel ?? (source === 'host' ? '宿主' : '自定义探针');
+  return task?.strategyLabel ?? (source === 'host' ? HOST_DIRECTION : CUSTOM_DIRECTION);
 }
+
+/**
+ * 非探针的两个来源名（`directionOf` 的另外两个出口）。
+ *
+ * 导出它们是因为面板的筛选行要按同一份顺序排方向标签：从前 `panel/finding-filters.ts` 自己抄了
+ * '宿主'/'自定义探针' 两个字面串——改名时只改一边，那两个标签就会静默排到末尾。
+ */
+export const HOST_DIRECTION = '宿主';
+export const CUSTOM_DIRECTION = '自定义探针';
 
 /** 任务的**活跃**态：派出去了但还没落定。这两个值合起来只有一个含义——"在跑"。 */
 export const ACTIVE_STATES = ['queued', 'running'] as const;
