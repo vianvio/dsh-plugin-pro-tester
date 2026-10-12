@@ -71,7 +71,8 @@ test('host/ 是装配层：直接起子进程/落盘只许在边缘适配器 cas
   //   · 单个装配文件有行数上限——把用例塞进已有文件会顶破它。
   const HOST_MAX_LINES = 140;
   const hostAbs = join(SRC, 'pro-tester', 'host');
-  const allowed = ['agents.ts', 'case-io.ts', 'diagnostics.ts', 'install.ts', 'notify.ts', 'services.ts'];
+  // temp-clean.ts 与 case-io.ts 同类：都是"要碰磁盘的边缘适配器"，所以登记进来（逻辑在 dispatch/cleanup.ts）。
+  const allowed = ['agents.ts', 'case-io.ts', 'diagnostics.ts', 'install.ts', 'notify.ts', 'services.ts', 'temp-clean.ts'];
   const present = readdirSync(hostAbs)
     .filter((file) => /\.tsx?$/.test(file))
     .sort();

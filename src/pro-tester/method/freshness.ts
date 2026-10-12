@@ -59,6 +59,7 @@ export function webCheckRecipe(scripts: WebScripts): string {
     }
     lines.push(
       '脚本走的是阿里云 IQS：**只发技术问题**（例如 `node --import tsx 与 --require tsx 的区别`），不要贴仓库里的代码、密钥、内部命名。',
+      '**命令要逐字粘贴**（完整路径 + 参数，不许 `…`/`<包名>`/中文转述）：缩写的命令别人跑不起来，报告里会被标成"不可复跑"。',
       '脚本在 `commandsRun` 里是一条**真跑过的命令**——把它的输出、结论与来源一起写进发现，报告的证据附录里因此看得到"这句话的依据是哪次检索"。',
     );
     if (missing.length) lines.push(`（宿主在这台机器上没有找到：${missing.join('、')}；缺哪一步就如实说缺哪一步。）`);

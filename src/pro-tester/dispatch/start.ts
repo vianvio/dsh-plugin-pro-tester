@@ -16,6 +16,7 @@ import type { RunStore } from '../persistence/run-store.js';
 import type { Run } from '../domain/types.js';
 import type { DispatchResult, DispatchTaskInput, SubagentSeam } from './seam.js';
 import type { ContractKind } from '../method/contract-check.js';
+import type { CleanupReport, CleanupRequest } from '../domain/temp-files.js';
 
 export interface ProbeStartDeps {
   /** 写 run 的唯一出口（host 装配时给的就是 `store.mutate` 的宿主 store）。 */
@@ -28,6 +29,8 @@ export interface ProbeStartDeps {
   webRecipe: () => string;
   /** 「交回之前先自校」那段正文（宿主注入；见 `dispatch/seam.ts` 的 `DispatchDeps.contractRecipe`）。 */
   contractRecipe?: (input: { resultPath: string; kind: ContractKind }) => string;
+  /** 收尾清理（宿主注入；见 `seam.ts` 的 `DispatchDeps.cleanup`）。 */
+  cleanup?: (request: CleanupRequest) => Promise<CleanupReport>;
   log?: (message: string, data?: Record<string, unknown>) => void;
   /** 失败路径的留痕口（见 `dispatch/seam.ts` 的 `DispatchDeps.logWarn`）。 */
   logWarn?: (message: string, data?: Record<string, unknown>) => void;
@@ -62,7 +65,7 @@ export async function startProbes(
   input: { strategies?: string[]; tasks?: DispatchTaskInput[]; checks?: string[]; wait?: boolean },
 ): Promise<ProbeStartOutcome> {
   return dispatch(
-    { run, subagents: deps.subagents, parent: deps.parent, signal: deps.signal, webRecipe: deps.webRecipe, contractRecipe: deps.contractRecipe, mutate: (change) => deps.store.mutate(change), log: deps.log, logWarn: deps.logWarn },
+    { run, subagents: deps.subagents, parent: deps.parent, signal: deps.signal, webRecipe: deps.webRecipe, contractRecipe: deps.contractRecipe, cleanup: deps.cleanup, mutate: (change) => deps.store.mutate(change), log: deps.log, logWarn: deps.logWarn },
     input,
   );
 }

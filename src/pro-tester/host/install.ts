@@ -29,6 +29,7 @@ import { caseIo } from './case-io.js';
 import { readService, subagentsOf } from './services.js';
 import { webRecipeNow } from '../analysis/web-scripts.js';
 import { contractRecipeNow } from '../analysis/json-contract.js';
+import { cleanupProbeArtifacts } from './temp-clean.js';
 import type { SubagentSeam } from '../dispatch/seam.js';
 
 export function install(ctx: Context) {
@@ -108,7 +109,7 @@ export function install(ctx: Context) {
         storeFor: (sessionId) => stores.for(sessionId),
         subagents: subagents(),
         webRecipe: webRecipeNow,
-        contractRecipe: contractRecipeNow,
+        contractRecipe: contractRecipeNow, cleanup: cleanupProbeArtifacts,
         log: (message, data) => diag.info('panel', message, data),
         logWarn: (message, data) => diag.warn('panel', message, data),
         // 「开始修复」的投递口；没有 agents 服务时如实报错。

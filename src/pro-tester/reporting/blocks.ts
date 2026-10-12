@@ -9,6 +9,7 @@ import { kindLabel, severityLabel } from '../domain/finding.js';
 import { caseOutcomeLabel, caseOutcomeNote, caseOutcomeOf, isRunnable } from '../domain/case.js';
 import { redactSecrets } from '../domain/redact.js';
 import { evidenceLevelLabel } from '../domain/evidence.js';
+import { ABBREVIATED_COMMAND_NOTE, isAbbreviatedCommand } from '../domain/temp-files.js';
 import type { Evidence, Finding } from '../domain/types.js';
 
 /**
@@ -27,6 +28,8 @@ export function evidenceBlock(evidence: Evidence[]): string[] {
   for (const raw of evidence) {
     const item = redactedEvidence(raw);
     lines.push(`**\`${item.command || '(没有命令)'}\`**${item.exitCode === undefined ? '' : ` → exit ${item.exitCode}`}${item.cwd ? `（在 \`${item.cwd}\`）` : ''}`);
+    // 缩写的命令复跑不了：报告里当场说清，别让它冒充"照着能复现"的证据。
+    if (isAbbreviatedCommand(item.command)) lines.push(`> ⚠️ ${ABBREVIATED_COMMAND_NOTE}`);
     lines.push(fence(item.output || '(无输出)', 'text'));
     if (item.truncated) lines.push('> 输出被截断过：完整输出请重跑上面的命令。');
   }

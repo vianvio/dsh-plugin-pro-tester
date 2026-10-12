@@ -17,6 +17,7 @@ import { handleDiagnostics } from './diagnostics.js';
 import { splitStrategies, startRun } from '../dispatch/start-run.js';
 import { fixTargets, verifyTargets } from '../domain/checklist.js';
 import { fixRequestText } from '../domain/fix-request.js';
+import { describeCleanup } from '../domain/temp-files.js';
 import { PANEL_ENDPOINTS, RUN_CASE_KEYS, type PanelEndpoint, type RunCaseReply } from '../domain/panel-endpoints.js';
 import { STRATEGY_IDS } from '../domain/strategy.js';
 import { expandTargets } from '../git/targets.js';
@@ -205,8 +206,26 @@ export const panelHandlers: Record<PanelEndpoint, PanelHandler> = {
       ? { runId: before.id, title: before.title, findings: before.findings.length, tasks: before.tasks.length, evidence: before.evidence.length }
       : {};
     await store.clear();
-    deps.log('面板清空了 run', { sessionId: textOf(body, 'sessionId'), ...counts });
-    return { cleared: true };
+    // **清空是"这份 run 彻底不要了"的唯一时刻**：这时才把 `.pro-tester/` 整份清掉（草稿 + 跑用例落盘的
+    // 用例文件 + 空目录）并清掉这次探针的会话记录。批次收尾时**不动**用例文件（报告里的复现命令还指着
+    // 它）；而 run 都没了，那条命令也就无从谈起（见 docs/design.md 的收尾清理那一节）。
+    let cleaned: string | undefined;
+    if (before && deps.cleanup) {
+      try {
+        const report = await deps.cleanup({
+          runId: before.id,
+          ...(before.scope.repo ? { scopeRepo: before.scope.repo } : {}),
+          probeSessionIds: before.tasks.map((task) => task.childId).filter((id): id is string => Boolean(id)),
+          caseFiles: true,
+        });
+        cleaned = describeCleanup(report);
+      } catch (error) {
+        // 清理失败不该让"清空"失败：run 已经没了，如实留一行就够。
+        deps.logWarn?.('清空之后的收尾清理失败（run 已清掉）', { error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    deps.log('面板清空了 run', { sessionId: textOf(body, 'sessionId'), ...counts, ...(cleaned ? { cleanup: cleaned } : {}) });
+    return { cleared: true, ...(cleaned ? { cleanup: cleaned } : {}) };
   },
 
   /**

@@ -6,6 +6,7 @@
  */
 import { useState, type ReactNode } from 'react';
 import { COLORS } from './theme.js';
+import { ABBREVIATED_COMMAND_NOTE, isAbbreviatedCommand } from '../domain/temp-files.js';
 import type { Run } from './types.js';
 
 export const chip = (label: ReactNode, color: string, title?: string) => (
@@ -76,6 +77,10 @@ export function Output({ evidence }: { evidence: Run['evidence'][number] }) {
   return (
     <div style={{ marginTop: 4 }}>
       <code style={{ fontSize: 11, color: COLORS.accent, wordBreak: 'break-all' }}>{evidence.command || '(没有命令)'}</code>
+      {/* 缩写的命令在报告里也复跑不了——面板当场标出来（判据与报告同一份：domain/temp-files.ts）。 */}
+      {isAbbreviatedCommand(evidence.command) && (
+        <div style={{ fontSize: 10, color: COLORS.muted }}>{ABBREVIATED_COMMAND_NOTE}</div>
+      )}
       {evidence.exitCode !== undefined && <span style={{ fontSize: 11, color: evidence.exitCode === 0 ? COLORS.muted : COLORS.bad }}> → exit {evidence.exitCode}</span>}
       <pre style={codeBlock(open ? 420 : 96)}>
         {open ? evidence.output : preview}

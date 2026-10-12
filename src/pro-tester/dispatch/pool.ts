@@ -26,6 +26,7 @@ import { buildCheckTasks } from './check.js';
 import { childPrompt } from './prompt.js';
 import { fillProbeSelfChecks, selfCheckText } from './self-check.js';
 import { DEFAULT_CONCURRENCY, MAX_CONCURRENCY, pickProvider } from './provider.js';
+import { cleanupAfterBatch } from './cleanup.js';
 import { createTask, runOne } from './worker.js';
 import type { Fact } from '../analysis/types.js';
 import type { Run, Task } from '../domain/types.js';
@@ -116,7 +117,6 @@ export async function dispatch(
   const concurrency = Math.max(1, Math.min(input.concurrency ?? DEFAULT_CONCURRENCY, MAX_CONCURRENCY));
   const targets = deps.targets ?? scopeTargetsText(run); // 提交记录那条路：范围必须传到子代理手上，否则它会另挑一处测
   const scopes = scopesOfRun(run);
-  // 范围解析出 0 个文件必须说出来：否则每个方向都"采集了 0 条事实"，看着像"这仓库没什么可说的"。
   if (!scopes.length) await note('范围没解析出任何文件：这次没有客观事实可用，探针得自己把事实跑出来。');
   else {
     // 提交记录那条路：范围里声明的文件数与真找到的对不上时必须说一声——路径没解析对（改名/引号）、
@@ -125,7 +125,6 @@ export async function dispatch(
     const found = scopes.reduce((sum, scope) => sum + scope.files.length, 0);
     if (declared > found) await note(`范围内声明了 ${declared} 个改动文件，磁盘上只找到 ${found} 个：事实只看了找到的那些（其余的可能是路径没解析对、或已被删/改名）`);
   }
-  // 事实按**提供方**采集（从前 `size` 挂 3 个方向就跑 3 遍），一次分派共享一份 `SourceAccess`。
   const source = createSourceAccess();
   const providerFacts = new Map<string, { facts: Fact[]; failed: { provider: string; reason: string }[] }>();
   const factsOf = new Map<string, { facts: Fact[]; evidenceIds: string[] }>();
@@ -188,7 +187,6 @@ export async function dispatch(
       ...(strategy ? { strategy: { label: strategy.label, skill: strategy.skill } } : {}),
       ...(factsText ? { facts: factsText } : {}),
     }, deps.webRecipe(), task.contractCheck ?? '');
-    // 事实作为这个探针的输入证据挂上去：详情里能一眼看到"它当时手里有什么"。
     const createdTask = await createTask(
       deps,
       {
@@ -222,7 +220,8 @@ export async function dispatch(
       await runOne(deps, task, provider);
     }
   });
-  const all = Promise.all(workers).then(() => undefined);
+  // 一批跑完 → 收尾清理（结果已吸收进 run，中间文件与探针会话记录留在盘上只是占用）。
+  const all = Promise.all(workers).then(() => cleanupAfterBatch(deps, run, created));
   const uniqueUnknown = [...new Set(unknownStrategies)];
   const extras = {
     ...(uniqueUnknown.length ? { unknownStrategies: uniqueUnknown } : {}),

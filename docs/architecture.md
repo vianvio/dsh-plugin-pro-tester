@@ -59,8 +59,10 @@ src/pro-tester/
     diagnostics.ts              构建标记、版本、产物 mtime、日志
     notify.ts                   把待检查清单投进主对话（agents 服务 + agent.inject）
     case-io.ts                  「跑用例」的 IO 边缘适配器（落盘 + 子进程），由 install 注入 dispatch/run-case
+    temp-clean.ts               收尾清理的 IO：删 `<范围根>/.pro-tester/` 与本次探针的会话记录（判据在 domain/temp-files.ts）
   domain/
     types.ts                    Run / Task / Finding / Evidence / Checklist / 上限常量（范围转出 scope.ts、用例转出 case.ts）
+    temp-files.ts               中间文件的判据：什么算临时（`.pro-tester/`）、缩写命令怎么认、清理结果怎么说
     scope.ts                    范围：形状（RunScope / ScopeTarget / TargetSelection）+ 构造（buildScope）+ 说法（describeScope / describeTargets）
     case.ts                     用例的形状（TestCase / CaseRun / CaseOutcome）与规则：什么算能跑、跑过没有、抓住了还是通过了
     evidence.ts                 证据纪律：evidenceLevelOf / isDecisive / isReproducible / clipOutput + 等级文案（已验证 / 仅静态，面板与报告共用）
@@ -136,6 +138,7 @@ src/pro-tester/
     prompt.ts                   探针提示词：范围 + 方向 skill + 事实 + 纪律 + 输出契约
     absorb.ts                   回收子代理结果：证据优先、等级不能被声称抬高；复核结果只写清单
     pool.ts                     并发池、失败隔离、按策略采集事实并归档、复核任务同池（事实按提供方去重）
+    cleanup.ts                  一批跑完之后的收尾清理（删中间文件与探针会话记录，落一条时间线）
     worker.ts                   一条任务的执行；**写 run 一律 deps.mutate + 任务 id**（见下）
     check.ts                    复核任务的封闭契约：提示词 + CHECK_OUTPUT_SCHEMA + 任务展开（结论四种：fixed/unfixed/unclear/obsolete）
     start-run.ts                「新建一次测试」这条用例（工具与面板共用）：范围 → 建 run → 开跑事件

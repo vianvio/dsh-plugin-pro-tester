@@ -5,6 +5,7 @@
  * （声明 inject 会把整个插件挡在加载门槛外）。读不到时降级成单机顺序执行并**明说**，
  * 而不是安静地假装并行。
  */
+import type { CleanupReport, CleanupRequest } from '../domain/temp-files.js';
 import type { Run, Task } from '../domain/types.js';
 import type { ContractKind } from '../method/contract-check.js';
 
@@ -73,6 +74,13 @@ export interface DispatchDeps {
    * 同一个 run 里的所有探针仍然看到同一条命令（它们在同一批里取同一次解析结果）。
    */
   webRecipe: () => string;
+  /**
+   * 收尾清理：一批探针跑完、结果吸收之后，把中间文件与探针会话记录删掉（实现在 `host/temp-clean.ts`）。
+   *
+   * 为什么也要宿主注入：删东西要读磁盘（`node:fs`），dispatch 层不许 import `node:`。
+   * 没给就不清（测试与嵌入式用法照旧跑），清理结果会落成一条时间线。
+   */
+  cleanup?: (request: CleanupRequest) => Promise<CleanupReport>;
   /**
    * 「交回之前先自校」那段正文（宿主注入；见 `analysis/json-contract.ts`）。
    *
