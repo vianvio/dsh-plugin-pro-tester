@@ -63,7 +63,7 @@ export function NewRunForm(props: NewRunFormProps) {
   return (
     <div style={{ marginTop: 14, fontSize: 12, lineHeight: 1.7, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
       <p style={{ margin: '0 0 8px', color: COLORS.muted }}>
-        还没有测试。选一种入口，点「新建并开跑」——宿主<strong>立刻</strong>按选中的方向并行派探针（先侦察，再跑），每条发现都要有跑过的证据。
+        还没有测试。选一种入口，点「开始执行」——宿主<strong>立刻</strong>按选中的方向并行派探针（先侦察，再跑），每条发现都要有跑过的证据。
       </p>
       <div style={{ display: 'flex', gap: 6 }}>
         {modeTab('git', '按提交记录', '从未提交的改动开始，列出仓库/分支/提交让你多选')}
@@ -98,7 +98,7 @@ export function NewRunForm(props: NewRunFormProps) {
           onClick={() => void onCreate()}
           style={{ background: COLORS.accent, border: 0, color: '#0b1220', borderRadius: 6, padding: '5px 12px', fontSize: 12, cursor: canCreate ? 'pointer' : 'default', fontWeight: 600, opacity: busy || !canCreate ? 0.5 : 1 }}
         >
-          新建并开跑
+          开始执行
         </button>
         <span style={{ fontSize: 11, color: COLORS.muted }}>
           {busy

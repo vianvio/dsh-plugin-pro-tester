@@ -169,7 +169,7 @@ test('启动清理不许冲掉期间新建的 run（读盘不覆盖更新的内�
 
   const pending = store.cleanLeftovers((run) => settleOrphans(run));
   const fresh = createRun('刚新建的', { paths: [] });
-  store.set(fresh); // 读盘还没回来，用户已经点了「新建并开跑」
+  store.set(fresh); // 读盘还没回来，用户已经点了「开始执行」
 
   assert.equal(await pending, 0, '期间有人动过内存 → 盘上那份不是遗留，什么都不清');
   assert.equal(store.current(), fresh, '内存里还是刚新建的那份');

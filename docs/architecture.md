@@ -197,7 +197,7 @@ src/utils/                     从 plugin-shared 复制进来的最小集合（v
   → persistence/mutations.ts（建 run，范围写进 scope.targets）
   → 紧接着**自动开跑**（新建 = 开始）：同一个 handlers.ts → dispatch/pool.ts
 派探针（新建即开跑；默认全部方向；工具或面板同一条）
-  → tools/dispatch.ts 或 panel-rpc/handlers.ts（面板「新建并开跑」/「重跑」）→ dispatch/pool.ts
+  → tools/dispatch.ts 或 panel-rpc/handlers.ts（面板「开始执行」/「重跑」）→ dispatch/pool.ts
   → 前置判据：子代理服务在、且拿得到一个**活的父代理**（面板那条路由 host/agents.ts 的
     liveAgentFor 从会话 id 取；拿不到就如实拒绝，绝不把 undefined 递进驱动）
   → analysis/scope.ts（范围 → 事实作用域）→ analysis/collect.ts（跑该方向的事实工具）

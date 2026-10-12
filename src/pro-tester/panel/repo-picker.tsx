@@ -3,11 +3,27 @@
  *
  * 多个仓库**分开列**（各自一棵小树），因为"同一改动横跨两个仓库"时，人要先看清它属于哪一个——
  * 这也是报告里"这条发现属于哪次改动"的凭据来源。
+ *
+ * **历史提交默认只展开 5 条**（其余收在「展开全部（还有 N 条）」后面）：一个仓库动辄几十条提交，
+ * 全铺开会把下方的「开始执行」顶到看不见的地方——而那个按钮才是这一栏的目的。展开/收起按仓库各记各的。
  */
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { card, secondaryButton } from './parts.js';
 import { COLORS } from './theme.js';
 import { selectionKey, type RepoScan, type Selection } from './types.js';
+
+/** 历史提交默认展开几条：再多就把「开始执行」挤出屏幕（见文件头）。 */
+export const COMMITS_SHOWN = 5;
+
+/**
+ * 历史提交这一组**可见**的那几条（收起的判据只有这一份）。
+ *
+ * 抽出来是为了能被直接测：面板的渲染测试是静态标记（不跑点击），展开/收起是同一个组件的状态翻转——
+ * 判据留在这里，"默认 5 条、展开后全部"就不会各写一份。
+ */
+export function visibleCommits<T>(commits: readonly T[], expanded: boolean): readonly T[] {
+  return expanded ? commits : commits.slice(0, COMMITS_SHOWN);
+}
 
 export interface RepoPickerProps {
   repos: RepoScan[] | null;
@@ -42,6 +58,9 @@ const group = (title: string, children: ReactNode) => (
 export function RepoPicker(props: RepoPickerProps) {
   const { repos, reposError, reposNote, loadingRepos, onLoadRepos, selections, onToggle, onSelectNone } = props;
   const selected = new Set(selections.map(selectionKey));
+  /** 哪些仓库的历史提交被展开了（按仓库记：多仓库时不该一起动）。 */
+  const [expanded, setExpanded] = useState<string[]>([]);
+  const toggleExpanded = (root: string) => setExpanded((current) => (current.includes(root) ? current.filter((item) => item !== root) : [...current, root]));
 
   return (
     <div style={{ flex: 1, minHeight: 0, overflow: 'auto', marginTop: 8, paddingRight: 2 }}>
@@ -102,18 +121,33 @@ export function RepoPicker(props: RepoPickerProps) {
             )}
 
           {repo.commits.length > 0 &&
-            group(
-              '历史提交',
-              repo.commits.slice(0, 15).map((commit) =>
-                row(
-                  `${repo.root}-commit-${commit.sha}`,
-                  `${commit.short} ${commit.subject.slice(0, 50)}`,
-                  `${commit.author} · ${commit.date}${commit.refs ? ` · ${commit.refs}` : ''}`,
-                  selected.has(selectionKey({ repo: repo.root, kind: 'commit', ref: commit.sha })),
-                  () => onToggle({ repo: repo.root, kind: 'commit', ref: commit.sha }),
+            (() => {
+              const open = expanded.includes(repo.root);
+              const shown = visibleCommits(repo.commits, open);
+              const rest = repo.commits.length - shown.length;
+              return group('历史提交', [
+                ...shown.map((commit) =>
+                  row(
+                    `${repo.root}-commit-${commit.sha}`,
+                    `${commit.short} ${commit.subject.slice(0, 50)}`,
+                    `${commit.author} · ${commit.date}${commit.refs ? ` · ${commit.refs}` : ''}`,
+                    selected.has(selectionKey({ repo: repo.root, kind: 'commit', ref: commit.sha })),
+                    () => onToggle({ repo: repo.root, kind: 'commit', ref: commit.sha }),
+                  ),
                 ),
-              ),
-            )}
+                // 操作口**就放在被收起的那一段的位置**（列表末尾）：看得见"下面还有"，点开就在原地展开。
+                repo.commits.length > COMMITS_SHOWN ? (
+                  <button
+                    key={`${repo.root}-commits-toggle`}
+                    type="button"
+                    onClick={() => toggleExpanded(repo.root)}
+                    style={{ background: 'transparent', border: 0, color: COLORS.accent, fontSize: 11, cursor: 'pointer', padding: '3px 0' }}
+                  >
+                    {open ? '收起' : `展开全部（还有 ${rest} 条）`}
+                  </button>
+                ) : null,
+              ]);
+            })()}
         </div>
       ))}
     </div>

@@ -43,7 +43,7 @@ export interface ProbeStartOutcome extends Pick<DispatchResult, 'started' | 'pro
   settled?: DispatchResult['settled'];
 }
 
-/** 面板「新建并开跑」的回执形状（也用于工具那条路的自检）。 */
+/** 面板「开始执行」的回执形状（也用于工具那条路的自检）。 */
 export interface AutoDispatch {
   started: boolean;
   provider?: string;

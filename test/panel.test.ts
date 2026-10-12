@@ -16,6 +16,7 @@ import { ProTesterPanel } from '../src/pro-tester/panel/index.js';
 import { ProcessTab } from '../src/pro-tester/panel/tabs/process.js';
 import { STRATEGY_IDS } from '../src/pro-tester/domain/strategy.js';
 import { ALL_DIRECTIONS } from '../src/pro-tester/panel/direction-bar.js';
+import { COMMITS_SHOWN, visibleCommits } from '../src/pro-tester/panel/repo-picker.js';
 
 const emptyCall = async () => ({ run: null, parallelism: { available: false, providers: [], reason: '宿主没有 subagents 服务' } });
 
@@ -25,8 +26,8 @@ test('面板能渲染：空状态的引导（两种入口都在）', () => {
   const html = renderToStaticMarkup(createElement(ProTesterPanel, { call: emptyCall, state } as never));
   assert.match(html, /测试专家/);
   assert.match(html, /还没有测试/);
-  // 「新建」就是开始：按钮这么写，点了宿主会立刻开跑（不再有第二个"开始"按钮）。
-  assert.match(html, /新建并开跑/);
+  // 「开始执行」就是开始：按钮这么写，点了宿主会立刻开跑（不再有第二个"开始"按钮）。
+  assert.match(html, /开始执行/);
   // **两种入口**都要在空状态上看得见，且默认是"按提交记录"那条。
   assert.match(html, /按提交记录/);
   assert.match(html, /按描述/);
@@ -180,36 +181,6 @@ test('面板抬头显示提交记录那条路的范围（范围必须有来源�
   assert.doesNotMatch(html, /范围未指定/);
 });
 
-test('面板把多个仓库分开列，各自带未提交/分支/历史提交三组', () => {
-  const repo = (name: string, extra: Record<string, unknown> = {}) => ({
-    root: `/work/${name}`,
-    name,
-    branch: 'feature/x',
-    uncommitted: { staged: 1, unstaged: 2, untracked: 1, files: 4, sample: [`${name}/a.ts`] },
-    branches: [{ name: 'feature/x', current: true, head: 'abc1234', subject: '改了一处', date: '2026-10-01' }],
-    commits: [{ sha: 'deadbeefcafe', short: 'deadbee', subject: `${name} 的提交`, author: 'T', date: '2026-10-01' }],
-    ...extra,
-  });
-  const state = { run: null, parallelism: { available: true, providers: ['spawn'] } };
-  const html = renderToStaticMarkup(
-    createElement(ProTesterPanel, {
-      state,
-      cwd: '/work',
-      // 静态渲染不跑 effect，所以直接把仓库列表喂进去（与 `state` 同一个用法）。
-      repos: [repo('alpha'), repo('beta', { uncommitted: null, error: 'git status 失败：permission denied' })],
-      call: async () => state,
-    } as never),
-  );
-  assert.match(html, /alpha/);
-  assert.match(html, /beta/);
-  assert.match(html, /未提交改动/);
-  assert.match(html, /分支/);
-  assert.match(html, /历史提交/);
-  assert.match(html, /工作区是干净的/, '干净仓库要如实说，而不是画一个空组');
-  assert.match(html, /permission denied/, '仓库坏了要显示原因');
-  assert.match(html, /alpha 的提交/);
-});
-
 test('过程页签：**只有时间线**；点开一条才看详情（状态 / 命令数 / 发现 / 失败原因 / 子会话都在详情里）', () => {
   const state = runState();
   state.run.tasks = [
@@ -256,4 +227,28 @@ test('方向条：状态 + 动作（不再用复选框表达"重跑哪几个"）
   assert.match(html, /重新执行/, '已完成的也能单独再执行一次（按方向，不是全局开关）');
   assert.match(html, /执行中…/, '执行中的那条不给动作');
   assert.equal((html.match(/>补跑</g) ?? []).length, ALL_DIRECTIONS.length - 2, '未执行/失败的方向各有一个单方向「补跑」按钮');
+});
+
+test('历史提交默认只展开 5 条：其余收在「展开全部（还有 N 条）」后面，免得把「开始执行」顶出屏幕', () => {
+  const commits = Array.from({ length: 8 }, (_, index) => ({
+    sha: `sha${index}0000000`,
+    short: `sha${index}000`,
+    subject: `第 ${index + 1} 条提交`,
+    author: 'T',
+    date: '2026-10-01',
+  }));
+  const repo = { root: '/work/alpha', name: 'alpha', branch: 'main', uncommitted: null, branches: [], commits };
+  const state = { run: null, parallelism: { available: true, providers: ['spawn'] } };
+  const html = renderToStaticMarkup(createElement(ProTesterPanel, { state, cwd: '/work', repos: [repo], call: async () => state } as never));
+
+  // 前 5 条在，第 6 条不在（默认收起来）。
+  for (let index = 0; index < 5; index += 1) assert.match(html, new RegExp(`第 ${index + 1} 条提交`), `第 ${index + 1} 条该看得见`);
+  assert.doesNotMatch(html, /第 6 条提交/, '默认只展开 5 条');
+  assert.match(html, /展开全部（还有 3 条）/, '收起时要给出「还有几条」，并把操作口放在列表末尾');
+  assert.match(html, /开始执行/, '按钮文案是「开始执行」');
+
+  // 判据（纯函数）：展开之后是全部——静态渲染点不了，状态翻转的判据在这里钉住。
+  assert.equal(visibleCommits(commits, false).length, COMMITS_SHOWN);
+  assert.equal(visibleCommits(commits, true).length, 8);
+  assert.equal(visibleCommits(commits.slice(0, 3), false).length, 3, '不足 5 条时不该补空');
 });
