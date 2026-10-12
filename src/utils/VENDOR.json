@@ -1,7 +1,7 @@
 {
   "source": "plugin-shared（agent-mesh 桌面插件的公共源码；本机没有上游副本，基线是这份清单）",
   "upstreamPath": "src/utils（共享仓库 plugin-shared）",
-  "generatedAt": "2026-10-03T17:52:46.996Z",
+  "generatedAt": "2026-10-10T08:02:46.903Z",
   "note": "sha256 是基线；改了 vendored 文件就要先同步上游、再重新生成这份清单（test/vendored.test.ts 会强制）。",
   "files": {
     "diag.ts": {
@@ -26,7 +26,7 @@
       "sha256": "506db1b71219f90baf08e2111b441a4f0dfdfb9f8baec752d35897362f246a31"
     },
     "rpc-channel.ts": {
-      "sha256": "d3441e59cbc2cab6f60c4d3da8dee715560893b49d38641d7555efd83ab9451c"
+      "sha256": "653c874c85570073b1ba2ca401c9e7710bbc4ec5c6c7bd6484ff95736519a4c8"
     },
     "rpc-error.ts": {
       "sha256": "1af54e5d8688207c3c217f4dcab648092d1530707ae2aaf3660dbe1287aa2f67"

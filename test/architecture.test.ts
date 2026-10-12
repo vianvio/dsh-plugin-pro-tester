@@ -40,7 +40,9 @@ const LAYER_RULES: Record<string, { external: RegExp[]; internal: string[]; vend
   'panel-rpc': { external: [], internal: ['domain', 'persistence', 'git', 'dispatch', 'reporting', 'method', 'analysis', 'panel-rpc'] },
   host: { external: [/^node:/, /^@deepseek-ai\//], internal: ['domain', 'persistence', 'git', 'dispatch', 'method', 'tools', 'panel-rpc', 'reporting', 'analysis', 'utils', 'host'] },
   // 客户端半（含入口 client.tsx）：只能 import react、内部纯层与 vendored utils。
-  panel: { external: [/^react$/, /^react-dom(\/.*)?$/], internal: ['domain', 'method', 'panel', 'utils'] },
+  // **`method` 不在允许之列**（真发现）：面板只要几个显示名，从前却因为阶段表/策略表长在 `method/` 里
+  // 而把整段 skill 正文（几万字的纪律文本）一起拉进浏览器包。数据下沉到 `domain/`，客户端半不再认识 method。
+  panel: { external: [/^react$/, /^react-dom(\/.*)?$/], internal: ['domain', 'panel', 'utils'] },
 };
 
 function walk(dir: string): string[] {
@@ -150,7 +152,10 @@ test('客户端半不许出现 node:/DSH 包（按从 client.tsx 可达的真实
   // 自检：可达集合里必须有 utils 层——client.tsx 引了 diag / right-panel / rpc-error / dock，
   // 否则守卫又退化成了"按目录白名单"，utils 层会整层漏掉（真发现 f_7c64874f）。
   const utilsFiles = [...reachable].filter((file) => relative(SRC, file).startsWith(`utils${sep}`));
-  assert.ok(utilsFiles.length >= 4, `客户端可达集合里必须包含 utils/ 的模块（实际 ${utilsFiles.length} 个）`);
+  // 阈值跟着客户端真实的 import 图走：从前是 diag / right-panel / rpc-error / dock 四个（面板挂在右侧栏里），
+  // 现在面板住进对话视图，只剩 diag 与 rpc-error 两个。**要守的是"utils 层确实进了集合"这件事**
+  //（否则这个守卫会退化成按目录白名单），不是那个数字本身。
+  assert.ok(utilsFiles.length >= 2, `客户端可达集合里必须包含 utils/ 的模块（实际 ${utilsFiles.length} 个）`);
   assert.ok([...reachable].some((file) => file.endsWith('diag.ts')), 'client.tsx 引了 utils/diag.ts，可达集合里必须有它');
 
   const bad: string[] = [];

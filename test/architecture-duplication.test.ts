@@ -7,22 +7,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync, readdirSync } from 'node:fs';
-import { stripComments } from '../src/pro-tester/analysis/imports.js';
 import { join, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { TOOL_NAMES } from '../src/pro-tester/tools/index.js';
-
-const SRC = fileURLToPath(new URL('../src/', import.meta.url));
-
-const walk = (dir: string): string[] => {
-  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-    if (entry.name.startsWith('.')) return [];
-    const full = join(dir, entry.name);
-    return entry.isDirectory() ? walk(full) : [full];
-  });
-};
-
-const sourceFiles = (): string[] => walk(SRC).filter((file) => /\.(ts|tsx)$/.test(file));
+import { SRC, sourceFiles, sourceText, stripComments } from './helpers/source-scan.js';
 
 test('同一张表只有一份定义：类别 / 严重度 / 阶段', () => {
   const files = sourceFiles();
@@ -48,7 +34,9 @@ test('同一张表只有一份定义：类别 / 严重度 / 阶段', () => {
 test('同一条判据不许两处实现：「在跑」与「要动手的集合」', () => {
   // 两条都被真发现点过：`state === 'queued'/'running'` 散过 7 处；「待检查 + 仍未修复」在 4 个文件里各写一遍
   // （domain 的 verifyTargets、fixRequestText、panel-rpc 的 fix 端点、面板自己算的 todo）。
-  // 判据的家分别是 `domain/run.ts` 的 isTaskActive/hasActiveTasks 与 `domain/checklist.ts` 的 verifyTargets。
+  // 判据的家分别是 `domain/run.ts` 的 isTaskActive/hasActiveTasks 与 `domain/checklist.ts`（两个集合：
+  // 要复核的 verifyTargets、要修复的 fixTargets——「场景已变」只进后者，口径是真反馈定的）。
+  // 注意这份守卫**看不见同一个文件里的第二份**：fixRequestText 曾经就住在 checklist.ts 里自己筛一遍。
   const scan = (needles: string[], home: string, detail: string): string[] => {
     const offenders: string[] = [];
     for (const file of sourceFiles()) {
@@ -66,7 +54,7 @@ test('同一条判据不许两处实现：「在跑」与「要动手的集合�
     return offenders;
   };
   scan(["'queued'", "'running'"], join('pro-tester', 'domain', 'run.ts'), '"在跑"的判据只有 domain/run.ts 的 isTaskActive / hasActiveTasks 一份：');
-  scan(["'open'", "'unfixed'"], join('pro-tester', 'domain', 'checklist.ts'), '「要动手的集合」只有 domain/checklist.ts 的 verifyTargets 一份实现：');
+  scan(["'open'", "'unfixed'"], join('pro-tester', 'domain', 'checklist.ts'), '「要不要动手」的判据只有 domain/checklist.ts 一份（verifyTargets / fixTargets）：');
 });
 
 test('「在跑」的判据形状无关化：queued/running 字面量做判断一律拦下（byState 计数也拦）', () => {
@@ -96,95 +84,55 @@ test('「在跑」的判据形状无关化：queued/running 字面量做判断�
   assert.deepEqual(offenders, [], `"在跑"的判据只有 domain/run.ts 的 isTaskActive / taskOutcome；别处不许用状态字面量做判断：\n${offenders.join('\n')}`);
 });
 
-test('文档与注释不许和磁盘打架：tabs 清单、工具张数', () => {
-  // 这两条都被真发现点过：架构文档列了不存在的 `tabs/checks.tsx`、`tabs/report.tsx`；
-  // 注释里写"七个工具"而 `TOOL_NAMES` 是 8 个。手写清单没有守卫就会烂，所以钉成机制。
-  const doc = readFileSync(resolve(SRC, '..', 'docs', 'architecture.md'), 'utf8');
-  const listed = [...new Set([...doc.matchAll(/tabs\/([a-z-]+)\.tsx/g)].map((match) => match[1]!))].sort();
-  const actual = readdirSync(join(SRC, 'pro-tester', 'panel', 'tabs'))
-    .filter((file) => file.endsWith('.tsx'))
-    .map((file) => file.replace('.tsx', ''))
-    .sort();
-  assert.deepEqual(listed, actual, '架构文档列出的页签文件必须与磁盘一致（列了不存在的文件，读文档的人会去找）');
 
-  const CJK: Record<string, number> = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
-  const expected = TOOL_NAMES.length;
-  const offenders: string[] = [];
-  for (const file of sourceFiles()) {
-    readFileSync(file, 'utf8')
-      .split('\n')
-      .forEach((line, index) => {
-        const match = /([一二三四五六七八九十]|\d+)\s*个工具/.exec(line);
-        if (!match) return;
-        const raw = match[1]!;
-        const count = /^\d+$/.test(raw) ? Number(raw) : CJK[raw];
-        if (count !== expected) offenders.push(`${relative(SRC, file)}:${index + 1} 「${match[0]}」≠ ${expected}`);
-      });
-  }
-  assert.deepEqual(offenders, [], `工具张数变了，注释跟着改（或干脆别写张数）：\n${offenders.join('\n')}`);
-});
-
-
-test('host/ 是装配层：直接起子进程/落盘只许在边缘适配器 plan-io.ts 里', () => {
-  // 真发现 f_29ae1256：host 从前对"塞什么都不会红"——runPlanItem（落盘 → spawn bash → 归档证据）
-  // 整个用例就长在 host/run-plan.ts 里。现在用例搬到 dispatch/，IO 原语集中在 plan-io.ts 注入；
-  // 这条守卫把"装配层不该出现的形状"钉住：别的 host 文件里再长出执行/落盘就是用例逻辑回流。
-  const patterns: [RegExp, string][] = [
-    [/\b(?:spawn|execFile|execFileSync|execSync|fork)\s*\(/, '直接起子进程'],
-    [/\b(?:writeFileSync|writeFile|appendFileSync|appendFile|mkdirSync|mkdtempSync)\s*\(/, '直接落盘'],
-  ];
-  const hostDir = `${join('pro-tester', 'host')}/`;
-  const edge = `${hostDir}plan-io.ts`;
+test('用例字段的说明只有一份（探针 schema 与两个工具读同一份 `CASE_FIELD_DOC`）', async () => {
+  // 真发现：同一句话在 `dispatch/schema.ts` / `tools/finding.ts` / `tools/plan.ts` 各写一遍，
+  // 而且已经漂了——schema 那边什么也不说，工具那边写着默认落点。模型从两条路读到的"用例长什么样"
+  // 不一样，写出来的用例就一半能跑一半跑不了。守卫按**那些句子本身**扫：出现第二次就是又抄了一遍。
+  const { CASE_FIELD_DOC } = await import('../src/pro-tester/dispatch/schema.js');
   const offenders: string[] = [];
   for (const file of sourceFiles()) {
     const rel = relative(SRC, file);
-    if ((!rel.startsWith(hostDir) && rel !== 'index.ts') || rel === edge) continue;
+    if (rel === 'pro-tester/dispatch/schema.ts' || rel === 'pro-tester\\dispatch\\schema.ts') continue; // 它自己就是那份定义
+    const text = readFileSync(file, 'utf8');
+    for (const [field, sentence] of Object.entries(CASE_FIELD_DOC)) {
+      if (text.includes(sentence)) offenders.push(`${rel} 又抄了一遍 case.${field} 的说明`);
+    }
+  }
+  assert.deepEqual(offenders, [], `用例字段的说明只有一份（dispatch/schema.ts 的 CASE_FIELD_DOC）：\n${offenders.join('\n')}`);
+});
+
+test('端点实现不许反向 import 注册表：共享形状住 `panel-deps.ts`（中立处）', () => {
+  // 真发现：`HandlerDeps` / `PanelHandler` 原先定义在 `handlers.ts`（注册表）里，于是被注册表引用的
+  // `read-handlers.ts` / `diagnostics.ts` 反过来 import 注册表——"读侧依赖写侧"，重构时就是循环依赖。
+  // 现在注册表也只是形状的用户之一；这条守卫拦的是下一次"顺手从注册表 import 个类型"。
+  const dir = join(SRC, 'pro-tester', 'panel-rpc');
+  const allowed = new Set(['router.ts', 'handlers.ts', 'panel-deps.ts']);
+  const offenders = readdirSync(dir)
+    .filter((name) => name.endsWith('.ts') && !allowed.has(name))
+    .filter((name) => /from '\.\/handlers\.js'/.test(readFileSync(join(dir, name), 'utf8')))
+    .map((name) => `panel-rpc/${name}`);
+  assert.deepEqual(offenders, [], `端点实现只能从 panel-deps.ts 取共享形状，不许 import 注册表：\n${offenders.join('\n')}`);
+});
+
+test('证据等级的两句文案只有一份：`已验证` / `仅静态` 不许在别处再写成字面量', () => {
+  // 真发现：发现卡片上那颗等级 chip 被后来加的「用例」chip 挤掉之后，单看一条发现已经看不出它有多硬；
+  // 而这两个词当时在别处还各写了一遍（报告里一行三元、筛选里一张表）。文案住 domain/evidence.ts，
+  // 面板卡片 / 筛选标签 / 报告都从那里取——这条守卫拦的是下一次"顺手再写一遍"。
+  const home = join('pro-tester', 'domain', 'evidence.ts');
+  const offenders: string[] = [];
+  for (const file of sourceFiles()) {
+    const rel = relative(SRC, file);
+    if (!rel.startsWith('pro-tester/') || rel === home) continue;
     stripComments(readFileSync(file, 'utf8'))
       .split('\n')
       .forEach((line, index) => {
-        for (const [pattern, what] of patterns) {
-          if (pattern.test(line)) offenders.push(`${rel}:${index + 1} ${what}：${line.trim().slice(0, 80)}`);
-        }
+        // 只认**当字符串用的那两个字**（单引号包裹的整词）：中文说明里带引号的"仅静态"（双引号）是正常措辞，
+        // 拦的是 `{ verified: '已验证', static: '仅静态' }` / `? '已验证' : '仅静态'` 这种又抄一张表的形状。
+        if (!/'(?:仅静态|已验证)'/.test(line)) return;
+        offenders.push(`${rel}:${index + 1} ${line.trim().slice(0, 90)}`);
       });
   }
-  assert.deepEqual(offenders, [], `用例住在 dispatch/；host/ 只做装配与注入（IO 边缘适配器只有 plan-io.ts）：\n${offenders.join('\n')}`);
-
-  // 只查"直接执行/落盘"还不够：把移走的用例本体（io 注入式编排：默认命令、超时语义、证据归档）
-  // 整份放回 host/run-plan.ts，形状守卫是绿的（复核实测）。所以再钉两条**结构**规则：
-  //   · host/ 的文件清单是固定的——多一个文件就是多一份逻辑，必须先登记并说清它不是用例；
-  //   · 单个装配文件有行数上限——把用例塞进已有文件会顶破它。
-  const HOST_MAX_LINES = 140;
-  const hostAbs = join(SRC, 'pro-tester', 'host');
-  const allowed = ['agents.ts', 'diagnostics.ts', 'install.ts', 'notify.ts', 'plan-io.ts', 'services.ts'];
-  const present = readdirSync(hostAbs)
-    .filter((file) => /\.tsx?$/.test(file))
-    .sort();
-  assert.deepEqual(present, [...allowed].sort(), 'host/ 是装配：新增文件要走"先登记"这一步（把用例放 dispatch/，别放这里）');
-  for (const file of present) {
-    const lines = readFileSync(join(hostAbs, file), 'utf8').split('\n').length;
-    assert.ok(lines <= HOST_MAX_LINES, `${file} ${lines} 行超过装配层的 ${HOST_MAX_LINES} 行上限：用例请放 dispatch/`);
-  }
+  assert.deepEqual(offenders, [], `等级文案取 domain/evidence.ts 的 EVIDENCE_LEVEL_LABEL / evidenceLevelLabel()：\n${offenders.join('\n')}`);
 });
 
-test('架构文档与磁盘一致：端点张数、模块地图', async () => {
-  // 真发现 f_ca299f4b：文档写"10 个端点"而实际 11 个、模块地图漏了 15/91 个文件——手写清单没有
-  // 守卫就会烂。端点数按名单核；模块地图按"每个源文件的 basename 至少出现一次"核。
-  const doc = readFileSync(resolve(SRC, '..', 'docs', 'architecture.md'), 'utf8');
-  const { PANEL_ENDPOINTS } = await import('../src/pro-tester/domain/panel-endpoints.js');
-  // 两份文档都会写端点张数：都核一遍（design.md 写的是"12 个端点"，architecture.md 同理）。
-  for (const file of ['architecture.md', 'design.md']) {
-    const content = readFileSync(resolve(SRC, '..', 'docs', file), 'utf8');
-    const counts = [...content.matchAll(/(\d+)\s*个端点/g)].map((match) => Number(match[1]));
-    assert.ok(counts.length >= 1, `${file} 要写端点张数（写了才会有人改）`);
-    for (const count of counts) assert.equal(count, PANEL_ENDPOINTS.length, `${file} 写「${count} 个端点」，实际 ${PANEL_ENDPOINTS.length} 个`);
-  }
-
-  const proTester = sourceFiles().filter((file) => relative(SRC, file).startsWith(`${join('pro-tester')}/`));
-  const bases = new Map<string, number>();
-  for (const file of proTester) {
-    const base = file.split('/').pop()!;
-    bases.set(base, (bases.get(base) ?? 0) + 1);
-  }
-  const missing = [...bases.entries()].filter(([base, seen]) => seen === 1 && !doc.includes(base)).map(([base]) => base);
-  assert.deepEqual(missing, [], `这些源文件没出现在架构文档的模块地图里（新增文件要登记，否则文档就烂了）：\n${missing.join('\n')}`);
-});

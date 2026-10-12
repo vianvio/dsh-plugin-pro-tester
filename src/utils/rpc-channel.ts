@@ -105,7 +105,7 @@ export function installRpcChannel(input: {
       return false;
     }
     try {
-      webServer.register({kind: 'prefix', path: channel, handler: makeOwnHandler({channel, dispatch, label, fence, connection})});
+      webServer.register({kind: 'prefix', path: channel, handler: makeOwnHandler({channel, dispatch, label, fence, connection, log})});
       log.info('rpc', `${channel} 已注册（插件自己的路由）`);
       live = true; via = 'own';
       return true;
@@ -150,20 +150,29 @@ export function installRpcChannel(input: {
 }
 
 /** 我们自己那条路由：协议照 DSH 的 `rpcFetchHandler`，信任检查用它自己的。 */
-function makeOwnHandler(input: {channel: string; dispatch: RpcDispatch; label: string; fence: (request: unknown) => number | undefined; connection: unknown}) {
-  const {channel, dispatch, label, fence, connection} = input;
+function makeOwnHandler(input: {channel: string; dispatch: RpcDispatch; label: string; fence: (request: unknown) => number | undefined; connection: unknown; log: RpcLog}) {
+  const {channel, dispatch, label, fence, connection, log} = input;
   return async (request: NodeishRequest, response: NodeishResponse) => {
     // 与 DSH 一致：只收 POST，其余一律 404（这条路径上没有别的东西）。
-    if ((request.method ?? 'GET') !== 'POST') { response.writeHead(404); response.end('not found'); return; }
+    // **每一条静默拒绝都留一行 warn**（真发现）：从前这几处什么都不记，客户端只看到 404/413/400，
+    // 而日志里一个字都没有——"面板打不开"这类问题因此完全查不到（宿主半的日志是唯一的现场）。
+    if ((request.method ?? 'GET') !== 'POST') {
+      log.warn('rpc', `${channel} 收到非 POST 请求（回 404）`, {method: request.method ?? 'GET', url: request.url});
+      response.writeHead(404); response.end('not found'); return;
+    }
     const rejection = fence.call(connection, request);
     if (rejection !== undefined) {
+      log.warn('rpc', `${channel} 被信任检查挡下（回 ${rejection}）`, {status: rejection, url: request.url});
       response.writeHead(rejection);
       response.end(rejection === 401 ? 'unauthorized' : 'forbidden');
       return;
     }
     const endpoint = new URL(request.url ?? '/', 'http://dsh.internal').pathname.slice(channel.length).replace(/^\//, '');
     const body = await readBody(request);
-    if (body === undefined) { response.writeHead(413, {connection: 'close'}); response.end(); return; }
+    if (body === undefined) {
+      log.warn('rpc', `${channel} 请求体过大（回 413）`, {url: request.url});
+      response.writeHead(413, {connection: 'close'}); response.end(); return;
+    }
     let envelope: {type?: unknown; rpcId?: unknown; method?: unknown; payload?: unknown} | undefined;
     try { envelope = JSON.parse(body) as typeof envelope; } catch { envelope = undefined; }
     const rpcId = typeof envelope?.rpcId === 'string' ? envelope.rpcId : 'invalid';
@@ -172,10 +181,12 @@ function makeOwnHandler(input: {channel: string; dispatch: RpcDispatch; label: s
       response.end(JSON.stringify({type: 'server-response', rpcId, result}));
     };
     if (!envelope || envelope.type !== 'client-request' || typeof envelope.method !== 'string') {
+      log.warn('rpc', `${channel} 收到的不是 client-request 信封`, {rpcId, type: envelope?.type ?? null, url: request.url});
       reply({ok: false, error: {code: 'gateway/bad-request', message: 'invalid client-request envelope', details: {}}});
       return;
     }
     if (endpoint === '' || envelope.method !== endpoint) {
+      log.warn('rpc', `${channel} 端点与方法对不上（客户端拼错了？）`, {rpcId, method: envelope.method, endpoint});
       reply({ok: false, error: {code: 'gateway/bad-request', message: `method ${JSON.stringify(String(envelope.method))} does not match endpoint ${JSON.stringify(endpoint)}`, details: {}}});
       return;
     }

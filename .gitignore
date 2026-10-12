@@ -9,3 +9,4 @@ dist/
 # 探针脚本：一次性复现，跑法 `node --import tsx .probes/<名字>.mts`。
 # 规矩：结论固化进 test/*.test.ts 之后把文件删掉（见 .probes/README.md）；不进版本库。
 .probes/
+.pro-tester/

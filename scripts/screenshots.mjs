@@ -8,7 +8,9 @@
  * 3. 真跑 grep / node 采证据，走插件自己的 `absorbChildResult` 归档成发现（等级由证据推）；
  * 4. **真的修一处**（重写 buggy 的 round 实现），再**真的重跑复核命令**——输出变了就是"已修复"，
  *    输出没变就是"仍未修复"，重跑不了就是"说不清"（机械复核；模型复核走 tester_dispatch({checks})）；
- * 5. 用**面板真实组件**渲染成 HTML，再用无头 Chrome 截图到 `docs/assets/`。
+ * 5. 给两条发现各挂一段**可执行用例**并**真的跑一遍**（走 `dispatch/run-case.ts` 那条真路径：落盘 →
+ *    `node --test` → 输出按证据归档 → 结论写回发现）——一条跑失败（现象被抓住）、一条修完后跑通过；
+ * 6. 用**面板真实组件**渲染成 HTML，再用无头 Chrome 截图到 `docs/assets/`。
  *
  * 运行：`npm run screenshots`（需要 Chrome 或 Chromium；可用 CHROME_BIN 指定）。
  */
@@ -173,6 +175,36 @@ probe('implementation', '真跑复现：round(1.005, 2) 得到 1', [{ command: e
   },
 ]);
 
+// ── 3.5 发现的用例：**真的跑一遍**（"每一个方向都要尽可能用真实的用例证明问题确实存在"）──
+// 用的是生产那条真路径（`dispatch/run-case.ts`）：用例代码落进被测仓库、真起 `node --test`、
+// 输出按证据归档、结论写回那条发现自己身上。面板截图上看到的"用例抓住现象 / 用例通过"就是这么来的。
+const { RunStore } = await import(join(ROOT, 'src/pro-tester/persistence/run-store.js'));
+const { runFindingCase } = await import(join(ROOT, 'src/pro-tester/dispatch/run-case.js'));
+const { caseIo } = await import(join(ROOT, 'src/pro-tester/host/case-io.js'));
+const caseStore = new RunStore(join(fixture, '.pro-tester-shot.json'));
+caseStore.set(run);
+
+const findingByTitle = (prefix) => {
+  const found = run.findings.find((item) => item.title.startsWith(prefix));
+  if (!found) throw new Error(`示例 run 里没有以「${prefix}」开头的发现——改数据时别忘了这条`);
+  return found;
+};
+
+/** 真跑一条发现上的用例，并把结论打出来（脚本自己就是"跑过才说"的示范）。 */
+const runCaseOf = async (finding, code) => {
+  finding.case = { code };
+  const result = await runFindingCase(caseStore, run.id, finding.id, { io: caseIo });
+  if (!result.ok) throw new Error(`示例用例没跑起来：${result.reason}`);
+  console.log(`  用例「${finding.title.slice(0, 24)}」exit ${result.exitCode} —— ${result.reproduced ? '失败：现象被抓住' : '通过：这条路径当前没问题'}`);
+  return result;
+};
+
+// 类别表分叉这条：**现在就是失败的**——两份表真的不一致，跑出来就是"现象被抓住"。
+await runCaseOf(
+  findingByTitle('类别标签表两份'),
+  "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { readFileSync } from 'node:fs';\n\n// 两份表都从源码里读出来比：同一批键，值必须逐字相等（分叉一出现就红）。\nconst labels = (file) => [...readFileSync(file, 'utf8').matchAll(/^\\s*architecture: '([^']+)'/gm)].map((match) => match[1]);\n\ntest('两份类别表不分叉', () => {\n  assert.deepEqual(labels('src/maps-one.ts'), labels('src/maps-two.ts'));\n});\n",
+);
+
 // ── 4. 真修一处 + 机械复核（重跑当时的命令，比输出）────────────────────────────
 writeFileSync(
   demo.round,
@@ -243,6 +275,13 @@ if (stillOpen) {
     checkOf: stillOpen.finding.id,
   });
 }
+
+// round 这条：**修完之后**再跑用例——通过 = 这条路径当前没问题（等级不升级，如实显示）。
+await runCaseOf(
+  findingByTitle('round(1.005, 2)'),
+  "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { round } from '../src/round.mjs';\n\ntest('round(1.005, 2) 是 1.01', () => {\n  assert.equal(round(1.005, 2), 1.01);\n});\n\ntest('round(0.615, 2) 是 0.62', () => {\n  assert.equal(round(0.615, 2), 0.62);\n});\n",
+);
+
 markReported(run);
 
 // ── 5. 真组件渲染 + 无头 Chrome 截图 ───────────────────────────────────────────
@@ -309,7 +348,17 @@ const shots = [
     760,
     true, // 弹窗是 fixed 的：它盖住整屏，身后那份清单本来就比视口长——这张图要的就是弹窗本身。
   ],
-  ['panel-plan.png', createElement(ProTesterPanel, { call: async () => state(), state: state(), initialTab: 'plan' }), 1340, false],
+  // 展开一条带用例的发现：代码、落点、跑法与「跑用例」按钮都在卡片里（用例**跟着发现走**）。
+  [
+    'panel-case.png',
+    createElement(FindingsTab, { run, sessionId: 'shot', busy: false, act: noop, openFinding: findingByTitle('类别标签表两份').id, onToggle: () => undefined }),
+    // 高度跟着卡片长：这张图要的是**一条带用例的发现整卡**（等级 chip、用例块、回话都在里面），
+    // 裁掉一半就正好把这张图要说的事裁掉了——脚本会在内容超出视口时自己警告，这里一次给够。
+    1700,
+    false,
+  ],
+  // 「方案」页签：功能先清掉了（用户拍的决定）——这张图拍的就是它现在的样子（说明 + TODO），不是漏做。
+  ['panel-plan.png', createElement(ProTesterPanel, { call: async () => state(), state: state(), initialTab: 'plan' }), 620, false],
 ];
 
 const chrome = (args) => execFileSync(CHROME, ['--headless=new', '--disable-gpu', '--no-first-run', ...args], { stdio: 'pipe', encoding: 'utf8' });

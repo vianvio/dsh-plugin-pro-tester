@@ -12,11 +12,11 @@
 装配      host/            skill + 工具 + RPC 通道
 接口      tools/ 8 个工具   panel-rpc/ 12 个端点        panel/ 浏览器界面
 执行      dispatch/ 并行分派    git/ 只读提交记录
-事实      analysis/ 按策略采集客观事实（规模 / 依赖 / 重复 / 测试面）
+事实      analysis/ 按策略采集客观事实（规模 / 依赖 / 重复 / 测试面 / 可删减）
 持久化    persistence/ run 的落盘与变更
 呈现      reporting/ 报告 / 状态 / 详情 / 跨方向汇总
 领域      domain/ 纯类型 + 证据纪律 + 策略类型 + 标签 + 阶段
-方法      method/ 方法论：总纲 + 每个分析方向的 skill + 提示词/报告共用的文本小工具（text.ts）
+方法      method/ 方法论：总纲 + 每个分析方向的 skill + 时效性核对的文案 + 提示词/报告共用的文本小工具（text.ts）
 共享      utils/  从 plugin-shared 复制进来的最小集合（vendored，见 src/utils/README.md）
 ```
 
@@ -58,29 +58,41 @@ src/pro-tester/
     agents.ts                   「这个会话的活代理是哪一个」的唯一答案（派探针的父代理 / 投消息的目标）
     diagnostics.ts              构建标记、版本、产物 mtime、日志
     notify.ts                   把待检查清单投进主对话（agents 服务 + agent.inject）
-    plan-io.ts                  「跑方案」的 IO 边缘适配器（落盘 + 子进程），由 install 注入 dispatch/run-plan
+    case-io.ts                  「跑用例」的 IO 边缘适配器（落盘 + 子进程），由 install 注入 dispatch/run-case
   domain/
-    types.ts                    Run / Task / Finding / Evidence / Scope / Checklist / 上限常量
-    evidence.ts                 证据纪律：evidenceLevelOf / isDecisive / isReproducible / clipOutput
+    types.ts                    Run / Task / Finding / Evidence / Checklist / 上限常量（范围转出 scope.ts、用例转出 case.ts）
+    scope.ts                    范围：形状（RunScope / ScopeTarget / TargetSelection）+ 构造（buildScope）+ 说法（describeScope / describeTargets）
+    case.ts                     用例的形状（TestCase / CaseRun / CaseOutcome）与规则：什么算能跑、跑过没有、抓住了还是通过了
+    evidence.ts                 证据纪律：evidenceLevelOf / isDecisive / isReproducible / clipOutput + 等级文案（已验证 / 仅静态，面板与报告共用）
     finding.ts                  标签、排序、记分卡（面板与报告共用同一份）
-    run.ts                      EMPTY_RUN / describeScope / describeTargets / phaseFor / syncPhase
+    run.ts                      EMPTY_RUN / PHASES / phaseFor / syncPhase / 任务结局与统计 / 方向名（宿主、自定义探针）
     strategy.ts                 策略类型：StrategyId / StrategyText / Strategy
-    checklist.ts                待检查清单：排序、状态统计、修复请求文本
+    checklist.ts                待检查清单的判断：排序、状态统计、两个集合（要复核 verifyTargets / 要修复 fixTargets）
+    fix-request.ts              「开始修复」那条消息的正文：谁进工单（消费 fixTargets）、场景已变怎么说明、有上限时先保住谁
     plan.ts                     测试方案的类型与判据（能跑、落到哪、跑过没有）
+    redact.ts                   抹掉会进交付物的密钥（与 vendored utils/diag.ts 同规则；test/redaction.test.ts 盯着两边不分叉）
     skip-dirs.ts                往下扫源文件跳过的目录（git 与 analysis 读同一份）
     panel-endpoints.ts          面板端点唯一名单（客户端半与宿主半都读它）
+    panel-payload.ts            面板读侧那条载荷契约：只送画得出来的字段（tasks 白名单，提示词不过线）+ 版本号
   method/
-    skill.ts                    总纲：纪律、七类问题、工作流、报告结构、阶段表
+    skill.ts                    总纲：纪律（含时效性核对）、问题类别（清单只有一份）、工作流、报告结构、阶段表
     strategies.ts               各方向的 skill 文本（与 tester_strategies 同源；张数随策略表走）
+    freshness.ts                时效性核对的"怎么做"：探针提示词里那段检索命令的渲染（路径由 analysis/web-scripts.ts 给）
+    text.ts                     提示词与报告共用的文本小工具（fence：挑比内容更长的围栏，免得被内容里的 ``` 关掉）
+    contract-check.ts           「交回之前先自己校一遍」那段正文（探针与复核共用；没校验器时给手检清单）
   analysis/
     types.ts                    FactScope / Fact / FactProvider
     fs.ts                       源文件遍历、仓库根识别（跳过清单来自 domain/skip-dirs.ts）
     scope.ts                    范围 → 事实作用域（targets / paths / 全仓）
+    json-contract.ts            随包资产（schema + 校验器）的路径解析（产物/源码两种布局；找不到就如实说没有）
     collect.ts                  采集器 + 事实渲染（失败也留一条事实）；一次采集共享同一份文本缓存
     registry.ts                 策略注册表：skill + facts 的绑定、方向查找
     reads.ts                    读源码的唯一入口：读不了如实报原因 + 一次采集只读一次盘
     tokenize.ts                 行号保持的掩码/说明符/行号（注释与字面量里的代码不算代码）
-    scan.ts                     词法扫描核心（注释/字符串/模板/正则状态机）
+    scan.ts                     词法扫描核心（注释/字符串/模板/正则状态机；模板的 `${…}` 插值是代码，不掩）
+    entries.ts                  运行期入口的发现（package.json / 构建 entryPoints / 惯例目录）：测试面与可删减事实共用一份
+    deletion.ts                 可删减的形状判据：导出符号、引用索引、可达性、自成一圈的簇、单实现者的抽象
+    residue.ts                  残留痕迹：标记、被注释掉的代码、纯转发文件、只剩注释的空壳
     facts/size.ts               wc -l + 顶层声明数
     facts/deps.ts               import 边、目录边、环、外部包
     facts/duplicates.ts         相同文件、同键映射块、重名导出
@@ -89,7 +101,13 @@ src/pro-tester/
     facts/logs.ts               日志与排查链路：调用点/级别、静默 catch、固定文案、有 IO 却零日志的文件
     facts/structure.ts          目录结构：顶层目录与文件数、散落文件、命名混用、过深嵌套
     facts/perf.ts               性能形状：同步 IO、循环里 await/线性查找、模块级可变容器与写入点、整份读入、深拷贝、循环拼接
+    facts/deletable.ts          可删减：入口、从入口走不到的文件（只被测试引用的 / 自成一圈的簇）、名字在别处出现、导出符号的引用面、单实现者的抽象、残留痕迹
+    facts/handles.ts            生命周期：常驻定时器（含 unref 判定）、长连接与子进程创建点、进程级订阅、ctx.effect 返回值、释放面调用点
+    facts/safety.ts             安全线索：危险 API、拼出来的命令、密钥字面量（只留前缀）与进日志的敏感值、危险默认值
+    facts/contracts.ts          对外契约：包的对外面、版本范围 vs 实装、公开导出面、协议定义点、弃用与版本副本
     imports.ts                  扫源码文本的共用件（转出 tokenize/reads 的旧入口）
+    report.ts                   事实输出的两条共用格式：截断要如实说、读不了的文件要列出来
+    web-scripts.ts              探针能用哪条检索命令（环境变量 → 自带 skills/，**没有第三个来源**）+ webRecipeNow：宿主递给 dispatch 的检索配方
   persistence/
     home.ts                     状态落在哪：**按会话隔离**（runs/<会话 id>.json；MESH_PRO_TESTER_HOME 可覆盖）
     stores.ts                   会话 → RunStore 的唯一取用口（工具按 exec.agent、面板按 sessionId）
@@ -102,7 +120,7 @@ src/pro-tester/
     run-delta.ts                增量表示：标量/keyed 数组/事件各自怎么算"这次改了什么"
     run-journal.ts              增量日志 + 按需快照：读=快照+重放，写=只 append 一条增量
     run-sidecars.ts             两个旁路文件的读写与追踪（证据输出、提示词）
-    normalize.ts                旧文件兼容 + 形状/枚举校验（坏 run 不当成正常 run）
+    normalize.ts                旧文件兼容 + 形状/枚举校验（坏 run 不当成正常 run）+ 读盘脱敏（老证据里有明文）
     run-store.ts                读盘、原子写、串行化、快照、启动残局清理；读盘失败如实留痕
   git/
     exec.ts                     只读 git 执行
@@ -121,12 +139,14 @@ src/pro-tester/
     worker.ts                   一条任务的执行；**写 run 一律 deps.mutate + 任务 id**（见下）
     check.ts                    复核任务的封闭契约：提示词 + CHECK_OUTPUT_SCHEMA + 任务展开（结论四种：fixed/unfixed/unclear/obsolete）
     start-run.ts                「新建一次测试」这条用例（工具与面板共用）：范围 → 建 run → 开跑事件
-    run-plan.ts                 「运行一条方案」这条用例：默认落点/命令、真实执行、证据归档
+    run-case.ts                 「跑一条发现的用例」这条用例：默认落点/命令、真实执行、证据归档、等级只由真跑推
     verify.ts                   复核分批与自动接续（面板与工具同一条）
     verify-jobs.ts              复核轮次的槽位：只允许一轮、放掉的轮次不许复活
     salvage.ts                  从子代理的自由文本里把契约 JSON 捞回来（驱动没按契约交回时）
+    self-check.ts               「先自校」那段正文按任务装配：一任务一个草稿文件、渲染归宿主、没注入也要说
   reporting/
     markdown.ts                 报告渲染（分区 + 汇总 + 主次 + 待检查项 + 附录）
+    blocks.ts                   一条发现/一条证据渲染成 Markdown 块（`redactedEvidence` 是证据文本的唯一出口）
     cluster.ts                  跨方向汇总：按文件聚簇、印证、排序、方向覆盖（未跑的方向也列出）
     status.ts                   给模型的紧凑状态 + 下一步建议
     detail.ts                   展开一条发现/一个探针（含支撑证据）
@@ -136,16 +156,21 @@ src/pro-tester/
     index.ts                    工具清单与组装（TOOL_NAMES）
   panel-rpc/
     router.ts                   端点分发与错误封装（未知端点被拒）；端点清单转出 domain/panel-endpoints
-    handlers.ts                 端点的实现（按 PanelEndpoint 打字，少一个/多一个都通不过类型检查）
+    handlers.ts                 端点注册表（按 PanelEndpoint 打字，少一个/多一个都通不过类型检查）+ 会改动 run 的那些实现
+    read-handlers.ts            读侧四件（state / detail / report / repos）：只读，不碰 run
     diagnostics.ts              「诊断」端点：客户端日志上送（adopt）+ 合并报告导出
-    panel-deps.ts              面板入参 → 用例依赖的适配（选择校验走 git/selections）
+    panel-deps.ts              端点共用的三件：HandlerDeps / PanelHandler 形状（读侧与写侧都从这里取，注册表只是用户之一）+ 会话分派依赖 + 「按提交记录」的选择展开
   panel/
     index.ts                    对外出口：ProTesterPanel / ProTesterToggle
     view.tsx                    面板主体：概览、阶段条、页签
-    hooks.ts                    状态轮询、报告、仓库列表
+    hooks.ts                    状态轮询、报告、仓库列表（轮询带 rev；"没变"时保住 run 的引用）
+    current-session.ts          「现在屏幕上是哪个会话」的唯一判据（两代 DSH：`current` / `retainedBy.mainView`）
+    merge-state.ts              客户端半那份状态的两件事：轮询发什么（带 rev）、收到怎么并（没变就别换引用）
     types.ts / theme.ts / labels.ts / parts.tsx（codeBlock 等样式原语唯一一份）
     direction-bar.tsx / filter-row.tsx / use-detail.ts
     finding-card.tsx / repo-picker.tsx / new-run-form.tsx / direction-picker.tsx / toggle.tsx
+    finding-case.tsx            「用例」那一块：状态 chip + 代码块 + 「跑用例」按钮（判据在 domain/case.ts）
+    finding-filters.ts          「发现」页那四行筛选标签的判据：状态（含「清单 / 已移除」）/ 证据 / 类别 / 方向 + 分面计数
     checklist-actions.tsx       「发现」页动作行：三个按钮 + loading + 那颗说明 ⓘ（判据来自 domain）
     help-tip.tsx                说明 ⓘ 点开的**全局弹窗**（遮罩 + 居中对话框；× / 遮罩 / Esc 关闭）
     findings-help.tsx           「发现」页那份解释文案（弹窗正文；数字来自 domain 的统计）
@@ -163,6 +188,10 @@ src/utils/                     从 plugin-shared 复制进来的最小集合（v
 面板/工具读状态
   → persistence/stores.ts（会话 → RunStore，唯一取用口）→ runs/<会话 id>.json
     · 面板：每次调用带当前 sessionId；工具：exec.agent 的会话 id —— 会话之间互不干扰
+面板轮询（1.5 秒一次）
+  → panel-rpc/read-handlers.ts → domain/panel-payload.ts：只送画得出来的字段（探针提示词不过线），
+    并回一个版本号；客户端下次把版本带回来，一样就只回几个轻量字段 —— 整份 run 不重拷、不过 RPC、
+    面板也不换引用（`panel/merge-state.ts`，`useMemo([run])` 因此命中）
 面板勾选提交记录
   → panel-rpc/handlers.ts → git/scan.ts + git/targets.ts（展开成具体提交与文件）
   → persistence/mutations.ts（建 run，范围写进 scope.targets）
@@ -181,11 +210,17 @@ src/utils/                     从 plugin-shared 复制进来的最小集合（v
 出报告
   → reporting/markdown.ts（分区 + cluster.ts 汇总 + 待检查项）
 待检查（面板三个动作；工具与面板同一条分派）
-  → 「开始修复」：panel-rpc/handlers.ts → host/notify.ts → agent.inject(createUserMessage)
+  → 「开始修复」：panel-rpc/handlers.ts（集合判据 fixTargets：待检查 + 仍未修复 + 场景已变）
+     → domain/fix-request.ts（正文：场景已变那几条带上"场景如何改变" = 复核说明 + 当时的命令）
+     → host/notify.ts → agent.followup(createUserMessage)
   → 「校验完成情况」：panel-rpc/handlers.ts → dispatch/verify.ts（分批 + 批与批自动接续，点一次复核到底）
      → dispatch/pool.ts（checks）→ dispatch/check.ts（封闭契约）
   → 「移除已修复」：panel-rpc/handlers.ts → persistence/mutations.ts 的 dismissChecks（只动清单，不删发现与证据）
   → dispatch/absorb.ts 的 absorbCheckResult → run.checklist（只写复核结论，不产生发现；原场景已变可判 obsolete）
+跑用例（面板「跑用例」；工具不跑——它是给模型看的结论，跑是人的动作）
+  → panel-rpc/handlers.ts → dispatch/run-case.ts：代码落盘到被测仓库 → 真跑（默认 `node --test`）→ 输出按证据归档
+  → 结论写回那条发现自己身上（case.run：exitCode / evidenceId / command）；**exit≠0 才把等级升到已验证**
+    （断言写的是正确行为：跑失败 = 现象被抓住；跑通过 = 这条路径当前没问题，不是"这条 bug 被验证了"）
 面板读
   → panel-rpc/ → persistence/run-store.ts → panel/hooks.ts → 各页签
   · 动作按钮的 loading：`pro-tester/state` 顺带回主对话那个活代理的 status → domain 的 agentWorking
@@ -197,14 +232,16 @@ src/utils/                     从 plugin-shared 复制进来的最小集合（v
 ### 界面（真实渲染）
 
 下面的图不是画的：`npm run screenshots`（`scripts/screenshots.mjs`）在临时仓库上真跑命令采证据、
-走 `absorbChildResult` 归档成发现、**真修一处**后重跑复核命令得出结论，再用面板**真实组件**渲染、
+走 `absorbChildResult` 归档成发现、**真修一处**后重跑复核命令得出结论，并给两条发现各挂一段可执行用例
+**真跑一遍**（走 `dispatch/run-case.ts`），再用面板**真实组件**渲染、
 无头 Chrome 截图，截图后用 `--dump-dom` 读回布局度量自检（有没有被裁、控件在不在）。
 
-![发现页签：一条问题一张卡（等级 + 复核状态 + 三个动作 + 说明 icon + 逐条移除）](assets/panel-findings.png)
+![发现页签：抬头是四行筛选标签（状态 / 证据 / 类别 / 方向）+ 三个动作 + 一条问题一张卡（等级 + 复核状态 + 逐条移除）](assets/panel-findings.png)
 
 ![说明弹窗：全局弹窗（遮罩 + 居中对话框），解释文案都在这里](assets/panel-help.png)
 
-其余界面（新建 / 过程 / 方案）见 [README 的截图](../README.md)。
+其余界面（新建 / 过程 / 展开的用例 / 方案）见 [README 的截图](../README.md)——其中「方案」页签现在是一张
+说明 + TODO（功能暂时收起，见上面 `tabs/plan.tsx` 那条）。
 
 ## 五、守卫测试
 
@@ -219,7 +256,7 @@ src/utils/                     从 plugin-shared 复制进来的最小集合（v
 5. **仓库自包含**——源码不许再引用 `vendor/plugin-shared`；`src/utils/` 下每个文件必须带 `// vendored：` 出处标记
    与 `VENDOR.json` 校验和（`test/vendored.test.ts`：改了副本没更新清单就红）；
 5b. **同一份契约只有一处定义**——面板端点名单（domain/panel-endpoints.ts）、跳过目录（domain/skip-dirs.ts）、
-   面板样式原语、报告/面板的任务结局统计各自只有一份；`host/` 是装配层（直接起进程/落盘只许出现在 `plan-io.ts`）；
+   面板样式原语、报告/面板的任务结局统计各自只有一份；`host/` 是装配层（直接起进程/落盘只许出现在 `case-io.ts`）；
 6. **分层目录完整**——domain / method / analysis / persistence / git / dispatch / reporting /
    tools / panel-rpc / host / panel 少一个就红；新增一层必须先在规则表里登记。
 
@@ -232,8 +269,11 @@ src/utils/                     从 plugin-shared 复制进来的最小集合（v
 * **加一个面板端点** → `panel-rpc/handlers.ts` 的表里加一项（`PANEL_ENDPOINTS` 自动跟着变）；
 * **加一个页签** → `panel/tabs/<名字>.tsx` + `panel/view.tsx` 的 `tabButton` 处登记；
 * **改一条证据规则** → 只改 `domain/evidence.ts`；记录、报告、面板、分派四处同时跟着变；
-* **改方法论** → 只改 `method/skill.ts`（总纲）或 `method/strategies.ts`（方向）：skill 正文与
-  子代理提示词会自动同步（一份源、两个出口）；
+* **改方法论** → 只改 `method/skill.ts`（总纲与证据纪律，含时效性核对的规则：哪些话要带来源、核不到时
+  怎么写）或 `method/strategies.ts`（方向）：skill 正文与子代理提示词会自动同步（一份源、两个出口）；
+* **改"怎么搜"这段文案** → `method/freshness.ts`（探针提示词里那几行）；**改脚本路径怎么找** →
+  `analysis/web-scripts.ts`；**改脚本本身** → `skills/web-info-search/`（随包发布，`package.json`
+  的 `files` 必须带 `skills`）。路径在分派时解析进探针提示词，两个环境变量可覆盖；
 * **同步 vendored 共享代码** → 先改共享仓库的 `plugin-shared`，再把用到的文件同步进 `src/utils/`
   （只同步 `src/utils/README.md` 那张表里的文件，并保留 `// vendored：` 出处标记——守卫会检查）。
 

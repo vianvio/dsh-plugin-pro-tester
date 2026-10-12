@@ -14,6 +14,7 @@ import { createRun } from '../src/pro-tester/persistence/mutations.js';
 import { goodTesterTools, TOOL_NAMES } from '../src/pro-tester/tools/index.js';
 import type { SubagentSeam } from '../src/pro-tester/dispatch/seam.js';
 import { STRATEGY_IDS } from '../src/pro-tester/domain/strategy.js';
+import { testWebRecipe } from './helpers/web-recipe.js';
 
 /** 工具运行上下文：`agent` 与 `signal` 是分派真正用到的两项（父代理要"长得对"，见 `fakeParent`）。 */
 const execCtx = () => ({ agent: { ...fakeParent(), session: { id: 'session-tools', header: { delegationDepth: 0 } } }, signal: new AbortController().signal }) as never;
@@ -31,6 +32,7 @@ function harness(subagents?: SubagentSeam) {
     goodTesterTools({
       storeFor: () => store,
       subagents: () => subagents,
+      webRecipe: testWebRecipe, // "怎么搜"那段由宿主注入（生产见 host/install.ts）
       log: (message, data) => logs.push({ message, ...(data ? { data } : {}) }),
     }).map((tool) => [tool.name, tool]),
   );
@@ -78,7 +80,6 @@ test('tester_run：已有 run 不悄悄冲掉；reset 才重开；两种入口�
   assert.equal(described.mode, 'describe');
   assert.equal(described.scope, '换座席时的上下文交接');
 
-  // 第二次不带 reset：返回现有 run 的信息，而不是另开一个。
   const again = JSON.parse(await call('tester_run', { title: '再来一次' }));
   assert.ok(again.existing, '已有 run 时要如实返回它');
   assert.equal(again.title, undefined);
@@ -114,6 +115,23 @@ test('tester_finding：缺根因被拒；带命令与输出记成已验证，否
   const staticOne = JSON.parse(await call('tester_finding', { title: '只有主张', kind: 'risk', severity: 'minor', area: 'a', cause: '读代码看到的' }));
   assert.equal(staticOne.evidenceLevel, 'static');
   assert.match(staticOne.note, /未验证的怀疑/);
+});
+
+test('tester_finding 收"可执行用例"：带了就收下并在回话里说清，没带就如实说是"只有一句话"', async () => {
+  const { store, call } = harness();
+  await call('tester_run', { title: '用例' });
+  // 带 case：回话要说清这条能跑（模型据此知道它下次还该这么写）。
+  const withCase = JSON.parse(
+    await call('tester_finding', { title: '加法坏了', kind: 'bug', severity: 'major', area: 'math', cause: 'math.ts:1 实现写错', case: { code: "test('加法', () => { assert.equal(1 + 1, 2); });", target: 'test/math.test.ts' } }),
+  );
+  assert.match(withCase.case, /带了可执行用例/);
+  const stored = store.current()!.findings.find((finding) => finding.title === '加法坏了')!;
+  assert.equal(stored.case?.target, 'test/math.test.ts');
+  assert.equal(stored.case?.code.includes('加法'), true);
+
+  // 不带 case：回话也要如实说——面板上它会被标成「无用例」。
+  const withoutCase = JSON.parse(await call('tester_finding', { title: '没用例的怀疑', kind: 'risk', severity: 'minor', area: 'x', cause: '读代码' }));
+  assert.match(withoutCase.case, /没有可执行用例/);
 });
 
 test('tester_plan + tester_report：方案进报告，报告把阶段推到 done', async () => {
@@ -167,8 +185,8 @@ test('tester_run 不自动开跑：它把"下一步派探针"写进 next（两�
 });
 
 test('落盘写不进去时：tester_finding / tester_report 如实报错，不许回"已记上了"', async () => {
-  // 真事故（blocker）：`persist` 从前吞掉写盘错误 → 工具回"已记成已验证"、盘上什么都没有。
-  // store 层的判据在 persistence.test.ts；这一条钉的是**模型真正看见的那一层**（工具返回值）。
+  // 真事故（blocker）：`persist` 从前吞掉写盘错误 → 工具回"已记成已验证"、盘上什么都没有。store 层的判据在
+  // persistence.test.ts；这一条钉的是**模型真正看见的那一层**（工具返回值）。
   const { mkdtempSync, writeFileSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
@@ -177,7 +195,7 @@ test('落盘写不进去时：tester_finding / tester_report 如实报错，不�
   writeFileSync(blocker, 'x'); // 父路径是普通文件：写它下面必然失败
   const store = new RunStore(join(blocker, 'run.json'));
   store.set(createRun('落盘失败', { paths: ['src'] }));
-  const tools = new Map(goodTesterTools({ storeFor: () => store, subagents: () => undefined, log: () => undefined }).map((tool) => [tool.name, tool]));
+  const tools = new Map(goodTesterTools({ storeFor: () => store, subagents: () => undefined, webRecipe: testWebRecipe, log: () => undefined }).map((tool) => [tool.name, tool]));
   const call = (name: string, args: unknown = {}) => tools.get(name)!.execute(args, execCtx());
 
   await assert.rejects(
@@ -225,8 +243,7 @@ test('tester_dispatch 与面板一样拒未知方向：不静默丢，也不回"
   const { call, store, logs } = harness(fake.seam);
   await call('tester_run', { title: '未知方向', paths: ['src'] });
 
-  // 工具这条路的"拒"发生在参数 schema 的 enum 上（`defineTool` 在插件自己的 execute 里校验，
-  // 所以入口/失败都留得下痕）；面板那条路拒在 `splitStrategies` 上。**结论一致：都拒、都不派**。
+  // 工具这条路的"拒"在参数 schema 的 enum 上（`defineTool` 在自己的 execute 里校验，所以入口/失败都留得下痕）；面板那条路拒在 `splitStrategies` 上。都拒、都不派。
   await assert.rejects(
     () => call('tester_dispatch', { strategies: ['architecture', 'not-a-real-strategy'] }),
     /must be one of|没有登记这些分析方向/,
