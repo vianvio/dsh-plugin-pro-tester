@@ -17,72 +17,28 @@
  * * 用例数与断言数曾直接在**原文**上数：这个插件自己把测试夹具当字符串存（`tester_plan` 的 `code` 字段），
  *   于是每个夹具都在往这份事实里灌 `test(`/`assert(` 文本（全仓多报 11 条用例，真跑 187 vs 176）。
  *   现在只在 `codeMask`（注释 + 字符串/模板内容都剥掉）上数。
+ * * **"用例"与"断言"曾经只有 JS/TS 形状**（`test(`/`it(`/`assert(`/`expect(`）。文件分类层早把 `.py`
+ *   当源文件、把 `tests/` 当测试目录，语言层却一条都不认 —— 于是一个 Python 仓库报出
+ *   "（没有找到有用例的测试文件）"，而"没有零断言的测试文件"跟着变成 vacuous true（没有测试文件时
+ *   它只能为真），依赖图也是零条边、全部源码被列成"没有任何测试引用过"。现在形状判据住在语言层
+ *   （`analysis/tokenize.ts` 的 `countCases`/`countAsserts`），Python 与 JS/TS 各一组、互不重复计数。
  * * 第 3 条曾完全不含"经构建产物被真跑过"的来源：`test/e2e-host-apply.test.ts` 加载的是 `lib/index.js`，
  *   它的全部输入（`host/install.ts`、`host/diagnostics.ts`……）都被真跑过，却被列成"没有任何测试引用过"
  *   （16 条线索里 7 条是假线索）。现在读 `build.mjs` 的 entryPoints，测试里加载了哪个产物，
  *   就把它入口可达的源码算作被引用——事实文案里也写清用的是这个方法。
  */
-import { existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
 import { isSourceFile, isTestPath, listFilesUnder, showPath } from '../fs.js';
-import { createSourceAccess, type SourceAccess } from '../imports.js';
+// 入口判据只有一份（`analysis/entries.ts`）：这份事实与"可删减"事实读的是同一张入口清单。
+import { bundleEntries, type BundleEntry } from '../entries.js';
+import { countAsserts, countCases, createSourceAccess, type SourceAccess } from '../imports.js';
 import { unreadableLines } from '../report.js';
 import type { Fact, FactProvider } from '../types.js';
 
 const MAX_LINES = 60;
 
-/** 一个用例调用：`test(`/`it(`（含 `.only/.skip/.todo`）；**排除 `regex.test(`** 这种成员访问。 */
-const CASE_CALL = /(?<![.\w$])(?:test|it)(?:\.(?:only|skip|todo))?\s*\(/g;
-/** 一处断言：`assert(` / `assert.equal(` / `expect(`。 */
-const ASSERT_CALL = /(?<![.\w$])(?:assert(?:\.[\w$]+)?|expect)\s*\(/g;
-
-const countOf = (text: string, pattern: RegExp): number => (text.match(pattern) ?? []).length;
-
-/** 构建产物 → 它的源码入口（从 `build.mjs` 的 entryPoints/outfile 读）。 */
-interface BundleEntry {
-  /** 产物路径（相对仓库根，如 `lib/index.js`）。 */
-  output: string;
-  /** 入口源码（绝对路径，如 `<repo>/src/index.ts`）。 */
-  source: string;
-}
-
-/**
- * 读 `build.mjs` 的 entryPoints：`{ entryPoints: ['src/index.ts'], outfile: 'lib/index.js' }`。
- *
- * 这是"测试加载了产物"这条边的依据：测试文件里出现产物路径，就说明它真的加载了那份 bundle，
- * 入口可达的全部源码都算被测试跑过。读不了 / 解析不出来时不猜——返回空，事实文案照实说。
- */
-function bundleEntries(repoRoot: string, source: SourceAccess): BundleEntry[] {
-  const entries: BundleEntry[] = [];
-  const build = source.read(join(repoRoot, 'build.mjs'));
-  if (build.ok) {
-    const block = /entryPoints:\s*\[([^\]]*)\][\s\S]*?outfile:\s*['"]([^'"]+)['"]/g;
-    for (const match of build.text.matchAll(block)) {
-      const output = match[2]!;
-      for (const raw of match[1]!.matchAll(/['"]([^'"]+)['"]/g)) {
-        const entry = resolve(repoRoot, raw[1]!);
-        if (existsSync(entry)) entries.push({ output, source: entry });
-      }
-    }
-  }
-  // 兜底：`build.mjs` 读不了时按 package.json 的 main 认产物，再按命名约定找入口。
-  if (!entries.length) {
-    const pkg = source.read(join(repoRoot, 'package.json'));
-    if (pkg.ok) {
-      try {
-        const parsed = JSON.parse(pkg.text) as { main?: string; exports?: Record<string, string> };
-        const outputs = [parsed.main, ...Object.values(parsed.exports ?? {})].filter((value): value is string => typeof value === 'string');
-        for (const output of outputs) {
-          const convention = resolve(repoRoot, output.replace(/^\.\//, '').replace(/^lib\//, 'src/').replace(/\.js$/, ''));
-          for (const candidate of [`${convention}.ts`, `${convention}.tsx`]) if (existsSync(candidate)) entries.push({ output: output.replace(/^\.\//, ''), source: candidate });
-        }
-      } catch {
-        // package.json 不是合法 JSON：没有产物入口，不猜。
-      }
-    }
-  }
-  return entries;
-}
+/* 用例/断言的形状判据（JS/TS + Python）住在语言层：`analysis/tokenize.ts` 的
+   `countCases`/`countAsserts`。**不许在这里再写一份** —— 那正是"regex.test( 被数成用例"、
+   "Python 一条都数不到"这两类事故的产地。 */
 
 export const testFacts: FactProvider = {
   id: 'tests',
@@ -98,7 +54,7 @@ export const testFacts: FactProvider = {
     const suite = testDir
       .map((file) => {
         const text = source.code(file);
-        return { file, cases: countOf(text, CASE_CALL), asserts: countOf(text, ASSERT_CALL) };
+        return { file, cases: countCases(text), asserts: countAsserts(text) };
       })
       .filter((entry) => entry.cases > 0);
 

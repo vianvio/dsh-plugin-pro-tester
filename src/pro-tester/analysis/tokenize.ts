@@ -34,18 +34,82 @@ const SPECIFIER_PATTERNS = [
   /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
 ];
 
+/**
+ * Python 的 import 形态。**为什么必须在这里**：文件分类层（`fs.ts` 的 `SOURCE_FILE`）早就把
+ * `.py` 当源文件、`TEST_PATH` 也早把 `tests/` 当测试目录，但语言层只认 JS/TS 的 `from '...'`——
+ * 于是一个 Python 仓库的依赖图是**零条边**：全部源码都被报成"没有任何测试引用过"，
+ * 测试清单则是"（没有找到有用例的测试文件）"。两处假象同源（真发现：fate-python）。
+ *
+ * 与 JS 那三条的差别只有两处：说明符不带引号、`import a, b` 是逗号列表。
+ */
+const PY_SPECIFIER_PATTERNS = [
+  // from a.b import x / from .mod import y / from ..pkg import z
+  /^[ \t]*from[ \t]+([.\w]+)[ \t]+import\b/gm,
+  // import a.b / import a.b as c / import a, b（逗号与 as 在下面拆开）
+  /^[ \t]*import[ \t]+([^\n#]+)/gm,
+];
+
+/** 逗号列表 + `as` 别名 → 说明符；`import a.b as c` → `a.b`。 */
+function pythonSpecifiers(raw: string): string[] {
+  return raw
+    .split(',')
+    .map((piece) => piece.trim().split(/\s+as\s+/)[0]!.trim())
+    .filter((name) => /^[.\w]+$/.test(name));
+}
+
 export function specifiersIn(text: string): string[] {
   const { comments, literals } = scanSource(text);
   const found = new Set<string>();
-  for (const pattern of SPECIFIER_PATTERNS) {
+  const collect = (pattern: RegExp, python: boolean): void => {
     pattern.lastIndex = 0;
     for (const match of comments.matchAll(pattern)) {
       const index = match.index ?? 0;
       if (insideSpans(literals, index)) continue; // 落在字面量里的匹配不是真 import
-      if (match[1]) found.add(match[1]);
+      const raw = match[1];
+      if (!raw) continue;
+      for (const name of python ? pythonSpecifiers(raw) : [raw]) found.add(name);
     }
-  }
+  };
+  for (const pattern of SPECIFIER_PATTERNS) collect(pattern, false);
+  for (const pattern of PY_SPECIFIER_PATTERNS) collect(pattern, true);
   return [...found];
+}
+
+/** 一处用例：JS/TS 的 `test(`/`it(`，Python 的 `def test_xxx(`（`unittest` 方法与 pytest 函数同形）。 */
+const CASE_PATTERNS = [
+  /(?<![.\w$])(?:test|it)(?:\.(?:only|skip|todo))?\s*\(/g,
+  /^[ \t]*(?:async[ \t]+)?def[ \t]+test[\w$]*\s*\(/gm,
+];
+
+/**
+ * 一处断言：JS/TS 的 `assert(`/`expect(`，Python 的 `self.assert*`/`cls.assert*`、
+ * `assert` 语句、`pytest.raises|warns`、`np.testing.assert_*`。
+ *
+ * Python 的 `assert` 语句那条要求后面不是 `(`：`assert (x)` 由 JS 那条的 `assert(` 收走，
+ * 两条不会重复计数；反过来 JS 的 `assert (x)`（带空格）也不会被 Python 那条重复数。
+ */
+const ASSERT_PATTERNS = [
+  /(?<![.\w$])(?:assert(?:\.[\w$]+)?|expect)\s*\(/g,
+  /(?<![\w$])(?:self|cls)\.assert[\w$]*\s*\(/g,
+  /^[ \t]*assert[ \t]+(?!\()/gm,
+  /(?<![\w$])pytest\.(?:raises|warns|deprecated_call)\s*\(/g,
+  /(?<![\w$])(?:np|numpy)\.testing\.assert[\w$]*\s*\(/g,
+];
+
+const countOf = (text: string, patterns: RegExp[]): number =>
+  patterns.reduce((sum, pattern) => {
+    pattern.lastIndex = 0;
+    return sum + (text.match(pattern) ?? []).length;
+  }, 0);
+
+/** 一份**已剥掉注释与字面量**的源码里有几处用例（`tests.ts` 与探针必须数同一份）。 */
+export function countCases(code: string): number {
+  return countOf(code, CASE_PATTERNS);
+}
+
+/** 一份**已剥掉注释与字面量**的源码里有几处断言。 */
+export function countAsserts(code: string): number {
+  return countOf(code, ASSERT_PATTERNS);
 }
 
 /** 剥掉注释，行号保持（块注释/行注释的换行留在原位，其余字符换成空格）。 */

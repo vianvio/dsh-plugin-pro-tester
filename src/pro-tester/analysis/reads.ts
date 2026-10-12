@@ -7,11 +7,11 @@
  *   `readText` 返回 `''`，于是读不动的文件在 logs/size 里静默消失、被记成"0 个声明"，
  *   而 duplicates 的私有副本返回 `null`、直接跳过：同一个坏文件三家事实三种下场）；
  * * 一次采集共享一个 `SourceAccess`：每个文件只读一次，原文/剥注释/剥字面量/说明符/相对依赖/
- *   行首表各自只算一次，`resolveModule` 的 `existsSync` 也缓存（一次默认分派有 7 个方向、
+ *   行首表各自只算一次，`resolveModule` 的 `existsSync` 也缓存（一次默认分派有多个方向、
  *   6 次 `collectFacts`，实测 133 个文件被读 1486 次）。
  */
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { codeMask, lineAt, lineStarts, specifiersIn, stripComments } from './tokenize.js';
 
 /** 读一份文件的结果：读不到时**必须**带原因，不许压成空串。 */
@@ -44,12 +44,53 @@ export function readText(file: string): string {
   return source.ok ? source.text : '';
 }
 
-/** 相对说明符 → 磁盘上的文件（`.js` 说明符指向 `.ts`/`.tsx` 是这套代码的常态）；非相对返回 null。 */
+/**
+ * 相对说明符 → 磁盘上的文件（`.js` 说明符指向 `.ts`/`.tsx` 是这套代码的常态）；非相对返回 null。
+ *
+ * `.py` 走 `resolvePythonModule`：Python 的绝对 import（`import a.b`）**没有** `./` 前缀，
+ * 但它是真依赖 —— 按 JS 那条规则判会全部返回 null，于是一个 Python 仓库的依赖图是零条边。
+ */
 export function resolveModule(fromFile: string, specifier: string): string | null {
+  if (fromFile.endsWith('.py')) return resolvePythonModule(fromFile, specifier);
   if (!specifier.startsWith('.')) return null;
   const base = resolve(dirname(fromFile), specifier);
   const candidates = [base, `${base}.ts`, `${base}.tsx`, base.replace(/\.js$/, '.ts'), base.replace(/\.js$/, '.tsx')];
   return candidates.find((candidate) => existsSync(candidate)) ?? null;
+}
+
+/** 从 `dir` 逐级向上到项目根（含 `dir` 自身）。项目根按 `.git` 认；找不到就给全路径。 */
+function ancestorsWithinProject(dir: string): string[] {
+  const out: string[] = [];
+  let current = dir;
+  for (;;) {
+    out.push(current);
+    if (existsSync(join(current, '.git'))) return out;
+    const parent = dirname(current);
+    if (parent === current) return out;
+    current = parent;
+  }
+}
+
+/**
+ * Python 说明符 → 磁盘文件。
+ *
+ * * `from .mod import y` / `from . import y` → 当前包目录（Python 的点是**包**层级，不是路径）；
+ * * `import a.b` / `from a.b import c` → 逐级向上找 `a/b.py` 或 `a/b/__init__.py`
+ *   （`sys.path` 含项目根，与 npm 的 node_modules 查找同形）。
+ *
+ * 向上只走到项目根为止，不许一路摸到 `/`：那既慢，也可能撞上系统里同名的包。
+ */
+function resolvePythonModule(fromFile: string, specifier: string): string | null {
+  const relative = specifier.startsWith('.');
+  const parts = specifier.replace(/^\.+/, '').split('.').filter(Boolean);
+  const bases = relative ? [dirname(fromFile)] : ancestorsWithinProject(dirname(fromFile));
+  for (const base of bases) {
+    const stem = parts.length ? join(base, ...parts) : base;
+    for (const candidate of [`${stem}.py`, join(stem, '__init__.py')]) {
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  return null;
 }
 
 /** 一份文件里所有**落在磁盘上**的相对依赖。 */

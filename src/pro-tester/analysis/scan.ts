@@ -18,7 +18,13 @@ export interface Span {
 interface ScanResult {
   /** 注释被换成空格（换行保留）后的文本。 */
   comments: string;
-  /** 注释 + 字符串/模板/正则字面量的内容都被换成空格后的文本。 */
+  /**
+   * 注释 + 字符串/模板/正则字面量的内容都被换成空格后的文本。
+   *
+   * **模板的 `${…}` 插值不算"内容"**：那是会执行的代码（`\`结构：${OUTLINE}\`` 里的 OUTLINE 是真的引用）。
+   * 首版把整个模板当内容掩掉，于是"只出现在插值里的标识符"对所有读 `codeMask` 的事实都是隐形的——
+   * 「可删减」方向当场踩到（`REPORT_OUTLINE` 被报成"全仓没有任何引用"，而它就在本文件的模板里用着）。
+   */
   code: string;
   /** 只把字面量**内容**换成空格（引号/斜杠/注释保留）后的文本。 */
   contentMasked: string;
@@ -71,6 +77,8 @@ export function scanSource(text: string): ScanResult {
   const literalSpans: Span[] = [];
   const literalContent: Span[] = [];
   const templates: number[] = [];
+  /** 每个还开着的模板**当前**那段字面量的起点（被 `${…}` 切开后重新开一段）。 */
+  const pieces: number[] = [];
   const expressionDepths: number[] = [];
   let braceDepth = 0;
 
@@ -138,14 +146,21 @@ export function scanSource(text: string): ScanResult {
         continue;
       }
       if (ch === '`') {
-        const templateStart = templates.pop() ?? start;
-        literalSpans.push({ start: templateStart, end: i + 1 });
-        literalContent.push({ start: templateStart + 1, end: i });
+        templates.pop();
+        // 最后那段字面量：当前片段起点 → 收尾反引号（反引号本身也算字面量，与单/双引号的待遇一致）。
+        const pieceStart = pieces.pop() ?? start;
+        literalSpans.push({ start: pieceStart, end: i + 1 });
+        literalContent.push({ start: pieceStart, end: i });
         mode = 'code';
         i += 1;
         continue;
       }
       if (ch === '$' && next === '{') {
+        // 插值开始：把"到这里为止"的字面量片段封口（`${` 与插值内容都不进字面量）。
+        const pieceStart = pieces.pop() ?? start;
+        literalSpans.push({ start: pieceStart, end: i });
+        literalContent.push({ start: pieceStart, end: i });
+        pieces.push(i + 2);
         expressionDepths.push(braceDepth);
         mode = 'code';
         i += 2;
@@ -160,6 +175,8 @@ export function scanSource(text: string): ScanResult {
       if (expressionDepths.length && braceDepth === expressionDepths[expressionDepths.length - 1]) {
         expressionDepths.pop();
         mode = 'template';
+        // 插值结束：这个模板的下一个字面量片段从 `}` 之后开始（`}` 自己留着不掩）。
+        pieces[pieces.length - 1] = i + 1;
       } else {
         braceDepth -= 1;
       }
@@ -192,8 +209,8 @@ export function scanSource(text: string): ScanResult {
     }
     if (ch === '`') {
       templates.push(i);
+      pieces.push(i);
       start = i;
-      content = i + 1;
       mode = 'template';
       i += 1;
       continue;
@@ -214,9 +231,10 @@ export function scanSource(text: string): ScanResult {
     literalSpans.push({ start, end: n });
     literalContent.push({ start: content, end: n });
   } else if (mode === 'template') {
-    for (const templateStart of templates) {
-      literalSpans.push({ start: templateStart, end: n });
-      literalContent.push({ start: templateStart + 1, end: n });
+    // 未闭合的模板：还开着的每个模板各自从"当前片段起点"延到文件末尾。
+    for (const pieceStart of pieces) {
+      literalSpans.push({ start: pieceStart, end: n });
+      literalContent.push({ start: pieceStart, end: n });
     }
   }
 

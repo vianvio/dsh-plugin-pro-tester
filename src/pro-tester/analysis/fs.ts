@@ -16,6 +16,30 @@ export { SKIP_DIRS };
 
 const SOURCE_FILE = /\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|rb|php|kt|swift)$/;
 
+/**
+ * 这条路径是不是一个**文件**（不是目录、不是符号链接指向的空）。
+ *
+ * 范围里可能出现目录：`git status` 对"整个目录都是新文件"只给一行 `?? skills/`，而
+ * `git show --name-only` 从不给目录。不判这一下，目录会被当成一个"该读的文件"喂进事实层
+ * （读出来是 EISDIR，或者被静默跳过后显示"这次范围没有文件"）。真发现。
+ */
+export function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** 这条路径是不是一个目录（不存在时给 false，不是抛）。 */
+export function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 export function isSourceFile(path: string): boolean {
   return SOURCE_FILE.test(path);
 }
@@ -33,8 +57,24 @@ export function isTestPath(path: string): boolean {
   return TEST_PATH.test(path);
 }
 
+/**
+ * 一个目录下的**所有**文件（有界；跳过 SKIP_DIRS 与隐藏目录）——范围用这一份。
+ *
+ * 与 `listFilesUnder` 的差别只有一条：**不按"是不是源文件"筛**。范围说的是"这次改了什么"，
+ * 而一次改动可以是 `search.sh`、`Dockerfile`、`x.json`：只列出源文件的范围会漏掉它们
+ * （真发现：目录展开只报出 .ts/.js，报告里的"改动文件"跟着少一半）。事实层要读的是源文件，
+ * 它自己按 `isSourceFile` 筛。
+ */
+export function listAllFilesUnder(dir: string, limit = 2000): string[] {
+  return listUnder(dir, limit, () => true);
+}
+
 /** 一个目录下的源文件（有界；跳过 SKIP_DIRS 与隐藏目录）。事实工具不该把整块盘读干。 */
 export function listFilesUnder(dir: string, limit = 2000): string[] {
+  return listUnder(dir, limit, isSourceFile);
+}
+
+function listUnder(dir: string, limit: number, keep: (path: string) => boolean): string[] {
   const out: string[] = [];
   const walk = (current: string): void => {
     if (out.length >= limit) return;
@@ -50,7 +90,7 @@ export function listFilesUnder(dir: string, limit = 2000): string[] {
       const full = join(current, entry.name);
       if (entry.isDirectory()) {
         if (!SKIP_DIRS.has(entry.name)) walk(full);
-      } else if (isSourceFile(entry.name)) {
+      } else if (keep(entry.name)) {
         // 符号链接要解析到**真文件**才算源文件：坏链接（仓库残渣）不是源文件，而且下游按文件读它
         // （`wc`、`readFileSync`）会整批炸——一个坏链接不该让整个范围的事实消失（真事故）。
         try {
