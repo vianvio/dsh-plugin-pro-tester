@@ -11,8 +11,7 @@
  */
 import { directionOf, isTaskActive, latestAttempts, taskSucceeded } from '../domain/run.js';
 import { SEVERITIES, type Finding, type Run, type Severity } from '../domain/types.js';
-import { STRATEGY_IDS } from '../domain/strategy.js';
-import { STRATEGY_SKILLS } from '../method/strategies.js';
+import { STRATEGY_GROUPS, STRATEGY_GROUP_META, STRATEGY_IDS, STRATEGY_META, strategyIdOf, type StrategyGroup } from '../domain/strategy.js';
 
 export interface Cluster {
   /** 位置：文件级（去掉 `:行号`）；没有 where 就用 area。 */
@@ -85,7 +84,7 @@ export function strategySummary(run: Run): StrategySummary[] {
   const blank = (strategy: string, label: string, custom = false): StrategySummary => ({ strategy, label, custom, tasks: 0, findings: 0, verified: 0, blockers: 0, facts: 0, covered: false });
 
   // 有方向跑过：先把全部方向摆上桌（含没跑的）——结论的覆盖面一眼可查。
-  if (anyStrategy) for (const id of STRATEGY_IDS) summaries.set(id, blank(id, STRATEGY_SKILLS[id].label));
+  if (anyStrategy) for (const id of STRATEGY_IDS) summaries.set(id, blank(id, STRATEGY_META[id].label));
 
   const entryFor = (key: string, label: string, custom: boolean): StrategySummary => {
     const existing = summaries.get(key) ?? blank(key, label, custom);
@@ -97,17 +96,18 @@ export function strategySummary(run: Run): StrategySummary[] {
   for (const { task, attempts } of latestAttempts(run)) {
     // 有方向的按方向归一条；没有方向的**各算一条**（键带任务 id，与 `latestAttempts` 同一规则），
     // 否则两条自定义探针会被合成一条、由最后一条决定 covered。
-    const key = task.strategy ?? `task:${task.id}`;
+    // 归一化到登记过的 id：历史 run 里的旧 id（`implementation`）读成今天的 `behavior`，不另立一条"未登记方向"。
+    const key = strategyIdOf(task.strategy) ?? task.strategy ?? `task:${task.id}`;
     const label = task.strategy ? (summaries.get(key)?.label ?? task.strategyLabel ?? task.strategy) : directionOf(run, task.id);
     const entry = entryFor(key, label, !task.strategy);
     entry.tasks += attempts;
     entry.covered = taskSucceeded(task) || isTaskActive(task);
-    entry.facts = task.strategy ? run.evidence.filter((item) => item.source === `facts:${task.strategy}`).length : 0;
+    entry.facts = task.strategy ? run.evidence.filter((item) => item.source === `facts:${key}`).length : 0;
   }
   for (const finding of run.findings) {
     const task = run.tasks.find((candidate) => candidate.id === finding.source);
     // 方向名统一走 `directionOf`（面板发现筛选、状态里下一步读的也是它）——不在这里再实现一遍取名。
-    const key = task ? (task.strategy ?? `task:${task.id}`) : 'host';
+    const key = task ? (strategyIdOf(task.strategy) ?? task.strategy ?? `task:${task.id}`) : 'host';
     const entry = entryFor(key, directionOf(run, finding.source), !task?.strategy);
     entry.findings += 1;
     if (finding.evidenceLevel === 'verified') entry.verified += 1;
@@ -121,4 +121,41 @@ export function strategySummary(run: Run): StrategySummary[] {
     if (byFindings !== 0) return byFindings;
     return (order.get(left.strategy) ?? 99) - (order.get(right.strategy) ?? 99);
   });
+}
+
+/** 一个组的覆盖现状：**覆盖面的单位是组，不是单个方向**（见 `domain/strategy.ts` 的 `STRATEGY_GROUPS`）。 */
+export interface GroupCoverage {
+  group: StrategyGroup;
+  label: string;
+  question: string;
+  /** 这个组里有几个方向、跑出结论了几个。 */
+  total: number;
+  covered: number;
+  /** 组里**一个都没跑**——这是"这一整类问题没人看"的信号，比单个方向没跑更该说出来。 */
+  empty: boolean;
+}
+
+/**
+ * 按组汇总覆盖：报告与面板共用这一份（"缺哪一类"必须只有一个答案）。
+ *
+ * 为什么要有它（真事故的形状）：孤儿宿主漏检之后复盘，9 个方向落在 4 条不同的轴上，而清单是平铺的
+ * ——"行为"那条轴上当时只有 1 个方向，从清单上根本看不出它空着。按组一看就明白。
+ */
+export function groupCoverage(run: Run): GroupCoverage[] {
+  const summaries = strategySummary(run);
+  const byId = new Map(summaries.map((item) => [item.strategy, item]));
+  return STRATEGY_GROUPS.map((group) => {
+    const ids = STRATEGY_IDS.filter((id) => STRATEGY_META[id].group === group);
+    const covered = ids.filter((id) => byId.get(id)?.covered).length;
+    // 判据与方向那条完全一致：**只有真派过方向任务时**才谈覆盖（没跑过任何方向的 run 不显示 0/3）。
+    const ran = summaries.some((item) => !item.custom);
+    return {
+      group,
+      label: STRATEGY_GROUP_META[group].label,
+      question: STRATEGY_GROUP_META[group].question,
+      total: ran ? ids.length : 0,
+      covered: ran ? covered : 0,
+      empty: ran && covered === 0,
+    };
+  }).filter((item) => item.total > 0);
 }

@@ -103,7 +103,6 @@ test('策略注册表：每个方向的方法论与事实提供方都对得上',
   assert.deepEqual(ids, [...STRATEGY_IDS], '方向清单只有一份：从 domain/strategy.ts 取');
   for (const strategy of strategyList()) {
     assert.ok(strategy.label && strategy.whenToUse && strategy.skill.length > 40, `${strategy.id} 的方法论不能是空的`);
-    assert.ok(strategy.kinds.every((kind) => (FINDING_KINDS as readonly string[]).includes(kind)), `${strategy.id} 的 kinds 都必须是合法类别`);
     for (const fact of strategy.facts) assert.ok(FACT_PROVIDERS[fact.id], `${strategy.id} 引用了不存在的事实提供方 ${fact.id}`);
   }
   assert.deepEqual(strategyById('architecture')?.facts.map((fact) => fact.id), ['size', 'deps', 'structure'], '架构方向：规模 + 依赖方向 + 目录结构');
@@ -216,7 +215,7 @@ test('collect 的两条不变量：采集失败也是事实（exit≠0），而�
   FACT_PROVIDERS.size = boom as never;
   FACT_PROVIDERS.deps = ok as never;
   try {
-    const result = await collectFacts({ id: 'architecture', label: '架构', whenToUse: '', skill: '', kinds: [], facts: [{ id: 'size', label: '炸' }, { id: 'deps', label: '好' }] }, [scope]);
+    const result = await collectFacts({ id: 'architecture', group: 'structure', label: '架构', whenToUse: '', skill: '', facts: [{ id: 'size', label: '炸' }, { id: 'deps', label: '好' }] }, [scope]);
     const failedFact = result.facts.find((fact) => fact.exitCode === 1);
     assert.ok(failedFact, '采集失败要作为一条 exit≠0 的事实留下来——探针得知道"这份资料没拿到"');
     assert.match(failedFact!.output, /磁盘满了/);

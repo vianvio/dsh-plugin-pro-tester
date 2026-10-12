@@ -4,56 +4,25 @@
  * 分区是刻意的：**可复现的 bug 列表**与**未验证的怀疑**必须分开。混在一起，读的人无法判断
  * 哪一条现在就能去修、哪一条还得先验证——那份报告的价值就只剩"看起来做了很多事"。
  *
- * 抬头里的"范围"走 `describeScope`：提交记录那条路（`scope.targets`）必须在这里说出来。
- * 逐字读 `scope.paths` 会让一次按提交记录开的测试显示"（未指定）"——用户勾了东西，
- * 交付物却说没有来源，这正好打在"范围要有来源"上。
+ * 抬头里的"范围"走 `describeScope`：逐字读 `scope.paths` 会让按提交记录开的测试显示"（未指定）"
+ * ——用户勾了东西、交付物却说没有来源，这正好打在"范围要有来源"上。
  */
-import { describeScope, formatMs, tallyLine, taskTally } from '../domain/run.js';
-import { compareFindings, kindLabel, scorecard, severityLabel } from '../domain/finding.js';
+import { formatMs, tallyLine, taskTally } from '../domain/run.js';
+import { describeScope } from '../domain/scope.js';
+import { compareFindings, scorecard, severityLabel } from '../domain/finding.js';
 import { isReproducible } from '../domain/evidence.js';
 import { checklistOf, checklistStats, checkStatusLabel } from '../domain/checklist.js';
+import { caseStats } from '../domain/case.js';
 import { planStats } from '../domain/plan.js';
 import { fence } from '../method/text.js';
-import { clusterFindings, strategySummary } from './cluster.js';
-import type { Evidence, Finding, Run } from '../domain/types.js';
+import { clusterFindings, groupCoverage, strategySummary } from './cluster.js';
+import { evidenceBlock, findingBlock, redactedEvidence } from './blocks.js';
+import type { Run } from '../domain/types.js';
 
 
 /** 小节编号用中文数字：报告读起来是文章，不是清单。 */
 const CN_NUM = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
 const sectionNo = (index: number): string => CN_NUM[index] ?? String(index);
-
-function evidenceBlock(evidence: Evidence[]): string[] {
-  const lines: string[] = [];
-  for (const item of evidence) {
-    lines.push(`**\`${item.command || '(没有命令)'}\`**${item.exitCode === undefined ? '' : ` → exit ${item.exitCode}`}${item.cwd ? `（在 \`${item.cwd}\`）` : ''}`);
-    lines.push(fence(item.output || '(无输出)', 'text'));
-    if (item.truncated) lines.push('> 输出被截断过：完整输出请重跑上面的命令。');
-  }
-  return lines;
-}
-
-function findingBlock(finding: Finding, evidence: Evidence[], index: number): string[] {
-  const lines: string[] = [];
-  const where = finding.where ? ` · \`${finding.where}\`` : '';
-  lines.push(`### ${index}. [${severityLabel(finding.severity)}] ${finding.title}`);
-  lines.push(`*类别*：${kindLabel(finding.kind)} · *区域*：${finding.area}${where} · *证据*：${finding.evidenceLevel === 'verified' ? '已验证' : '仅静态'}`);
-  if (finding.repro.length) {
-    lines.push('', '**复现**：');
-    finding.repro.forEach((step, order) => lines.push(`${order + 1}. ${step}`));
-  }
-  if (finding.expected) lines.push('', `**期望**：${finding.expected}`);
-  if (finding.observed) lines.push('', `**实际**：${finding.observed}`);
-  lines.push('', `**根因**：${finding.cause}`);
-  if (finding.fix) lines.push('', `**改法**：${finding.fix}`);
-  if (finding.test) lines.push('', `**能抓住它的测试**：${finding.test}`);
-  const own = evidence.filter((item) => finding.evidenceIds.includes(item.id));
-  if (own.length) {
-    lines.push('', '<details><summary>证据（命令与输出）</summary>', '');
-    lines.push(...evidenceBlock(own));
-    lines.push('', '</details>');
-  }
-  return lines;
-}
 
 export interface ReportOptions {
   /** 报告抬头里的时间由调用方给（便于测试与"导出时刻"语义）。 */
@@ -83,6 +52,22 @@ export function renderReport(run: Run, options: ReportOptions = {}): string {
     );
   }
   lines.push(`- 发现：${cards.total} 条（**已验证 ${cards.verified}** / 仅静态 ${cards.static}），其中阻塞 ${cards.blockers} 条`);
+  // 用例覆盖：这是"用真实用例证明"的交付指标——没有它，报告读起来会像"每条都很确定"。
+  const cases = caseStats(run.findings);
+  if (cards.total) {
+    // 「跑过」的四种判词要分开写：超时/没跑起来**不是**抓住现象（这是那次"把没跑起来记成抓住"的教训）。
+    const extra = [
+      cases.caught ? `抓住现象 ${cases.caught}` : '',
+      cases.passing ? `通过 ${cases.passing}` : '',
+      cases.timeout ? `超时 ${cases.timeout}` : '',
+      cases.notRun ? `没跑起来 ${cases.notRun}` : '',
+    ].filter(Boolean);
+    lines.push(
+      // 一句话说全：有几条发现了、其中几条带可执行用例、跑过几条（判词分档）、还剩几条只有一句话。
+      `- 用例覆盖：${cards.total} 条发现里 **${cases.runnable} 条带可执行用例**${extra.length ? `；跑过 ${cases.ran} 条（${extra.join(' / ')}）` : '；一条都还没跑过'}` +
+        `${cases.missing ? `；**${cases.missing} 条只有一句话（无用例）**` : ''}`,
+    );
+  }
   if (run.findings.length) {
     const stats = checklistStats(run);
     lines.push(
@@ -130,6 +115,12 @@ export function renderReport(run: Run, options: ReportOptions = {}): string {
       lines.push(`| ${item.label} | ${item.covered ? '已完成' : '**未执行**'} | ${item.tasks} | ${item.facts} | ${item.findings} | ${item.verified} | ${item.blockers} |`);
     }
     lines.push('');
+    // 按组覆盖：**题面缺哪一类**比"哪个方向没跑"更该一眼看见（组的判据与面板同一份：`groupCoverage`）。
+    const groups = groupCoverage(run).filter((item) => item.total > 0);
+    if (groups.length) {
+      lines.push(`覆盖按组看：${groups.map((item) => `${item.label} ${item.covered}/${item.total}${item.empty ? '（**这一类没人看**）' : ''}`).join(' · ')}`);
+      lines.push('');
+    }
     if (uncovered.length) {
       lines.push(`> 未执行的方向（${uncovered.map((item) => item.label).join('、')}）不在本次结论里——要覆盖它们就再派一次。`);
       lines.push('');
@@ -173,10 +164,14 @@ export function renderReport(run: Run, options: ReportOptions = {}): string {
 
   lines.push(`## ${sectionNo(sectionIndex++)}、测试方案`);
   lines.push('');
-  lines.push('从这次发现推出来的一份**可执行的测试方案**：每条是一段能写进仓库、能实际执行的测试用例代码（面板「方案」页签上逐条可运行，输出按证据归档）。每条问题的改法与"能抓住它的测试"在上面的发现里。');
+  lines.push('从这次发现推出来的一份**可执行的测试方案**：每条是一段能写进仓库、能实际执行的测试用例代码。');
+  lines.push('');
+  lines.push('> 逐条发现的可执行用例在上面的"用例（可执行）"里（面板「发现」页签上每条能直接「跑用例」，输出按证据归档）。这一区是这批发现推出来的整体方案；面板的「方案」页签**暂时收起**（只留 TODO 占位），方案数据与工具都还在。');
   lines.push('');
   const planStats_ = planStats(run);
-  if (planStats_.unit + planStats_.e2e) lines.push(`> 可运行 ${planStats_.runnable}/${planStats_.unit + planStats_.e2e} · 跑过 ${planStats_.ran}${planStats_.failing ? ` · 失败 ${planStats_.failing}` : ''}。`);
+  // 这里**只报"有几条带可执行代码"**：方案条目没有执行入口（跑用例的入口在「发现」页签的每条发现上），
+  // 从前那句"跑过 N / 失败 N / 尚未执行"是一套永远不会被执行的话术。
+  if (planStats_.unit + planStats_.e2e) lines.push(`> 可运行 ${planStats_.runnable}/${planStats_.unit + planStats_.e2e}（带可执行代码的条数）。`);
   lines.push('');
   for (const [label, items] of [['单元测试', run.plan.unit], ['端到端', run.plan.e2e]] as const) {
     lines.push(`### ${label}（${items.length} 条）`);
@@ -188,8 +183,7 @@ export function renderReport(run: Run, options: ReportOptions = {}): string {
     }
     items.forEach((item, index) => {
       const where = item.target ? ` · \`${item.target}\`` : '';
-      const last = item.run ? ` · 上次执行：${item.run.exitCode === 0 ? '通过' : `失败（exit ${item.run.exitCode}）`}` : ' · 尚未执行';
-      lines.push(`${index + 1}. **${item.title}**${where}${last}`);
+      lines.push(`${index + 1}. **${item.title}**${where}`);
       if (item.code.trim()) lines.push('', fence(item.code, 'ts'));
       else lines.push('', '> 还只是描述（没有可执行代码）：跑不了，也就没法验收。');
       lines.push('');
@@ -222,7 +216,10 @@ export function renderReport(run: Run, options: ReportOptions = {}): string {
   }
   lines.push(`## ${sectionNo(sectionIndex++)}、证据附录（${run.evidence.length} 条）`);
   lines.push('');
-  run.evidence.forEach((item, index) => {
+  run.evidence.forEach((raw, index) => {
+    // 证据文本一律走 `redactedEvidence` 这一个出口：附录曾经直接打印 `item.output`，
+    // 于是"证据折叠里抹了、附录里没抹"——同一份交付物上一半干净一半漏（真发现）。
+    const item = redactedEvidence(raw);
     lines.push(`**${index + 1}.** \`${item.command || '(没有命令)'}\`${item.exitCode === undefined ? '' : ` → exit ${item.exitCode}`}${item.cwd ? `（在 \`${item.cwd}\`）` : ''} · 来源 ${item.source} · ${new Date(item.at).toISOString()}`);
     lines.push(fence(item.output || '(无输出)', 'text'));
   });

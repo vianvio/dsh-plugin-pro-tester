@@ -10,7 +10,8 @@
  * 而 `tester_run` 前面站着模型，它可能先看 targets 再收窄方向（见 docs/design.md 第六节）。
  * 派不派由调用方决定，这里只管把 run 造对。
  */
-import { buildScope } from '../domain/run.js';
+import { buildScope } from '../domain/scope.js';
+import { strategyIdOf } from '../domain/strategy.js';
 import { createRun, pushEvent } from '../persistence/mutations.js';
 import type { RunStore } from '../persistence/run-store.js';
 import type { Run, ScopeTarget } from '../domain/types.js';
@@ -76,7 +77,9 @@ export function splitStrategies(requested: readonly string[], known: readonly st
   const strategies: string[] = [];
   const unknown: string[] = [];
   for (const id of requested) {
-    if (known.includes(id)) strategies.push(id);
+    // 旧方向 id 先归一化（`implementation` → `behavior`），再判合法性：**不认识的一律拒**，不静默丢。
+    const resolved = strategyIdOf(id) ?? id;
+    if (known.includes(resolved)) strategies.push(resolved);
     else unknown.push(id);
   }
   return { strategies, unknown };

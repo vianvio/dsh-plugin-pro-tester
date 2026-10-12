@@ -74,7 +74,7 @@ test('读不动源文件：duplicates / deps / size 三家都要如实列出，�
   assert.doesNotMatch(textOf(await sizeFacts.collect(scope)), /secret\.ts: 0/, '读不了的文件不许记成 0 个顶层声明');
 
   // collectFacts 的汇总：范围里读不了的文件单独汇成一条事实，而不是每份事实重复一次。
-  const strategy = { id: 'architecture' as const, label: '架构', whenToUse: '', skill: '', kinds: [], facts: [{ id: 'size', label: '规模' }, { id: 'deps', label: '依赖' }, { id: 'duplicates', label: '重复' }] };
+  const strategy = { id: 'architecture' as const, group: 'structure' as const, label: '架构', whenToUse: '', skill: '', kinds: [], facts: [{ id: 'size', label: '规模' }, { id: 'deps', label: '依赖' }, { id: 'duplicates', label: '重复' }] };
   const { facts } = await collectFacts(strategy, [scope]);
   const combined = facts.filter((fact) => fact.command.includes('读不了的源文件'));
   assert.equal(combined.length, 1, '汇总事实只留一条（dedupeFacts）');

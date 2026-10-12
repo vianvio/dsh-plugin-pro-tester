@@ -24,7 +24,6 @@ export function strategiesTool(_deps: ToolDeps) {
             id: strategy.id,
             label: strategy.label,
             whenToUse: strategy.whenToUse,
-            kinds: strategy.kinds,
             facts: strategy.facts,
           })),
           howto: 'tester_dispatch（不带参数）= 全部方向并行；只在要收窄时才传 strategies: ["architecture", "duplication"]。',
