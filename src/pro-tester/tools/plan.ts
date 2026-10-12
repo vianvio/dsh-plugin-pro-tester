@@ -5,7 +5,9 @@
  * 而不是现在这样只是文字描述"。所以每一条都必须带 `code`：没有代码的条目在这里直接**拒收**
  * （比收下一句"建议加个测试"强——那种句子既跑不了，也没法验收）。
  *
- * 收下来的代码在「方案」页签上逐条可运行：落盘 → 真跑 → 输出按证据归档（`dispatch/run-plan.ts`）。
+ * 收下来的代码是**整体方案**（这批发现推出来的），面板的「方案」页签**暂时收起**（只留 TODO 占位），
+ * 报告里照旧出。**逐条能跑的是发现上的用例**（`tester_finding` 的 `case`，执行面在 `dispatch/run-case.ts`）：
+ * 那才是"用真实的用例证明问题确实存在"的落点。
  */
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { planItemId, pushEvent } from '../persistence/mutations.js';
@@ -13,6 +15,7 @@ import { nextActions } from '../reporting/status.js';
 import { requireRun, sessionOf, text, type ToolDeps, type ToolExec } from './shared.js';
 import type { PlanKind } from '../domain/plan.js';
 import type { PlanItem } from '../domain/types.js';
+import { CASE_FIELD_DOC } from '../dispatch/schema.js';
 
 // 注意：DSH 的参数 DSL **不支持 items 里的 `required`**（`tester_dispatch` 的 tasks 也因此没写），
 // 所以"必须带代码"这条由下面的 execute 校验——错误信息里直接告诉模型缺什么，比 schema 更清楚。
@@ -21,9 +24,10 @@ const PLAN_ITEM_SCHEMA = {
   additionalProperties: false,
   properties: {
     title: { type: 'string', description: '一句话：这条测哪条真实路径。' },
-    code: { type: 'string', description: '**可执行的测试用例代码**（node:test 风格：import + test(...) + 断言）。不是描述。' },
-    target: { type: 'string', description: '落到哪个文件（相对仓库根）。不给就落到 .pro-tester/<id>.test.mjs（纯 JS，node 自带 --test 即可跑）。' },
-    command: { type: 'string', description: '跑它的命令。不给用默认：.mjs/.js → node --test <target>；.ts/.tsx → node --import tsx --test <target>。要用仓库自己的 runner（vitest/pnpm test…）或 import 仓库的 TS 源码，就显式给。' },
+    // 与 `tester_finding` 的 case、探针的 JSON Schema 同源（`CASE_FIELD_DOC`）：同一件事的说明只有一份。
+    code: { type: 'string', description: CASE_FIELD_DOC.code },
+    target: { type: 'string', description: CASE_FIELD_DOC.target },
+    command: { type: 'string', description: CASE_FIELD_DOC.command },
   },
 } as const;
 
@@ -31,7 +35,7 @@ export function planTool(deps: ToolDeps) {
   return defineTool({
     name: 'tester_plan',
     description:
-      '记录测试方案（单测与端到端）。**每一条都必须是一段可执行的测试用例代码**（含断言）——不是描述、不是"建议加个测试"。面板的「方案」页签会把它落盘真跑，输出按证据归档。',
+      '记录整体测试方案（单测与端到端）。**每一条都必须是一段可执行的测试用例代码**（含断言）——不是描述、不是"建议加个测试"。逐条能点「跑用例」的是**发现**（tester_finding 的 case）；这份方案是一批发现推出来的整体交付，报告里照旧出。',
     parameters: {
       unit: { type: 'array', items: PLAN_ITEM_SCHEMA, description: '单测各条（追加）。必须带可执行代码。' },
       e2e: { type: 'array', items: PLAN_ITEM_SCHEMA, description: '端到端各条（追加）。必须带可执行代码（真链路 / 真输入 / 真断言）。' },
@@ -52,7 +56,9 @@ export function planTool(deps: ToolDeps) {
             const code = String(raw.code ?? '').trim();
             const label = title || '(没写标题)';
             if (!title) throw new Error('方案里每一条都要有 title（这条测什么）。');
-            if (!code) throw new Error(`方案「${label}」没有可执行的测试用例代码。方案不是描述——把用例写出来（含断言），它要能在「方案」页签里一键跑。`);
+            // 文案不许承诺"在哪儿一键跑"：方案条目**没有**执行入口（跑用例的入口在「发现」页签的每条发现上）。
+            // 从前这句写着"能在「方案」页签里一键跑"，而那个页签早就收起了——模型照着它写，用户找不到那个按钮（真发现）。
+            if (!code) throw new Error(`方案「${label}」没有可执行的测试用例代码。方案不是描述——把用例写出来（含断言），它要能写进仓库、能真跑起来。`);
             const item: PlanItem = {
               id: planItemId(),
               title,
