@@ -10,7 +10,7 @@ import { chmodSync, existsSync, readFileSync, readdirSync, statSync, writeFileSy
 import { dirname, join } from 'node:path';
 import { scratchPath } from './helpers/scratch.js';
 import { createRun, pushEvent, recordEvidence, settleOrphans, startTask } from '../src/pro-tester/persistence/mutations.js';
-import { MAX_EVIDENCE } from '../src/pro-tester/domain/types.js';
+import { FINDING_KINDS, MAX_EVIDENCE } from '../src/pro-tester/domain/types.js';
 import { RunStore } from '../src/pro-tester/persistence/run-store.js';
 import { normalizeRun } from '../src/pro-tester/persistence/normalize.js';
 import { scorecard } from '../src/pro-tester/domain/finding.js';
@@ -116,7 +116,7 @@ test('老文件里的枚举外 kind/severity 被归一化：scorecard 不出现 
   assert.ok(Object.values(card.bySeverity).every(Number.isFinite), `bySeverity 有非有限数：${JSON.stringify(card.bySeverity)}`);
   assert.equal(card.byKind.risk, 1);
   assert.equal(card.bySeverity.minor, 1);
-  assert.deepEqual(Object.keys(card.byKind).sort(), ['architecture', 'bug', 'duplication', 'implementation', 'risk', 'test-gap']);
+  assert.deepEqual(Object.keys(card.byKind).sort(), [...FINDING_KINDS].sort(), '合法键只有一份：domain/types.ts 的 FINDING_KINDS');
 });
 
 test('并发：写盘在飞时强制重读盘，不许把旧副本装回内存（30 条改动一条都不许丢）', async () => {

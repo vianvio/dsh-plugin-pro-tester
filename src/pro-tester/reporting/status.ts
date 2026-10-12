@@ -8,6 +8,7 @@
  */
 import { scorecard } from '../domain/finding.js';
 import { checklistStats } from '../domain/checklist.js';
+import { caseOutcomeOf, caseStats, isRunnable } from '../domain/case.js';
 import { planStats } from '../domain/plan.js';
 import { hasActiveTasks, latestAttempts } from '../domain/run.js';
 import { clusterFindings, strategySummary } from './cluster.js';
@@ -40,7 +41,12 @@ export function renderStatus(run: Run | null): string {
         ...(finding.where ? { where: finding.where } : {}),
         evidenceLevel: finding.evidenceLevel,
         evidence: finding.evidenceIds.length,
+        // 用例：能不能跑、跑出来是什么——模型据此决定"补用例 / 去跑一次"，而不是凭印象。
+        // 判词取 `caseOutcomeOf`（超时与"没跑起来"在这里就是两个不同的值：它们都不是"抓住了"）。
+        hasCase: isRunnable(finding.case),
+        ...(finding.case?.run ? { caseRun: { outcome: caseOutcomeOf(finding.case.run), exitCode: finding.case.run.exitCode, at: finding.case.run.at } } : {}),
       })),
+      cases: caseStats(run.findings),
       plan: planStats(run),
       // 待检查清单：模型看状态时就该知道"还有几条没修、几条没复核"。
       checklist: checklistStats(run),
@@ -73,18 +79,25 @@ export function nextActions(run: Run): string[] {
   if (uncovered.length) actions.push(`还没执行的方向：${uncovered.map((item) => item.label).join('、')}——补派一次 tester_dispatch 就能覆盖；报告里会把它们标成"未执行"。`);
   if (cards.static > 0 && cards.verified === 0) actions.push(`目前 ${cards.static} 条全是"仅静态"：挑最有价值的一条，构造输入实际执行一遍，把它变成可复现的。`);
   if (cards.static > cards.verified) actions.push('"仅静态"比"已验证"多：继续验证，别急着写报告。');
-  if (run.findings.some((finding) => !finding.test)) actions.push('有发现还没写"能抓住它的测试"：缺了这一条，改完还会回来。');
+  if (run.findings.some((finding) => !finding.test && !isRunnable(finding.case))) actions.push('有发现既没有用例、也没写"能抓住它的测试"：缺了这一条，改完还会回来。');
+  // 用例覆盖：这是"用真实用例证明"的落地指标。给不出用例的要显式记一笔，别让"只有一句话"混在结论里。
+  const cases = caseStats(run.findings);
+  if (cases.missing > 0) actions.push(`有 ${cases.missing} 条发现没有可执行用例（只有一句话）：能写成用例的用 tester_finding 的 case 补上（代码 + 落点 + 命令）。`);
+  else if (cases.runnable > cases.ran) actions.push(`有 ${cases.runnable - cases.ran} 条发现的用例还没跑过：在面板「发现」页签上点「跑用例」，输出会归档成证据。`);
+  // 超时与"没跑起来"**都不算证据**：它们最容易被含糊成"跑过了"，所以单独提醒一句。
+  const inconclusive = cases.timeout + cases.notRun;
+  if (inconclusive > 0) actions.push(`有 ${inconclusive} 条用例没给出结论（超时 ${cases.timeout} / 没跑起来 ${cases.notRun}）：这两类都不是"现象被抓住"，先把跑法修对再算结论。`);
   // 待检查清单：修复与复核是两件事——复核只按当时的证据重新跑一遍。
   const checks = checklistStats(run);
   if (checks.unfixed > 0) actions.push(`有 ${checks.unfixed} 条复核为"仍未修复"：继续修，修完再复核。`);
   if (checks.open > 0) actions.push(`还有 ${checks.open} 条待检查项没复核：用 tester_dispatch({checks:[…]}) 复核（只回答每条还在不在，不产生新发现），面板上也有「校验完成情况」。`);
   if (checks.unclear > 0) actions.push(`有 ${checks.unclear} 条复核为"说不清"：复核者拿不准——要么补一个可执行的检查，要么人工看一眼。`);
   if (checks.obsolete > 0) actions.push(`有 ${checks.obsolete} 条复核为"场景已变"：修复/重构后原判据已经不存在，清单不再追它们（每条的原因写在复核说明里）。`);
+  // 方案：面板的「方案」页签**暂时收起**（只留 TODO 占位，见 panel/tabs/plan.tsx）——所以这里不再
+  // 让人去那一页点「运行」；能跑的是**发现上的用例**（上面那几条动作）。
   const plans = planStats(run);
-  if (!plans.unit || !plans.e2e) actions.push('测试方案还没记全：用 tester_plan 补单测与端到端各若干条（每条都要带**可执行的测试用例代码**，不是描述）。');
-  else if (plans.runnable < plans.unit + plans.e2e) actions.push(`方案里有 ${plans.unit + plans.e2e - plans.runnable} 条还只是描述（没有代码，跑不了）：补上用例代码，或在面板「方案」页签上逐条点「运行」看结论。`);
-  else if (plans.ran < plans.runnable) actions.push(`方案里有 ${plans.runnable - plans.ran} 条尚未执行：面板「方案」页签上逐条点「运行」，输出会归档成证据。`);
-  if (plans.failing) actions.push(`方案里有 ${plans.failing} 条跑失败：要么用例写错了，要么实现真的没做到——按证据逐条看。`);
-  if (cards.verified > 0 && run.plan.unit.length && run.plan.e2e.length) actions.push('材料齐了：用 tester_report 出报告（面板的"报告"页同一份）。');
+  if (run.findings.length && (!plans.unit || !plans.e2e)) actions.push('整体测试方案还没记全：用 tester_plan 补单测与端到端各若干条（每条都要带**可执行的测试用例代码**，不是描述）。');
+  else if (plans.unit + plans.e2e > plans.runnable) actions.push(`方案里有 ${plans.unit + plans.e2e - plans.runnable} 条还只是描述（没有代码）：补上用例代码——那一段代码本身就是要交付的东西。`);
+  if (cards.verified > 0 && run.plan.unit.length && run.plan.e2e.length) actions.push('材料齐了：用 tester_report 出报告（面板"复制报告"拿到的是同一份）。');
   return actions;
 }

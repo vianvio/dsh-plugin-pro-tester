@@ -101,6 +101,38 @@ test('待检查清单跟着 run 落盘：复核结果与移除都读得回来', 
   assert.equal(loaded?.findings.length, 1, '清单操作不影响发现本身');
 });
 
+test('用例跟着发现落盘、读得回来：判词不丢，老数据（没有 outcome）按 exitCode 补推', async () => {
+  // 真发现 f_3abf30bc：改坏 normalize 与 recordFinding 的用例合并，264 条测试仍全绿——用例与它
+  // 的跑动结论在"落盘/重读"这一处没有任何覆盖。这一条跑真 store：写盘 → 新 store 读回 → 比对。
+  const path = scratchPath('case-roundtrip.json');
+  const store = new RunStore(path);
+  const run = createRun('用例落盘', { paths: [] });
+  const { finding } = recordFinding(run, {
+    title: '加法坏了',
+    kind: 'bug',
+    severity: 'major',
+    area: 'math',
+    cause: 'math.ts:1 写错',
+    source: 'host',
+    case: { code: "test('加法', () => {});", target: 'test/math.test.ts', command: 'node --test test/math.test.ts', run: { at: 1, exitCode: 1, evidenceId: 'ev_1', command: 'node --test test/math.test.ts', outcome: 'caught' } },
+  });
+  store.set(run);
+  await store.persist();
+
+  const loaded = await new RunStore(path).load();
+  const saved = loaded?.findings.find((item) => item.id === finding.id);
+  assert.equal(saved?.case?.code, "test('加法', () => {});", '用例代码要读得回来');
+  assert.equal(saved?.case?.target, 'test/math.test.ts');
+  assert.equal(saved?.case?.run?.outcome, 'caught', '判词落盘、读回都在');
+  assert.equal(saved?.case?.run?.evidenceId, 'ev_1', '跑动结论要指得到证据');
+
+  // 老数据：那时还没有 `outcome` 这个字段，读的时候按同一份判据补推（超时/没跑起来也算得出来）。
+  const legacy = normalizeRun({ ...structuredClone(run), findings: [{ ...finding, case: { code: 'test(1)', run: { at: 1, exitCode: 124, evidenceId: 'ev_2', command: 'node --test x' } } }] } as never);
+  assert.equal(legacy?.findings[0]?.case?.run?.outcome, undefined, '读盘不替老数据编一个新字段');
+  const { caseOutcomeOf } = await import('../src/pro-tester/domain/case.js');
+  assert.equal(caseOutcomeOf(legacy?.findings[0]?.case?.run), 'timeout', '按 exitCode 补推：124 是超时，不是"抓住现象"');
+});
+
 test('阶段跟着事实走：scout → dispatch → verify → done', () => {
   const run = createRun('阶段', { paths: [] });
   assert.equal(run.phase, 'scout');

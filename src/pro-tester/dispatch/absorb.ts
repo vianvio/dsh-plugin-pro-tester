@@ -6,7 +6,9 @@
  * 序号）就落成"仅静态"——`recordFinding` 的判据会自动做出这个决定，这里不替它开口子。
  */
 import { recordCheckResult, recordEvidence, recordFinding, pushEvent } from '../persistence/mutations.js';
-import { FINDING_KINDS, SEVERITIES, type CheckStatus, type FindingKind, type Run, type Severity, type Task } from '../domain/types.js';
+import { normalizeCase } from '../domain/case.js';
+import { checkStatusLabel } from '../domain/checklist.js';
+import { CHECK_STATUSES, FINDING_KINDS, SEVERITIES, type CheckStatus, type FindingKind, type Run, type Severity, type Task } from '../domain/types.js';
 
 /** 子代理自由文本（没有结构化回传时的兜底：留一句摘要，状态记 failed）。 */
 export function extractText(output: unknown): string {
@@ -32,6 +34,8 @@ export function absorbChildResult(run: Run, task: Task, structured: unknown): { 
 
   const findings = Array.isArray(payload.findings) ? payload.findings : [];
   const findingIds: string[] = [];
+  /** 被拒绝的那些（缺标题/缺根因）：**条数与原因都要说出来**——见下面的留痕。 */
+  const refused: string[] = [];
   for (const entry of findings) {
     if (!entry || typeof entry !== 'object') continue;
     const record = entry as Record<string, unknown>;
@@ -43,6 +47,8 @@ export function absorbChildResult(run: Run, task: Task, structured: unknown): { 
     const pointed = index >= 0 && index < evidenceIds.length ? evidenceIds[index] : undefined;
     const own = pointed ? [pointed] : [];
     const observed = typeof record.observed === 'string' ? record.observed : undefined;
+    // 探针给的用例：形状不对（缺 code、只有半截）就当作没给——面板上一条"跑不了的用例"比没有更糟。
+    const item = normalizeCase(record.case);
     try {
       const { finding } = recordFinding(run, {
         title: typeof record.title === 'string' ? record.title : '',
@@ -56,15 +62,28 @@ export function absorbChildResult(run: Run, task: Task, structured: unknown): { 
         cause: typeof record.cause === 'string' ? record.cause : '',
         ...(typeof record.fix === 'string' ? { fix: record.fix } : {}),
         ...(typeof record.test === 'string' ? { test: record.test } : {}),
+        ...(item ? { case: item } : {}),
         evidenceIds: own,
         source: task.id,
       });
       if (!findingIds.includes(finding.id)) findingIds.push(finding.id);
       if (!task.findingIds.includes(finding.id)) task.findingIds.push(finding.id);
-    } catch {
+    } catch (error) {
       // 一条不合规的发现不该毁掉整个任务：它的其它发现照收，这一条留痕。
-      pushEvent(run, 'note', `子代理 ${task.label} 报了一条无法归档的发现（缺标题或根因）`, { task: task.id });
+      // **原因照原文带出来**（`FindingRefused` 说的是"缺标题"还是"缺根因"——两种要通过的东西不同），
+      // 从前这里写死一句"缺标题或根因"，于是模型拿着这句去补，补错了那一项还是过不去。
+      const reason = error instanceof Error ? error.message : String(error);
+      refused.push(`第 ${refused.length + 1} 条：${reason}`);
+      pushEvent(run, 'note', `子代理 ${task.label} 报了一条无法归档的发现：${reason}`, { task: task.id, title: typeof record.title === 'string' ? record.title : undefined });
     }
+  }
+  if (refused.length) {
+    // 汇总一句放在最后：一条条看容易漏掉"这轮一共被拒了几条"——被拒的发现不该悄悄消失。
+    pushEvent(run, 'note', `${task.label} 这一轮有 ${refused.length} 条发现没能归档（一共报了 ${findings.length} 条），上面每条都留了原因`, {
+      task: task.id,
+      refused: refused.length,
+      reported: findings.length,
+    });
   }
   return { findingIds, ...(summary ? { summary } : {}) };
 }
@@ -114,16 +133,19 @@ export function absorbCheckResult(run: Run, task: Task, structured: unknown): { 
   const evidenceIds = archiveCommands(run, task, commands).filter((id): id is string => id !== undefined);
   task.commandsRun = countCommands(commands);
 
-  // 四种种结论都收：obsolete（场景已变）也是"验过了"，只是结论是"原判据不存在"（见 dispatch/check.ts）。
-  const status: CheckStatus = (['fixed', 'unfixed', 'unclear', 'obsolete'] as const).includes(payload.status as CheckStatus) ? (payload.status as CheckStatus) : 'unclear';
+  // 四种结论都收：obsolete（场景已变）也是"验过了"，只是结论是"原判据不存在"（见 dispatch/check.ts）。
+  // 认不出来的值落到 `unclear`（"复核者拿不准"）——与 `dispatch/check.ts` 的封闭契约一致：
+  // 契约里 status 是必填枚举，能走到这里说明模型给了个契约外的词，如实记成"说不清"而不是猜一个。
+  const status: CheckStatus = (CHECK_STATUSES as readonly unknown[]).includes(payload.status) ? (payload.status as CheckStatus) : 'unclear';
   const note = typeof payload.note === 'string' ? payload.note.slice(0, 400) : undefined;
   if (typeof payload.findingId === 'string' && payload.findingId !== task.checkOf) {
     pushEvent(run, 'note', `复核任务「${task.label}」回的 findingId 与它负责的那条对不上，按它负责的那条记录`, { task: task.id });
   }
   if (task.checkOf) recordCheckResult(run, task.checkOf, { status, ...(note ? { note } : {}), evidenceIds, taskId: task.id });
 
-  const label = status === 'fixed' ? '已修复' : status === 'unfixed' ? '仍未修复' : status === 'obsolete' ? '场景已变' : '说不清';
-  return { findingIds: [], summary: `${label}${note ? `：${note}` : ''}` };
+  // 标签**不在这里抄第二份**（从前这里是一串三元表达式，与 `checkStatusLabel` 的表并列）：
+  // 状态名只有一个来源，加一个状态时不会出现"卡片上叫 A、摘要里叫 B"。
+  return { findingIds: [], summary: `${checkStatusLabel(status)}${note ? `：${note}` : ''}` };
 }
 
 /**

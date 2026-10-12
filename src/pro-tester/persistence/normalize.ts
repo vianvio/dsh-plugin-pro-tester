@@ -11,12 +11,16 @@
  *    由 `RunStore.load` 走"读不出来"那条路（留痕、不当成 run）。
  * 2. **枚举值要收进合法集合**。老/损坏文件里的 `kind: 'legacy-kind'` 会让 scorecard 的
  *    `byKind[finding.kind] += 1` 从 undefined 变成 NaN（JSON 里就是 null），面板与报告跟着输出脏数据。
+ * 3. **读盘也要脱敏**。老 run 是在归档那道防线之前存下来的，磁盘上就有明文 token；读回后任何消费者
+ *    （面板、报告、复制报告）都会原样转发。所以抹除放在**读进来这一步**，而不是指望每个出口各抹一次。
  */
 import { syncPhase } from '../domain/run.js';
+import { normalizeCase } from '../domain/case.js';
+import { redactSecrets } from '../domain/redact.js';
 import { normalizePlanItem } from '../domain/plan.js';
 import {
-  FINDING_KINDS, SEVERITIES,
-  type CheckResult, type CheckStatus, type Finding, type FindingKind, type Run, type ScopeTarget, type Severity,
+  CHECK_STATUSES, FINDING_KINDS, SEVERITIES, TASK_STATES,
+  type CheckResult, type CheckStatus, type Finding, type FindingKind, type Run, type RunEvent, type ScopeTarget, type Severity,
   type Task, type TaskState,
 } from '../domain/types.js';
 
@@ -40,15 +44,20 @@ function arrayOf<T>(value: unknown, field: string): T[] {
   return value as T[];
 }
 
-const TASK_STATES: readonly TaskState[] = ['queued', 'running', 'ok', 'failed', 'aborted'];
-const CHECK_STATUSES: readonly CheckStatus[] = ['fixed', 'unfixed', 'unclear', 'obsolete'];
+/**
+ * 认不出来的任务状态 → `failed`：五个状态里只有 `ok` 声称成功、`queued`/`running` 声称在跑
+ * （这两个都会让面板去等它），`aborted` 是有名字的中止。**认不出来的那个必须按"没成功"处理**，
+ * 所以这一处保留兜底——它的错只是保守，不会把没做完的活报成做完了。
+ */
+function taskStateOf(raw: unknown): TaskState {
+  return (TASK_STATES as readonly unknown[]).includes(raw) ? (raw as TaskState) : 'failed';
+}
 
 function taskOf(raw: unknown, index: number): Task {
   const task = isRecord(raw) ? raw : {};
-  const state = task.state as TaskState;
   return {
     ...(task as unknown as Task),
-    state: TASK_STATES.includes(state) ? state : 'failed',
+    state: taskStateOf(task.state),
     findingIds: arrayOf<string>(task.findingIds, `tasks[${index}].findingIds`),
     evidenceIds: arrayOf<string>(task.evidenceIds, `tasks[${index}].evidenceIds`),
     commandsRun: typeof task.commandsRun === 'number' && Number.isFinite(task.commandsRun) ? task.commandsRun : 0,
@@ -59,6 +68,8 @@ function findingOf(raw: unknown, index: number): Finding {
   const finding = isRecord(raw) ? raw : {};
   const kind = finding.kind as FindingKind;
   const severity = finding.severity as Severity;
+  // 用例（老 run 里没有这个字段）：半截对象一律规整，缺 code 就是"还只是描述"。
+  const item = normalizeCase(finding.case);
   return {
     ...(finding as unknown as Finding),
     // 未知枚举值归一化：统计与排序都按合法集合走，绝不产生 NaN 键。
@@ -66,17 +77,38 @@ function findingOf(raw: unknown, index: number): Finding {
     severity: SEVERITIES.includes(severity) ? severity : 'minor',
     evidenceLevel: finding.evidenceLevel === 'verified' ? 'verified' : 'static',
     evidenceIds: arrayOf<string>(finding.evidenceIds, `findings[${index}].evidenceIds`),
+    ...(item ? { case: item } : { case: undefined }),
   };
 }
 
-function checkResultOf(raw: unknown): CheckResult {
+/**
+ * 一条复核结论：**认不出来的状态直接丢掉这一条**（它回到"待检查"），绝不换成 `unclear`。
+ *
+ * 为什么这么严：`unclear` 是一句**结论**——"复核者拿不准"。把一个认不出来的值写成它，等于替
+ * 复核者说了一句他没说过的话，而面板与报告都会照着显示。丢掉则如实：这条没有可用的复核结论，
+ * 回到待检查，可以再核一次（丢掉的痕迹由 `withDroppedVerdicts` 写进时间线）。
+ *
+ * 为什么不是抛 `NotARunError`：那会让整份 run 被 `RunStore.load` 改名留档——一条枚举值的错
+ * 不该让人丢掉整次测试的记录。
+ */
+function checkResultOf(raw: unknown): CheckResult | undefined {
   const result = isRecord(raw) ? raw : {};
-  const status = result.status as CheckStatus;
+  if (!(CHECK_STATUSES as readonly unknown[]).includes(result.status)) return undefined;
   return {
     ...(result as unknown as CheckResult),
-    status: CHECK_STATUSES.includes(status) ? status : 'unclear',
+    status: result.status as CheckStatus,
     ...(result.evidenceIds === undefined ? {} : { evidenceIds: arrayOf<string>(result.evidenceIds, 'checklist.results[].evidenceIds') }),
   };
+}
+
+/** 丢掉的复核结论在时间线上留一行（同一条不重复记：读盘是反复发生的）。 */
+const DROPPED_PREFIX = '待检查清单里有认不出来的复核结论';
+
+function withDroppedVerdicts(events: RunEvent[], dropped: string[]): RunEvent[] {
+  if (!dropped.length) return events;
+  const message = `${DROPPED_PREFIX}（${dropped.join('、')}）：这些记录已丢弃，对应的发现回到「待检查」——认不出来的结论不能顶替成「说不清」，那是在替复核者说话。`;
+  if (events.some((event) => event.message === message)) return events;
+  return [...events, { at: Date.now(), phase: 'note', message }];
 }
 
 export function normalizeRun(input: unknown): Run {
@@ -88,6 +120,14 @@ export function normalizeRun(input: unknown): Run {
   const scope = isRecord(input.scope) ? input.scope : {};
   const checklist = isRecord(input.checklist) ? input.checklist : undefined;
   const results = checklist && isRecord(checklist.results) ? checklist.results : undefined;
+  // 规整时丢掉的那些（状态认不出来）：键值对留下能认的，丢掉的在时间线上写清是哪几条。
+  const kept: [string, CheckResult][] = [];
+  const dropped: string[] = [];
+  for (const [id, result] of Object.entries(results ?? {})) {
+    const item = checkResultOf(result);
+    if (item) kept.push([id, item]);
+    else dropped.push(`${id}（状态是 ${JSON.stringify((result as { status?: unknown })?.status)}）`);
+  }
 
   const normalized: Run = {
     ...run,
@@ -95,19 +135,23 @@ export function normalizeRun(input: unknown): Run {
     scope: { ...(scope as unknown as Run['scope']), paths: arrayOf<string>(scope.paths, 'scope.paths'), targets: arrayOf<ScopeTarget>(scope.targets, 'scope.targets') },
     tasks: arrayOf<unknown>(input.tasks, 'tasks').map(taskOf),
     findings: arrayOf<unknown>(input.findings, 'findings').map(findingOf),
-    evidence: arrayOf<Run['evidence'][number]>(input.evidence, 'evidence'),
+    evidence: arrayOf<Run['evidence'][number]>(input.evidence, 'evidence').map((item) => ({ ...item, command: redactSecrets(item.command), output: redactSecrets(item.output), ...(item.cwd === undefined ? {} : { cwd: redactSecrets(item.cwd) }) })),
     // 方案：老 run 里是字符串（一句话）——照常读回来，标成「还只是描述」（code 为空）。
     plan: {
       unit: arrayOf<unknown>(isRecord(input.plan) ? input.plan.unit : undefined, 'plan.unit').map((item, index) => normalizePlanItem(item, `unit_${index}`)),
       e2e: arrayOf<unknown>(isRecord(input.plan) ? input.plan.e2e : undefined, 'plan.e2e').map((item, index) => normalizePlanItem(item, `e2e_${index}`)),
     },
-    events: arrayOf<Run['events'][number]>(input.events, 'events'),
+    events: withDroppedVerdicts(arrayOf<RunEvent>(input.events, 'events'), dropped),
     ...(checklist
       ? {
           checklist: {
             ...(checklist as Run['checklist']),
             ...(Array.isArray(checklist.dismissed) ? { dismissed: checklist.dismissed.filter((id): id is string => typeof id === 'string') } : {}),
-            ...(results ? { results: Object.fromEntries(Object.entries(results).map(([id, result]) => [id, checkResultOf(result)])) } : {}),
+            // **结果表整份重建**（不是"有保留项时才换"）：只在 `kept.length` 时覆盖会漏掉一种情形——
+            // 磁盘上**全部**结论都是不认识的值时，上面那句 `...checklist` 会把原始表整个漏下去，
+            // 认不出来的状态于是原样回到面板（`checkStatusLabel` 对它给不出标签）。判据仍是同一份：
+            // 认不出来的丢掉 + 时间线留痕，不管它是唯一一条还是一堆里的一条。
+            ...(results === undefined ? {} : { results: Object.fromEntries(kept) }),
           },
         }
       : {}),

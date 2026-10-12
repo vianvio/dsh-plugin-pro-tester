@@ -11,12 +11,14 @@
  * `pushEvent` 在这里 re-export，调用方不用改 import 路径。
  */
 import { randomUUID } from 'node:crypto';
+import { redactSecrets } from '../domain/redact.js';
 import { EMPTY_RUN, isTaskActive, syncPhase } from '../domain/run.js';
 import { evidenceLevelOf, isDecisive, clipOutput } from '../domain/evidence.js';
+import { mergeCase, normalizeCase } from '../domain/case.js';
 import { evictEvidence } from './evict.js';
 import {
   type CheckStatus, type Evidence, type Finding, type FindingKind, type Run,
-  type Severity, type Task,
+  type Severity, type Task, type TestCase,
 } from '../domain/types.js';
 
 export { pushEvent } from './events.js';
@@ -33,10 +35,12 @@ export function createRun(title: string, scope: Run['scope']): Run {
 
 /** 把一条原始证据归档进 run，返回它。 */
 export function recordEvidence(run: Run, input: { command: string; cwd?: string; exitCode?: number; output: string; source: string }): Evidence {
-  const clipped = clipOutput(input.output);
+  // **在入口抹掉密钥**：证据会进面板、进导出的报告、被别人复制转发（真发现：`Authorization: Bearer …`
+  // 原样存进了 run）。归档处只有这一个入口，抹在这里就覆盖了后面所有出口。
+  const clipped = clipOutput(redactSecrets(input.output));
   const evidence: Evidence = {
     id: newId('ev'),
-    command: input.command,
+    command: redactSecrets(input.command),
     ...(input.cwd ? { cwd: input.cwd } : {}),
     ...(input.exitCode === undefined ? {} : { exitCode: input.exitCode }),
     output: clipped.text,
@@ -68,6 +72,11 @@ export interface RecordFindingInput {
   cause: string;
   fix?: string;
   test?: string;
+  /**
+   * 这条发现的**可执行用例**（代码 + 落点 + 命令）。给不出用例的发现照样收——
+   * 但面板与报告会把它标成「无用例」，让"只有一句话"看得见。
+   */
+  case?: TestCase;
   source: string;
   /** 原始证据（会被截断后归档，并回填 evidenceIds）。 */
   evidence?: { command?: string; cwd?: string; exitCode?: number; output?: string };
@@ -106,11 +115,15 @@ export function recordFinding(run: Run, input: RecordFindingInput, now = Date.no
     .find((item): item is Evidence => item !== undefined && isDecisive(item));
   const level = evidenceLevelOf({ executed: decisive !== undefined, command: decisive?.command, output: decisive?.output });
 
+  const item = normalizeCase(input.case);
   const existing = run.findings.find((finding) => finding.title === title && finding.where === input.where);
   if (existing) {
     // 重述一遍时把新证据并进去，并**只升级不降级**：先记成"仅静态"、后来真跑过一遍，
     // 那它现在就是已验证的。
     for (const id of evidenceIds) if (!existing.evidenceIds.includes(id)) existing.evidenceIds.push(id);
+    // 用例同理**只补不覆盖**（判据在 `domain/case.ts` 的 `mergeCase`）：重述补上的 `target`/`command`
+    // 补进来，已经记下的代码与已经跑出来的结论都不许被擦掉。
+    if (item) existing.case = mergeCase(existing.case, item);
     if (level === 'verified' && existing.evidenceLevel === 'static') {
       existing.evidenceLevel = 'verified';
       existing.repro = input.repro?.length ? input.repro : existing.repro;
@@ -136,6 +149,7 @@ export function recordFinding(run: Run, input: RecordFindingInput, now = Date.no
     cause: input.cause.trim(),
     ...(input.fix ? { fix: input.fix } : {}),
     ...(input.test ? { test: input.test } : {}),
+    ...(item ? { case: item } : {}),
     evidenceIds,
     source: input.source,
     at: now,
