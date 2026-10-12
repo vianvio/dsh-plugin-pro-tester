@@ -9,6 +9,7 @@ import { hasActiveTasks } from '../domain/run.js';
 import { mergePanelState, stateRequestBody } from './merge-state.js';
 import type { PanelEndpoint } from '../domain/panel-endpoints.js';
 import type { Call, PanelState, RepoScan } from './types.js';
+import type { GovernanceState } from '../domain/governance.js';
 
 /** 有探针在跑时刷得更快：面板的价值就在于"现在在发生什么"。 */
 const RUNNING_POLL_MS = 1500;
@@ -137,4 +138,46 @@ export function useRepos(call: Call, cwd: string | undefined, sessionId: string 
   }, [enabled, repos, loading, load]);
 
   return { repos, error, loading, note, load };
+}
+
+/**
+ * 治理状态的取用（按仓库）：面板打开治理这一页时拉一次，动作之后由动作自己带回新的一份。
+ *
+ * `cwd` 是判据的一部分（治理按仓库存）：与探测那一侧同源——面板带的是**当前会话的工作区**，
+ * 不是宿主进程目录（见 `panel-rpc/panel-deps.ts` 的 `cwdForPanel`）。
+ */
+export function useGovernance(call: Call, cwd: string | undefined, sessionId: string | undefined) {
+  const [state, setState] = useState<GovernanceState | null>(null);
+  const [error, setError] = useState('');
+  const live = useRef(true);
+
+  const reload = useCallback(async () => {
+    try {
+      const next = (await call('pro-tester/governance', { cwd, sessionId })) as GovernanceState;
+      if (live.current) {
+        setState(next);
+        setError('');
+      }
+    } catch (failure) {
+      if (live.current) setError(failure instanceof Error ? failure.message : String(failure));
+    }
+  }, [call, cwd, sessionId]);
+
+  useEffect(() => {
+    live.current = true;
+    void reload();
+    return () => {
+      live.current = false;
+    };
+  }, [reload]);
+
+  const act = useCallback(
+    async (endpoint: PanelEndpoint, payload?: unknown) => {
+      const result = await call(endpoint, payload);
+      return result;
+    },
+    [call],
+  );
+
+  return { state, error, reload, act, setState };
 }

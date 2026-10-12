@@ -14,7 +14,7 @@ import { SRC, sourceFiles, stripComments } from './helpers/source-scan.js';
 
 test('文档与注释不许和磁盘打架：tabs 清单、工具张数', () => {
   // 这两条都被真发现点过：架构文档列了不存在的 `tabs/checks.tsx`、`tabs/report.tsx`；
-  // 注释里写"七个工具"而 `TOOL_NAMES` 是 8 个。手写清单没有守卫就会烂，所以钉成机制。
+  // 注释里写"九个工具"而 `TOOL_NAMES` 是 8 个。手写清单没有守卫就会烂，所以钉成机制。
   const doc = readFileSync(resolve(SRC, '..', 'docs', 'architecture.md'), 'utf8');
   const listed = [...new Set([...doc.matchAll(/tabs\/([a-z-]+)\.tsx/g)].map((match) => match[1]!))].sort();
   const actual = readdirSync(join(SRC, 'pro-tester', 'panel', 'tabs'))

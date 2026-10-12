@@ -135,7 +135,7 @@ test('清空是"这份 run 彻底不要了"的时刻：这时连用例文件一�
     deps.store.set(run);
 
     const calls: { caseFiles?: boolean; runId: string; probeSessionIds?: string[] }[] = [];
-    (deps as Record<string, unknown>).cleanup = async (request: { caseFiles?: boolean; runId: string; probeSessionIds?: string[] }) => {
+    (deps as unknown as Record<string, unknown>).cleanup = async (request: { caseFiles?: boolean; runId: string; probeSessionIds?: string[] }) => {
       calls.push(request);
       // 用真的清理实现，才能断言文件真的没了（这里验的是"清空这条路把它交出去了 + 交对了参数"）。
       return cleanupProbeArtifacts({ ...request, scopeRepo: repo, caseFiles: true });

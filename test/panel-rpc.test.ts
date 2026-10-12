@@ -67,6 +67,8 @@ test('端点清单只有一份：列出来的每一个都能路由到（且面�
     ['pro-tester/repos', { cwd: process.cwd() }],
     ['pro-tester/new', { title: '契约' }],
     ['pro-tester/dispatch', { strategies: ['architecture'] }],
+    // 治理三项：读（按仓库）+ 改场景状态 + 开始治理（没接主对话通道时如实报错，所以这里只验路由）。
+    ['pro-tester/governance', { cwd: process.cwd() }],
   ] as const) {
     const reply = await handlePanelEndpoint(endpoint, body, d);
     assert.equal(reply.ok, true, `${endpoint} 应该能路由到：${reply.error?.message ?? ''}`);
@@ -103,10 +105,13 @@ test('端点清单只有一份：列出来的每一个都能路由到（且面�
     'pro-tester/dismiss',
     'pro-tester/dispatch',
     'pro-tester/fix',
+    'pro-tester/govern',
+    'pro-tester/governance',
     'pro-tester/new',
     'pro-tester/report',
     'pro-tester/repos',
     'pro-tester/run-case',
+    'pro-tester/scenario',
     'pro-tester/state',
     'pro-tester/verify',
   ]);

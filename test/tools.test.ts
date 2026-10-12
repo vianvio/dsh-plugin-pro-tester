@@ -1,5 +1,5 @@
 /**
- * 工具层单测：八个工具的契约、两种入口、记录纪律、方案与报告、分派的降级路径。
+ * 工具层单测：九个工具的契约、两种入口、记录纪律、方案与报告、分派的降级路径。
  *
  * 工具是**模型唯一看得见的接口**，所以这里断言的是返回值（模型读到的 JSON），不是内部实现。
  */
@@ -43,7 +43,7 @@ function harness(subagents?: SubagentSeam) {
 test('工具的名字与清单是契约（模型按名字调）', () => {
   const { tools } = harness();
   assert.deepEqual([...tools.keys()], [...TOOL_NAMES]);
-  assert.deepEqual([...tools.keys()].sort(), ['tester_dispatch', 'tester_finding', 'tester_plan', 'tester_report', 'tester_run', 'tester_status', 'tester_strategies', 'tester_targets']);
+  assert.deepEqual([...tools.keys()].sort(), ['tester_coverage', 'tester_dispatch', 'tester_finding', 'tester_plan', 'tester_report', 'tester_run', 'tester_status', 'tester_strategies', 'tester_targets']);
 });
 
 test('tester_run 接受方向意图：这次要跑哪些方向写进 run', async () => {

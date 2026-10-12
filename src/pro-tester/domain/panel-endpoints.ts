@@ -26,6 +26,9 @@ export const PANEL_ENDPOINTS = [
   'pro-tester/verify',
   'pro-tester/fix',
   'pro-tester/clear',
+  'pro-tester/governance',
+  'pro-tester/scenario',
+  'pro-tester/govern',
   'pro-tester/diagnostics',
 ] as const;
 

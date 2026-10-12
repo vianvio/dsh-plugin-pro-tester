@@ -10,7 +10,7 @@
 ```
 入口      src/index.ts（宿主）              src/client.tsx（浏览器）
 装配      host/            skill + 工具 + RPC 通道
-接口      tools/ 8 个工具   panel-rpc/ 12 个端点        panel/ 浏览器界面
+接口      tools/ 9 个工具   panel-rpc/ 15 个端点        panel/ 浏览器界面
 执行      dispatch/ 并行分派    git/ 只读提交记录
 事实      analysis/ 按策略采集客观事实（规模 / 依赖 / 重复 / 测试面 / 可删减）
 持久化    persistence/ run 的落盘与变更
@@ -53,7 +53,7 @@ src/index.ts                    宿主入口：inject、加载日志、apply →
 src/client.tsx                  客户端入口：三个挂载点 + RPC 失败翻译
 src/pro-tester/
   host/
-    install.ts                  装配：注册 skill、8 个工具、/pro-tester 通道
+    install.ts                  装配：注册 skill、9 个工具、/pro-tester 通道
     services.ts                 可选服务安全读取（ctx.get；读不到不抛）
     agents.ts                   「这个会话的活代理是哪一个」的唯一答案（派探针的父代理 / 投消息的目标）
     diagnostics.ts              构建标记、版本、产物 mtime、日志
@@ -62,6 +62,8 @@ src/pro-tester/
     temp-clean.ts               收尾清理的 IO：删 `<范围根>/.pro-tester/` 与本次探针的会话记录（判据在 domain/temp-files.ts）
   domain/
     types.ts                    Run / Task / Finding / Evidence / Checklist / 上限常量（范围转出 scope.ts、用例转出 case.ts）
+    governance.ts               测试方案治理的判据：场景覆盖、缺口、覆盖率目标（70%/85%）、达标判词
+    governance-request.ts       「开始治理」投进主对话的任务书（现状 + 目标 + 顺序 + 纪律 + 缺口逐条点名）
     temp-files.ts               中间文件的判据：什么算临时（`.pro-tester/`）、缩写命令怎么认、清理结果怎么说
     scope.ts                    范围：形状（RunScope / ScopeTarget / TargetSelection）+ 构造（buildScope）+ 说法（describeScope / describeTargets）
     case.ts                     用例的形状（TestCase / CaseRun / CaseOutcome）与规则：什么算能跑、跑过没有、抓住了还是通过了
@@ -115,6 +117,7 @@ src/pro-tester/
     stores.ts                   会话 → RunStore 的唯一取用口（工具按 exec.agent、面板按 sessionId）
     mutations.ts                所有对 run 的写入：事件/任务/证据/发现/阶段（转出 events/evict）
     events.ts                   时间线事件与环形缓冲上限
+    governance-store.ts         按仓库存的治理状态（`governance/<仓库 key>.json`；原子写、读坏当空白）
     evict.ts                    证据上限的驱逐策略：引用跟着清、通知合并（不刷爆事件缓冲）
     write-queue.ts              落盘队列：同一 tick 的多次写合并成一笔（写放大）
     evidence-file.ts            证据旁路文件（append-only JSONL）：run 主体不再随每次 mutate 重写证据输出
@@ -155,11 +158,12 @@ src/pro-tester/
     detail.ts                   展开一条发现/一个探针（含支撑证据）
   tools/
     shared.ts                   依赖、输出契约、requireRun
-    run.ts / targets.ts / strategies.ts / dispatch.ts / finding.ts / plan.ts / status.ts / report.ts
+    run.ts / targets.ts / strategies.ts / dispatch.ts / finding.ts / plan.ts / coverage.ts / status.ts / report.ts
     index.ts                    工具清单与组装（TOOL_NAMES）
   panel-rpc/
     router.ts                   端点分发与错误封装（未知端点被拒）；端点清单转出 domain/panel-endpoints
     handlers.ts                 端点注册表（按 PanelEndpoint 打字，少一个/多一个都通不过类型检查）+ 会改动 run 的那些实现
+    governance-handlers.ts      治理的两个动作端点（场景确认/否决、开始治理）
     read-handlers.ts            读侧四件（state / detail / report / repos）：只读，不碰 run
     diagnostics.ts              「诊断」端点：客户端日志上送（adopt）+ 合并报告导出
     panel-deps.ts              端点共用的三件：HandlerDeps / PanelHandler 形状（读侧与写侧都从这里取，注册表只是用户之一）+ 会话分派依赖 + 「按提交记录」的选择展开
@@ -177,8 +181,10 @@ src/pro-tester/
     checklist-actions.tsx       「发现」页动作行：三个按钮 + loading + 那颗说明 ⓘ（判据来自 domain）
     help-tip.tsx                说明 ⓘ 点开的**全局弹窗**（遮罩 + 居中对话框；× / 遮罩 / Esc 关闭）
     findings-help.tsx           「发现」页那份解释文案（弹窗正文；数字来自 domain 的统计）
-    tabs/process.tsx / tabs/findings.tsx / tabs/plan.tsx
-                                （报告不再是页签：内容与发现+方案重复，交付走表头的「复制报告」）
+    tabs/process.tsx / tabs/findings.tsx
+                                探测那项能力的两个页签（报告不再是页签：内容与发现重复，交付走表头的「复制报告」）
+    governance.tsx              「测试方案治理」：**与探测同级的能力**（入口仍在测试专家里）——四个数字 + 场景流程 + 开始治理
+    scenario-flow.tsx           场景流程展示：一条业务链路的步骤流 + 状态 + 覆盖（缺口用 warn 描边）
 src/utils/                     从 plugin-shared 复制进来的最小集合（vendored；见 src/utils/README.md）
 ```
 
@@ -243,8 +249,8 @@ src/utils/                     从 plugin-shared 复制进来的最小集合（v
 
 ![说明弹窗：全局弹窗（遮罩 + 居中对话框），解释文案都在这里](assets/panel-help.png)
 
-其余界面（新建 / 过程 / 展开的用例 / 方案）见 [README 的截图](../README.md)——其中「方案」页签现在是一张
-说明 + TODO（功能暂时收起，见上面 `tabs/plan.tsx` 那条）。
+其余界面（新建 / 过程 / 展开的用例 / 测试方案治理）见 [README 的截图](../README.md)——「方案」页签已经升成
+**能力级**的「测试方案治理」（与探测同级，但入口仍然只有「测试专家」这一个，见上面 `governance.tsx` 那条）。
 
 ## 五、守卫测试
 

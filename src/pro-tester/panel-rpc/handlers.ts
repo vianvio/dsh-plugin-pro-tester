@@ -13,6 +13,7 @@ import { panelRun } from '../domain/panel-payload.js';
 import { expandSelections, cwdForPanel, probeDeps, textOf, type HandlerDeps, type PanelBody, type PanelHandler } from './panel-deps.js';
 import { recordDispatchFailure, startProbes, type AutoDispatch, type ProbeStartDeps } from '../dispatch/start.js';
 import { verifyChecks } from '../dispatch/verify.js';
+import { governanceHandlers } from './governance-handlers.js';
 import { handleDiagnostics } from './diagnostics.js';
 import { splitStrategies, startRun } from '../dispatch/start-run.js';
 import { fixTargets, verifyTargets } from '../domain/checklist.js';
@@ -28,6 +29,7 @@ import type { Run } from '../domain/types.js';
 
 
 export const panelHandlers: Record<PanelEndpoint, PanelHandler> = {
+  ...governanceHandlers,
   // 读侧四件（state / detail / report / repos）住在 `read-handlers.ts`：这里只把名字挂上。
   ...readHandlers,
   'pro-tester/new': async (body: PanelBody, deps: HandlerDeps) => {
@@ -195,6 +197,7 @@ export const panelHandlers: Record<PanelEndpoint, PanelHandler> = {
     deps.log('把要处理的清单投进主对话', { runId: run.id, items: items.length, obsolete, woke: injected.woke ?? true });
     return { injected: true, items: items.length, obsolete, woke: injected.woke ?? true };
   },
+
 
   'pro-tester/clear': async (body: PanelBody, deps: HandlerDeps) => {
     const store = deps.storeFor(textOf(body, 'sessionId'));

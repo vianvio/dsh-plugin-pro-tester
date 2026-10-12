@@ -62,7 +62,7 @@ export interface PanelState {
   main?: { status: string | null } | null;
 }
 
-export type PanelTab = 'process' | 'findings' | 'plan';
+export type PanelTab = 'process' | 'findings';
 
 export interface PanelProps {
   call: Call;
@@ -76,6 +76,8 @@ export interface PanelProps {
   state?: PanelState | null;
   /** 打开时停在哪个页签（默认"过程"）；截图与静态渲染用它看别的页签。 */
   initialTab?: PanelTab;
+  /** 打开哪项能力（默认探测；治理那一页由它自己的入口切过去）。 */
+  initialCapability?: 'probe' | 'governance';
   /** **活读取**当前会话：面板每次渲染现取，所以切会话时它跟着切（`cwd`/`sessionId` 是静态回退）。 */
   session?: () => PanelSession;
   /** 当前会话的工作区：找仓库要按它找，不能按宿主进程的 cwd（那常常是 app 自己的目录）。 */

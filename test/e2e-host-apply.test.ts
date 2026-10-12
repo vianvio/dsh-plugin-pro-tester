@@ -3,7 +3,7 @@
  *
  * 用 `lib/index.js`（不是源码）+ 一个最小假宿主，走三件在别人的机器上最容易坏的事：
  *
- * 1. 八个工具、skill、面板通道三处注册面都上齐（少一处就是"装了但什么都没有"）；
+ * 1. 九个工具、skill、面板通道三处注册面都上齐（少一处就是"装了但什么都没有"）；
  * 2. 面板那条**真 HTTP 路由**能走通：POST `{type:'client-request'}` 一路到 store 再读回来；
  * 3. 方法论能注册进 **DSH 自己的 skill 注册表**，并按名字取回正文。
  */
@@ -18,7 +18,7 @@ import { checkPayload, fakeParent, fakeSubagents, findingsPayload } from './help
 import { STRATEGY_IDS } from '../src/pro-tester/domain/strategy.js';
 import { runCaseRequest } from '../src/pro-tester/domain/panel-endpoints.js';
 
-test('构建产物的宿主半能 apply：注册 skill、八个工具与面板通道', async (t) => {
+test('构建产物的宿主半能 apply：注册 skill、九个工具与面板通道', async (t) => {
   const host = await loadBuiltHost();
   // 没构建过就**如实记成 skipped**。这里原来是 `return`——node:test 里从测试体 return 等于**通过**，
   // 于是"跳过"会被报成绿的一条（真事故：`mv lib` 之后 4 条全绿、0 断言）。
@@ -26,7 +26,7 @@ test('构建产物的宿主半能 apply：注册 skill、八个工具与面板�
   const fake = fakeHost();
   host.apply(fake.ctx as never);
 
-  assert.deepEqual(fake.tools.sort(), ['tester_dispatch', 'tester_finding', 'tester_plan', 'tester_report', 'tester_run', 'tester_status', 'tester_strategies', 'tester_targets']);
+  assert.deepEqual(fake.tools.sort(), ['tester_coverage', 'tester_dispatch', 'tester_finding', 'tester_plan', 'tester_report', 'tester_run', 'tester_status', 'tester_strategies', 'tester_targets']);
   assert.equal(fake.skills.length, 1);
   assert.equal(fake.skills[0]!.name, 'pro-tester');
   assert.match(fake.skills[0]!.content, /没有跑过的，不叫发现，叫怀疑/);

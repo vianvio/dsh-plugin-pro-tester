@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { PlanTab } from '../src/pro-tester/panel/tabs/plan.js';
+import { GovernancePanel } from '../src/pro-tester/panel/governance.js';
 import { EMPTY_RUN } from '../src/pro-tester/domain/run.js';
 import { recordEvidence, recordFinding, settleTask, startTask } from '../src/pro-tester/persistence/mutations.js';
 import { renderFindings, runWithFindings } from './helpers/panel-fixture.js';
@@ -110,24 +110,7 @@ test('发现页签空状态：说人话，不白屏', () => {
   assert.doesNotMatch(html, /按状态|按证据/, '一条发现都没有：没有可筛的，标签行不画（只剩那句人话）');
 });
 
-test('方案页签：功能清掉后只留说明与 TODO（不再有「运行」按钮，也不假装还有入口）', () => {
-  const run = runWithFindings();
-  const html = renderToStaticMarkup(createElement(PlanTab, { run } as never));
-  assert.match(html, /测试方案（暂未开放）/, '页签还在（用户拍的：tab 本身保留）');
-  assert.match(html, /TODO/, '留下 TODO 占位，下一版从这里接着做');
-  assert.match(html, /每条发现自己带一段能跑的用例/, '说清功能去哪了——不是静默消失');
-  assert.match(html, /发现/, '指到真正能干这件事的地方');
-  assert.match(html, /单测 1 条 \/ 端到端 1 条（可运行 2 条）/, '记录还在：历史数据读得回来，报告照旧出');
-  assert.doesNotMatch(html, /「运行」/, '这一页不再有运行入口');
-  assert.doesNotMatch(html, /断言首轮带交接块/, '不再逐条列方案（那是"同一件事的第二套说法"）');
-});
 
-test('方案页签空状态：照样是说明，不白屏', () => {
-  const empty = EMPTY_RUN('run_plan_empty', '空方案', { paths: [], mode: 'describe', targets: [] });
-  const html = renderToStaticMarkup(createElement(PlanTab, { run: empty } as never));
-  assert.match(html, /单测 0 条 \/ 端到端 0 条（可运行 0 条）/);
-  assert.match(html, /TODO/);
-});
 
 test('发现页签：正在核验的那条带逐条 loading，核验没跑成的那条说清"没验成"', () => {
   const run = runWithFindings();
@@ -198,4 +181,32 @@ test('发现页签：按分析方向筛选 + 每行计数（判据与报告同�
   const single = EMPTY_RUN('run_one', '单条', { paths: [] });
   recordFinding(single, { title: '唯一一条', kind: 'bug', severity: 'minor', area: 'a', cause: 'c', source: 'host' });
   assert.doesNotMatch(renderFindings(single), /按方向|按类别/, '只有一个取值的那几行不画（点了也只是原地不动）');
+});
+
+test('测试方案治理是**能力级**入口（与探测同级，仍在测试专家里）：四个数字 + 开始治理都在', () => {
+  const state = {
+    repo: '/work/alpha',
+    scenarios: [
+      { id: 'sc_1', name: '新用户下单到支付成功', steps: ['加购', '下单', '支付'], status: 'confirmed', coveredBy: ['e2e/checkout.spec.ts'], at: 1 },
+      { id: 'sc_2', name: '退款到账', steps: ['申请退款', '审核', '到账'], status: 'confirmed', at: 2 },
+      { id: 'sc_3', name: '优惠券叠加', steps: ['领券', '下单'], status: 'proposed', at: 3 },
+    ],
+    coverage: { e2e: 0.62, total: 0.8, command: 'npx c8 npm run e2e', output: '62% / 80%', at: 4 },
+    updatedAt: 5,
+  };
+  const html = renderToStaticMarkup(createElement(GovernancePanel, { call: async () => state, cwd: '/work/alpha', state } as never));
+  assert.match(html, /测试方案治理/);
+  assert.match(html, /场景数量/);
+  assert.match(html, /场景覆盖率/);
+  assert.match(html, /端到端覆盖率/);
+  assert.match(html, /总覆盖率/);
+  assert.match(html, /开始治理/);
+  // 场景流程：步骤按顺序连起来，缺口那条要点名（已确认 + 没有 coveredBy）。
+  assert.match(html, /加购/);
+  assert.match(html, /→/);
+  assert.match(html, /缺口 1 个：退款到账/);
+  // 待确认的候选要能当场拍板（人的判断不必绕模型）。
+  assert.match(html, /这条要做/);
+  assert.match(html, /不需要/);
+  assert.match(html, /62% &lt; 70%（还差 8%）/, '没达标要把差多少说出来（HTML 里 `<` 是转义的）');
 });

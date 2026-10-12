@@ -13,6 +13,7 @@ import { renderStatus } from '../reporting/status.js';
 import { detailOf } from '../reporting/detail.js';
 import { parallelism } from '../dispatch/provider.js';
 import { scanRepos } from '../git/scan.js';
+import { loadGovernance } from '../persistence/governance-store.js';
 
 /** 宿主半的端点实现：纯数据进、纯数据出，异常由 router 收成一条 ok:false（面板据此显示原话）。 */
 /** 只读的四个：面板打开、展开一条、出报告、挑仓库时调的就是它们。 */
@@ -49,6 +50,19 @@ export const readHandlers = {
     await store.load();
     const run = store.current();
     return { report: run ? renderReport(run) : '', status: run ? renderStatus(run) : renderStatus(null) };
+  },
+
+  /**
+   * 「测试方案治理」的读侧：**按仓库**取场景 + 覆盖率（治理治的是这份仓库的测试资产，不是某一次 run）。
+   *
+   * 仓库从 `cwdForPanel` 来（与探测那一侧同一条判据：body.cwd → 会话工作区 → 进程目录），
+   * 面板把用的是哪个来源一并显示（`cwdSource`），免得"看错仓库"长得像"这里没治理过"。
+   */
+  'pro-tester/governance': async (body: PanelBody, deps: HandlerDeps) => {
+    const { cwd, source } = cwdForPanel(deps, body);
+    const { state, bad } = await loadGovernance(cwd);
+    if (bad) deps.logWarn?.('治理状态读不出来，按空白返回', { cwd });
+    return { ...state, cwdSource: source, ...(bad ? { note: '治理状态文件读不出来（已按空白处理，下次记录会覆盖它）。' } : {}) };
   },
 
   'pro-tester/repos': async (body: PanelBody, deps: HandlerDeps) => {

@@ -1,5 +1,5 @@
 /**
- * 工具的组装：八个工具各占一个文件，这里只把它们按顺序拼起来，并给每个工具包一层**入口留痕**。
+ * 工具的组装：九个工具各占一个文件，这里只把它们按顺序拼起来，并给每个工具包一层**入口留痕**。
  *
  * 分工是刻意的：
  *
@@ -7,12 +7,14 @@
  * * `tester_dispatch` —— **并行**。把范围切成任务，同时放多个子代理出去（立刻返回，面板跟踪）。
  * * `tester_finding` —— **记录**。证据等级由证据本身推，模型说"我验证过了"不算。
  * * `tester_plan` —— **方案**。单测与端到端各若干条。
+ * * `tester_coverage` —— **治理**。端到端场景（与用户确认过才算）+ 覆盖率数字（带命令与输出）。
  * * `tester_status` —— **看**。当前状态 + 下一步该做什么。
  * * `tester_report` —— **交**。可复现 bug 列表 + 怀疑 + 方案 + 证据附录。
  *
  * 选工具而不是只给 skill，是因为纪律写在 skill 里模型可以不加载；写进工具的**参数与返回值**里
  * 就绕不过去（比如 `tester_finding` 的等级由宿主算）。
  */
+import { coverageTool } from './coverage.js';
 import { dispatchTool } from './dispatch.js';
 import { findingTool } from './finding.js';
 import { planTool } from './plan.js';
@@ -24,7 +26,7 @@ import { targetsTool } from './targets.js';
 import { sessionOf, type ToolDeps, type ToolExec } from './shared.js';
 
 /** 注册顺序 = 引导顺序：先开 run，再看目标与方向，再分派。 */
-export const TOOL_NAMES = ['tester_run', 'tester_targets', 'tester_strategies', 'tester_dispatch', 'tester_finding', 'tester_plan', 'tester_status', 'tester_report'] as const;
+export const TOOL_NAMES = ['tester_run', 'tester_targets', 'tester_strategies', 'tester_dispatch', 'tester_finding', 'tester_plan', 'tester_coverage', 'tester_status', 'tester_report'] as const;
 
 /**
  * 关键参数的短摘要：只留形状与几个字，别把整段用例代码写进日志。
@@ -50,7 +52,7 @@ function summarizeArgs(args: unknown): Record<string, unknown> {
 /**
  * 给每个工具包一层**入口留痕**：调了什么、带什么、成没成。
  *
- * 为什么放在这里（而不是每个 execute 里写一遍）：八个工具共用同一条纪律。`ToolDeps.log` 从前只被
+ * 为什么放在这里（而不是每个 execute 里写一遍）：九个工具共用同一条纪律。`ToolDeps.log` 从前只被
  * 转发给分派层，工具自己被拒/校验失败时零留痕（真发现 f_f2dbbd1a：7 次调用只有 tester_run 留了 1 行）。
  *
  * 注意：**schema 层的参数拒绝发生在宿主工具管线里、`execute` 之前**——插件在这里看不到那种失败，
@@ -81,6 +83,7 @@ export function goodTesterTools(deps: ToolDeps) {
     dispatchTool(deps),
     findingTool(deps),
     planTool(deps),
+    coverageTool(deps),
     statusTool(deps),
     reportTool(deps),
   ].map((tool) => traced(tool, deps));

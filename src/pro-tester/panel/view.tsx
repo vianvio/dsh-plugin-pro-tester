@@ -19,13 +19,13 @@ import { PHASE_ORDER } from './labels.js';
 import { PANEL_KEYFRAMES, chip, secondaryButton } from './parts.js';
 import { NewRunForm } from './new-run-form.js';
 import { FindingsTab } from './tabs/findings.js';
-import { PlanTab } from './tabs/plan.js';
+import { GovernancePanel } from './governance.js';
 import { ProcessTab } from './tabs/process.js';
 import { COLORS } from './theme.js';
 import { consumerId, sharedLog } from '../../utils/diag.js';
 import { selectionKey, type PanelProps, type Selection } from './types.js';
 
-type Tab = 'process' | 'findings' | 'plan';
+type Tab = 'process' | 'findings';
 
 export function ProTesterPanel(props: PanelProps) {
   const { call } = props;
@@ -36,6 +36,8 @@ export function ProTesterPanel(props: PanelProps) {
   const sessionId = props.sessionId ?? liveSession.id;
   const { state, error, busy, refresh, act, setError } = useRunState(call, sessionId, props.state ?? null);
   const [tab, setTab] = useState<Tab>(props.initialTab ?? 'process');
+  /** 这次看的是哪项能力：探测（过程 / 发现）还是测试方案治理。入口只有「测试专家」这一个。 */
+  const [capability, setCapability] = useState<'probe' | 'governance'>(props.initialCapability ?? 'probe');
   /** 两种入口：按提交记录（默认）/ 按描述。 */
   const [newMode, setNewMode] = useState<'git' | 'describe'>('git');
   const [newTitle, setNewTitle] = useState('');
@@ -99,6 +101,14 @@ export function ProTesterPanel(props: PanelProps) {
   }, [run]);
   const phaseIndex = run ? Math.max(0, PHASE_ORDER.indexOf(run.phase)) : 0;
   const checkStats = run ? checklistStats(run) : { total: 0, dismissed: 0, open: 0, fixed: 0, unfixed: 0, unclear: 0, obsolete: 0, checking: 0 };
+
+  /** 能力级按钮：比页签重一档（它是"换一件事做"，不是"换个角度看"）。入口只有「测试专家」这一个。 */
+  const capabilityButton = (id: 'probe' | 'governance', label: string, badge?: number) => (
+    <button key={id} type="button" onClick={() => setCapability(id)} style={{ background: capability === id ? COLORS.accent : 'transparent', border: `1px solid ${capability === id ? COLORS.accent : '#ffffff2a'}`, color: capability === id ? '#0b0f14' : COLORS.muted, borderRadius: 6, padding: '3px 12px', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>
+      {label}
+      {badge ? ` ${badge}` : ''}
+    </button>
+  );
 
   const tabButton = (id: Tab, label: string, badge?: number) => (
     <button
@@ -214,20 +224,20 @@ export function ProTesterPanel(props: PanelProps) {
 
           <DirectionBar run={run} busy={busy} sessionId={sessionId} act={act} />
 
-          {/* 三个页签：过程（在跑什么）、发现（发现了什么 + 每条怎么改、用什么测试盯住）、
-              方案（从这批发现推出来的测试方案：单测 + 端到端）。
-              报告不再是页签——它的内容与发现+方案重复（同一批数据说两遍）；交付时用表头的「复制报告」。 */}
-          <div style={{ display: 'flex', gap: 4, marginTop: 10, flexWrap: 'wrap' }}>
-            {tabButton('process', '过程')}
-            {tabButton('findings', '发现', checkStats.open + checkStats.unfixed)}
-            {/* 方案页签的数 = 测试方案条数（单测 + 端到端）；一条都没记时不显示徽标。
-                这一页的功能先清掉（只留 TODO 占位，见 tabs/plan.tsx）：每条发现的「跑用例」才是主入口。 */}
-            {tabButton('plan', '方案', run.plan.unit.length + run.plan.e2e.length)}
+          {/* **两项能力**（同级；入口只有测试专家这一个）：探测（过程 / 发现）+ 测试方案治理（按仓库存）。 */}
+          <div style={{ display: 'flex', gap: 6, marginTop: 10, flexWrap: 'wrap' }}>
+            {capabilityButton('probe', '探测')}
+            {capabilityButton('governance', '测试方案治理', checkStats.open + checkStats.unfixed)}
           </div>
 
+          {capability === 'probe' && (
+            <div style={{ display: 'flex', gap: 4, marginTop: 8, flexWrap: 'wrap' }}>{tabButton('process', '过程')}{tabButton('findings', '发现', checkStats.open + checkStats.unfixed)}</div>
+          )}
+
           <div style={{ flex: 1, minHeight: 0, overflow: 'auto', marginTop: 8, paddingRight: 2 }}>
-            {tab === 'process' && <ProcessTab run={run} />}
-            {tab === 'findings' && (
+            {capability === 'probe' && tab === 'process' && <ProcessTab run={run} />}
+
+            {capability === 'probe' && tab === 'findings' && (
               <FindingsTab
                 run={run}
                 sessionId={sessionId}
@@ -239,7 +249,7 @@ export function ProTesterPanel(props: PanelProps) {
                 onToggle={(id) => setOpenFinding((current) => (current === id ? '' : id))}
               />
             )}
-            {tab === 'plan' && <PlanTab run={run} />}
+            {capability === 'governance' && <GovernancePanel call={props.call} cwd={props.cwd} sessionId={sessionId} busy={busy} mainWorking={agentWorking(state?.main?.status)} onError={setError} />}
           </div>
         </>
       )}
