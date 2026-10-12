@@ -16,10 +16,13 @@
  * 现在两条入口都走 `expandSelectionInput`；不合法的条目**不静默消失**，而是展开成带 `error` 的 target。
  */
 import { realpathSync } from 'node:fs';
+import { resolve, relative } from 'node:path';
 import { gitRead, message, mapPool, GIT_CONCURRENCY } from './exec.js';
 import { baseBranchOf, scanRepos } from './scan.js';
 import { parseSelections, problemTarget } from './selections.js';
 import { lines, statusPath, type ScanResult } from './parse.js';
+import { isDirectory, listAllFilesUnder } from '../analysis/fs.js';
+import { isArtifactPath } from '../domain/skip-dirs.js';
 import type { ScopeTarget, TargetSelection } from '../domain/types.js';
 
 export { parseSelections, type SelectionItem, type SelectionProblem } from './selections.js';
@@ -39,12 +42,38 @@ const statusPaths = (text: string): string[] =>
     .split('\n')
     .filter((line) => line.length > 3)
     .map(statusPath)
-    .filter(Boolean);
+    .filter(Boolean)
+    // 插件自己的产物不算被测代码的改动（真发现：跑一次用例之后，"未提交改动"里就多了
+    // `.pro-tester/*.test.mjs`，下一次测试的范围把插件痕迹当成了被测改动）。
+    .filter((path) => !isArtifactPath(path));
+
+/**
+ * 目录条目展开成它下面的文件。
+ *
+ * 为什么需要：`git status --porcelain` 对"整个目录都是新文件"**只给一行** `?? skills/`（真发现：
+ * 范围里于是出现一个目录——探针拿到的是"看这个目录"，而不是"看这些文件"，而 `analysis/scope.ts`
+ * 那边按文件判，于是这条范围一个文件都不剩、事实一条不采，报告却只说"这次范围内没有文件"）。
+ *
+ * 不存在的路径**原样留着**：porcelain 里的 ` D x`（删掉的文件）也是这次改动的一部分，"读不读得了"
+ * 由事实层按文件判（`analysis/scope.ts` 用 `isFile`）——不在这里悄悄抹掉一次删除。
+ */
+async function expandDirs(root: string, paths: string[]): Promise<string[]> {
+  const out: string[] = [];
+  for (const path of paths) {
+    const abs = resolve(root, path);
+    if (!isDirectory(abs)) {
+      out.push(path);
+      continue;
+    }
+    for (const file of listAllFilesUnder(abs)) out.push(relative(root, file));
+  }
+  return out;
+}
 
 async function filesOfCommit(root: string, sha: string): Promise<string[]> {
   // `--root` 让首个提交也能列出文件（否则 `show --name-only` 对根提交是空的）。
   const out = await gitRead(root, ['show', '--name-only', '--format=', '--root', sha]);
-  return lines(out).slice(0, MAX_FILES);
+  return lines(out).filter((path) => !isArtifactPath(path)).slice(0, MAX_FILES);
 }
 
 async function commitsOfRange(root: string, range: string): Promise<{ sha: string; subject: string }[]> {
@@ -76,7 +105,7 @@ export async function expandTarget(selection: TargetSelection, scan: ScanResult)
   try {
     if (selection.kind === 'uncommitted') {
       const status = await gitRead(root, ['status', '--porcelain']);
-      base.files = statusPaths(status).slice(0, MAX_FILES);
+      base.files = (await expandDirs(root, statusPaths(status))).slice(0, MAX_FILES);
       base.label = `未提交改动（${base.files.length} 个文件）`;
       return base;
     }
@@ -112,7 +141,7 @@ export async function expandTarget(selection: TargetSelection, scan: ScanResult)
     base.base = baseBranch;
     base.commits = await commitsOfRange(root, `${baseBranch}..${ref}`);
     const out = await gitRead(root, ['diff', '--name-only', `${baseBranch}...${ref}`]);
-    base.files = lines(out).slice(0, MAX_FILES);
+    base.files = lines(out).filter((path) => !isArtifactPath(path)).slice(0, MAX_FILES);
     base.label = `分支 ${ref} 相对 ${baseBranch}（${base.commits.length} 个提交 / ${base.files.length} 个文件）`;
     return base;
   } catch (error) {

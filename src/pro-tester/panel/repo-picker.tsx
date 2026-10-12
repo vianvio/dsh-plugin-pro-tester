@@ -12,6 +12,8 @@ import { selectionKey, type RepoScan, type Selection } from './types.js';
 export interface RepoPickerProps {
   repos: RepoScan[] | null;
   reposError: string;
+  /** 宿主给的诊断（空结果时才有）：看的是哪个目录、为什么这里是空的、下一步怎么办。 */
+  reposNote?: string;
   loadingRepos: boolean;
   onLoadRepos: () => void;
   selections: Selection[];
@@ -38,7 +40,7 @@ const group = (title: string, children: ReactNode) => (
 );
 
 export function RepoPicker(props: RepoPickerProps) {
-  const { repos, reposError, loadingRepos, onLoadRepos, selections, onToggle, onSelectNone } = props;
+  const { repos, reposError, reposNote, loadingRepos, onLoadRepos, selections, onToggle, onSelectNone } = props;
   const selected = new Set(selections.map(selectionKey));
 
   return (
@@ -58,7 +60,12 @@ export function RepoPicker(props: RepoPickerProps) {
         </button>
       </div>
       {reposError && <div style={{ marginTop: 6, color: COLORS.bad, fontSize: 11 }}>{reposError}</div>}
-      {repos?.length === 0 && <div style={{ marginTop: 8, color: COLORS.muted, fontSize: 11 }}>这个工作区里没找到 git 仓库。可以改用「按描述」。</div>}
+      {/* 空结果必须给出**宿主那句诊断**（看的是哪个目录、为什么空）：只说"没找到仓库"会把"看错目录"说成"这里没有"。 */}
+      {repos?.length === 0 && (
+        <div style={{ marginTop: 8, color: COLORS.muted, fontSize: 11, lineHeight: 1.6 }}>
+          {reposNote || '这个工作区里没找到 git 仓库。可以改用「按描述」。'}
+        </div>
+      )}
       {repos?.map((repo) => (
         <div key={repo.root} style={card}>
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>

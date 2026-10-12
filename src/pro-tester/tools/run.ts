@@ -5,11 +5,11 @@
  * 范围是这次测试的凭据——展开不出来就如实写进 `target.error`，而不是让一次没有范围的测试看起来正常。
  */
 import { defineTool } from '@deepseek-ai/dsh-tools';
-import { describeScope } from '../domain/run.js';
+import { describeScope } from '../domain/scope.js';
 import { STRATEGY_IDS } from '../domain/strategy.js';
 import { startRun } from '../dispatch/start-run.js';
 import { expandSelectionInput } from '../git/targets.js';
-import { requireRun, sessionOf, text, type ToolDeps, type ToolExec } from './shared.js';
+import { cwdOf, requireRun, sessionOf, text, type ToolDeps, type ToolExec } from './shared.js';
 
 export function runTool(deps: ToolDeps) {
   return defineTool({
@@ -40,7 +40,7 @@ export function runTool(deps: ToolDeps) {
       },
       repo: { type: 'string', description: '仓库根（探针在这里跑命令）。' },
       claim: { type: 'string', description: '要验证的声称：系统**说**它做了什么（例："换了座席会把上下文交接过去"）。' },
-      cwd: { type: 'string', description: '从哪个目录找仓库（默认宿主进程的工作目录）。' },
+      cwd: { type: 'string', description: '从哪个目录找仓库（默认这次调用所属会话的工作区；只有想测别处时才显式传）。' },
       reset: { type: 'boolean', description: '丢掉当前这次、重新开一个。不带它时只是读回当前这次。' },
     },
     output: text,
@@ -58,7 +58,9 @@ export function runTool(deps: ToolDeps) {
         );
       }
       const description = (args.description ?? '').trim();
-      const cwd = args.cwd?.trim() || process.cwd();
+      // 默认值 = **这次调用所属会话的工作区**（`cwdOf` 里写着为什么不能是 process.cwd()）。
+      // 它一路决定 scope.repo → 事实采集范围 → 探针跑命令的目录，取错了整份报告都是在别处做的。
+      const { cwd, source: cwdSource } = cwdOf(exec, args.cwd);
       // 选了提交记录就**先展开**（哪些提交、哪些文件）——范围是这次测试的凭据，
       // 展开不出来就如实写进 target.error，而不是让一次没有范围的测试看起来正常。
       // 判据（哪些勾选合法 / 怎么展开）只有一份：`git/targets.ts` 的 `expandSelectionInput`，
@@ -85,6 +87,8 @@ export function runTool(deps: ToolDeps) {
           runId: run.id,
           title: run.title,
           mode,
+          cwd: run.scope.repo,
+          cwdSource,
           scope: describeScope(run.scope),
           ...(expanded.length
             ? {

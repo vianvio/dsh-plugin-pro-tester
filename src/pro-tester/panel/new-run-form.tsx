@@ -24,6 +24,8 @@ export interface NewRunFormProps {
   onToggleDirection: (id: string) => void;
   repos: RepoScan[] | null;
   reposError: string;
+  /** 宿主对"为什么一个仓库都没有"的诊断（可选：静态渲染时没有它）。 */
+  reposNote?: string;
   loadingRepos: boolean;
   onLoadRepos: () => void;
   selections: Selection[];

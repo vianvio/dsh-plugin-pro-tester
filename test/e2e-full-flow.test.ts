@@ -16,6 +16,7 @@ import { fakeParent, fakeSubagents, findingsPayload } from './helpers/subagents.
 import { RunStore } from '../src/pro-tester/persistence/run-store.js';
 import { handlePanelEndpoint } from '../src/pro-tester/panel-rpc/router.js';
 import { goodTesterTools } from '../src/pro-tester/tools/index.js';
+import { testWebRecipe } from './helpers/web-recipe.js';
 
 test('端到端：面板选提交记录 → 并行探针 → 回收证据 → 方案 → 报告', async () => {
   // 真仓库：一次提交 + 一处未提交改动 + 一个未跟踪文件
@@ -29,8 +30,8 @@ test('端到端：面板选提交记录 → 并行探针 → 回收证据 → �
   const fake = fakeSubagents(({ label }) => ({ structured: findingsPayload(label, 'a.txt:1') }));
   // 工具要的是"现取提供方"的函数（宿主可能没有子代理服务）；面板端点要的是当下的提供方 +
   // 这次测试挂靠的父代理（真宿主给的是那个会话的活 Agent）。
-  const toolsDeps = { storeFor: () => store, subagents: () => fake.seam, log: () => undefined };
-  const panelDeps = { store, storeFor: () => store, subagents: fake.seam, log: () => undefined, resolveParent: () => fakeParent() };
+  const toolsDeps = { storeFor: () => store, subagents: () => fake.seam, webRecipe: testWebRecipe, log: () => undefined };
+  const panelDeps = { store, storeFor: () => store, subagents: fake.seam, log: () => undefined, webRecipe: testWebRecipe, resolveParent: () => fakeParent() };
   const tools = new Map(goodTesterTools(toolsDeps).map((tool) => [tool.name, tool]));
   // 工具从 `exec.agent.session.id` 认会话：这里给一个稳定的会话 id，与面板那条路对得上。
   const execCtx = () => ({ agent: { ...fakeParent(), session: { id: 'session-e2e', header: { delegationDepth: 0 } } }, signal: new AbortController().signal }) as never;

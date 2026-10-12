@@ -8,8 +8,8 @@
  * 一条纪律：**一个仓库坏掉不影响别的**。git 命令失败（不是仓库、权限、损坏）记在这个仓库的
  * `error` 上，其它照常列出来。
  */
-import { readdirSync, existsSync } from 'node:fs';
-import { join, basename } from 'node:path';
+import { readdirSync, existsSync, statSync } from 'node:fs';
+import { join, basename, sep } from 'node:path';
 import { gitRead, message, mapPool, GIT_CONCURRENCY } from './exec.js';
 import { parseStatus, type RepoScan, type ScanOptions, type ScanResult } from './parse.js';
 import { SKIP_DIRS } from '../domain/skip-dirs.js';
@@ -24,6 +24,40 @@ export async function repoRootOf(cwd: string): Promise<string | null> {
   }
 }
 
+/** 这个路径看起来是不是**宿主自己的**目录（DSH 的 profile 目录、某个包的 node_modules）？ */
+function looksLikeHostDir(cwd: string): boolean {
+  const normalized = `${cwd}${sep}`;
+  return normalized.includes(`${sep}.dsh${sep}profiles${sep}`) || normalized.includes(`${sep}node_modules${sep}`);
+}
+
+/**
+ * 一个仓库都没扫到时**必须给出一句话**：看的是哪个目录、为什么这里没有仓库、下一步该怎么办。
+ *
+ * 从前这里只有 `repos: []`，于是"看着像没有仓库、实际是看错了目录"和"真的没有仓库"长得一模一样——
+ * 用户报的故障（宿主进程的 cwd 是 profile 目录）就是这样藏了很久。
+ */
+function emptyScanNote(cwd: string, facts: { enclosing: string | null; listed: boolean }): string {
+  const reasons: string[] = [];
+  const exists = existsSync(cwd);
+  let isDir = false;
+  try {
+    isDir = exists && statSync(cwd).isDirectory();
+  } catch {
+    isDir = false;
+  }
+  if (!exists) reasons.push('这个目录不存在');
+  else if (!isDir) reasons.push('这不是一个目录');
+  else if (!facts.listed) reasons.push('这个目录读不出来（权限？）');
+  else if (!facts.enclosing)
+    reasons.push('它自己不在任何 git 仓库里（向上找过），它下面一层也没有带 .git 的子目录');
+
+  const hostHint = looksLikeHostDir(cwd)
+    ? '这个路径像是**宿主自己的**目录（profile 或某个包的 node_modules），不是会话工作区——多半是调用时没带 cwd、回落到了宿主进程的目录。'
+    : '';
+  const head = `在 ${cwd} 里一个 git 仓库都没找到${reasons.length ? `：${reasons.join('；')}` : ''}。`;
+  return [head, hostHint, '要测哪个工作区就显式传 cwd（默认值是**这次调用所属会话的工作区**）。'].filter(Boolean).join(' ');
+}
+
 /**
  * 扫出工作区里的仓库。
  *
@@ -35,6 +69,8 @@ export async function scanRepos(options: ScanOptions): Promise<ScanResult> {
   const roots = new Set<string>();
   const enclosing = await repoRootOf(options.cwd);
   if (enclosing) roots.add(enclosing);
+  /** 这一层目录列得出来吗（读不动时，空结果的原因不是"这里没有仓库"）。 */
+  let listed = true;
   try {
     for (const entry of readdirSync(options.cwd, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
@@ -43,13 +79,20 @@ export async function scanRepos(options: ScanOptions): Promise<ScanResult> {
       if (existsSync(join(candidate, '.git'))) roots.add(candidate);
     }
   } catch {
-    // 目录读不了不是错误：能列几个列几个。
+    // 目录读不了不是错误：能列几个列几个。为什么一个都没列出来，由下面的 note 说清楚。
+    listed = false;
   }
   const all = [...roots];
   const chosen = all.slice(0, maxRepos);
   // 仓库之间互不依赖：并发跑（带上限），总耗时接近最慢的那个仓库而不是各仓库之和（真发现 f_df50268f）。
   const repos = await mapPool(chosen, GIT_CONCURRENCY, (root) => scanRepo(root, options));
-  return { cwd: options.cwd, repos, skipped: Math.max(0, all.length - chosen.length) };
+  return {
+    cwd: options.cwd,
+    repos,
+    skipped: Math.max(0, all.length - chosen.length),
+    // 空手而归时必须带一句诊断——**空数组不能当成"这里没有仓库"的答案**（见 `parse.ts` 的 `note`）。
+    ...(repos.length ? {} : { note: emptyScanNote(options.cwd, { enclosing, listed }) }),
+  };
 }
 
 /** 一个仓库的摘要。任何一步失败都记成这个仓库的 `error`，不抛。 */

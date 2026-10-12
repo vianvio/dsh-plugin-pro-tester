@@ -6,6 +6,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { hasActiveTasks } from '../domain/run.js';
+import { mergePanelState, stateRequestBody } from './merge-state.js';
 import type { PanelEndpoint } from '../domain/panel-endpoints.js';
 import type { Call, PanelState, RepoScan } from './types.js';
 
@@ -28,13 +29,22 @@ export function useRunState(call: Call, sessionId: string | undefined, initial: 
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const live = useRef(true);
+  /**
+   * 手里这份 run 的版本（宿主给的 `rev`）。**用 ref 不用 state**：轮询带的是"我知道的那个版本"，
+   * 它一变就重建定时器没有意义（1.5 秒一次的重建比省下的还贵）。动作之后 `refresh()` 会立刻问一次，
+   * 那时宿主回的版本自然不一样（run 刚被改过），所以不会因为带了旧版本而漏掉这次改动。
+   */
+  const rev = useRef<string | undefined>(initial?.rev);
 
   const refresh = useCallback(async () => {
     try {
       // **每次轮询都带当前会话 id**：状态是按会话隔离的，不带就会读到别的会话那份。
-      const next = (await call('pro-tester/state', { sessionId })) as PanelState;
+      // 再带上 `rev`（上次那份 run 的版本）：一样的话宿主只回几个轻量字段（"没变，别重发整份"），
+      // 面板这边连重渲染都省了（见 `merge-state.ts`）。
+      const next = (await call('pro-tester/state', stateRequestBody(sessionId, rev.current))) as PanelState;
       if (live.current) {
-        setState(next);
+        rev.current = next.rev ?? rev.current;
+        setState((prev) => mergePanelState(prev, next));
         setError('');
       }
     } catch (failure) {
@@ -83,6 +93,11 @@ export interface ReposState {
   repos: RepoScan[] | null;
   error: string;
   loading: boolean;
+  /**
+   * 宿主对"为什么一个仓库都没有"的诊断（`scanRepos` 的 `note`：看的是哪个目录、为什么空、
+   * 下一步怎么办）。**必须显示出来**——没有它，"看错目录"和"这里真的没有仓库"长得一模一样。
+   */
+  note: string;
   load: () => Promise<void>;
 }
 
@@ -90,17 +105,23 @@ export interface ReposState {
  * 仓库列表：只在"按提交记录"这个模式被打开时才拉（用户不一定用它，不白跑 git）。
  *
  * `initial` 是已知的列表：静态渲染（测试、SSR）不会跑 effect，没有它就只能测到"还没读"。
+ *
+ * 请求里**同时带 `cwd` 与 `sessionId`**：cwd 是面板这边读到的会话工作区，sessionId 让宿主能自己
+ * 再核一遍（`cwdForPanel`）。只带 cwd 时，一旦客户端读不到会话（DSH 0.2.0 删掉了列表快照上的
+ * `current`），宿主就只能回落到进程目录——那正是"读不到 git"那次故障的形状。
  */
-export function useRepos(call: Call, cwd: string | undefined, enabled: boolean, initial: RepoScan[] | null, onError: (message: string) => void): ReposState {
+export function useRepos(call: Call, cwd: string | undefined, sessionId: string | undefined, enabled: boolean, initial: RepoScan[] | null, onError: (message: string) => void): ReposState {
   const [repos, setRepos] = useState<RepoScan[] | null>(initial);
   const [error, setError] = useState('');
+  const [note, setNote] = useState('');
   const [loading, setLoading] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const scan = (await call('pro-tester/repos', { cwd })) as { repos: RepoScan[] };
+      const scan = (await call('pro-tester/repos', { cwd, sessionId })) as { repos: RepoScan[]; note?: string };
       setRepos(scan.repos ?? []);
+      setNote(scan.note ?? '');
       setError('');
     } catch (failure) {
       const message = failure instanceof Error ? failure.message : String(failure);
@@ -109,11 +130,11 @@ export function useRepos(call: Call, cwd: string | undefined, enabled: boolean, 
     } finally {
       setLoading(false);
     }
-  }, [call, cwd, onError]);
+  }, [call, cwd, sessionId, onError]);
 
   useEffect(() => {
     if (enabled && repos === null && !loading) void load();
   }, [enabled, repos, loading, load]);
 
-  return { repos, error, loading, load };
+  return { repos, error, loading, note, load };
 }

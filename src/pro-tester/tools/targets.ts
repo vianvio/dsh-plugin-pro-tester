@@ -5,7 +5,7 @@
  */
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { scanRepos } from '../git/scan.js';
-import { text, type ToolDeps } from './shared.js';
+import { cwdOf, text, type ToolDeps, type ToolExec } from './shared.js';
 
 export function targetsTool(_deps: ToolDeps) {
   return defineTool({
@@ -13,16 +13,21 @@ export function targetsTool(_deps: ToolDeps) {
     description:
       '列出这个工作区里的仓库与可测的提交记录：每个仓库的**未提交改动**、分支、最近的提交。用它来决定"这次测哪一部分"——测的是还没提交的改动、某次提交引入的变更、还是某条分支相对基线的差异，这三者的量级与影响面完全不同。列出来之后再调 tester_run 带上 targets。',
     parameters: {
-      cwd: { type: 'string', description: '从哪个目录找（默认宿主进程的工作目录；一般传当前会话的工作区）。' },
+      cwd: { type: 'string', description: '从哪个目录找（默认这次调用所属会话的工作区；只有想找别处时才显式传）。' },
     },
     output: text,
     isConcurrencySafe: () => true,
-    async execute(args) {
-      const scan = await scanRepos({ cwd: args.cwd?.trim() || process.cwd() });
+    async execute(args, exec: ToolExec) {
+      const { cwd, source } = cwdOf(exec, args.cwd);
+      const scan = await scanRepos({ cwd });
       return JSON.stringify(
         {
           cwd: scan.cwd,
+          // 这个目录是怎么定下来的：找错目录时，模型与用户第一眼就该看见原因（`session` = 会话工作区，
+          // `process` = 没有会话工作区、回落到了宿主进程的目录——那时 `note` 会解释风险）。
+          cwdSource: source,
           skipped: scan.skipped,
+          ...(scan.note ? { note: scan.note } : {}),
           repos: scan.repos.map((repo) => ({
             root: repo.root,
             name: repo.name,

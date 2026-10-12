@@ -7,9 +7,9 @@
  * * paths：目录展开成文件、文件就用它自己；仓库根从最近的 `.git`/`package.json` 往上找；
  * * 都没给：整个仓库（有界），并如实说这是"全仓"而不是某次改动。
  */
-import { existsSync, statSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { findRepoRoot, isSourceFile, listFilesUnder } from './fs.js';
+import { findRepoRoot, isDirectory, isFile, isSourceFile, listFilesUnder } from './fs.js';
 import type { Run } from '../domain/types.js';
 import type { FactScope } from './types.js';
 
@@ -18,7 +18,9 @@ export function scopesOfRun(run: Run, cwd = process.cwd()): FactScope[] {
 
   // 1) 提交记录那条路：每个 target 一个作用域。
   for (const target of run.scope.targets ?? []) {
-    const files = target.files.map((file) => resolve(target.repo, file)).filter((file) => existsSync(file));
+    // **按文件判**（`isFile`）：porcelain 里可能有目录条目（`?? skills/`）或已被删掉的文件——
+    // 目录喂给事实层会读成 EISDIR / 被静默跳过（真发现）。
+    const files = target.files.map((file) => resolve(target.repo, file)).filter((file) => isFile(file));
     if (files.length) scopes.push({ root: target.repo, files, repoRoot: findRepoRoot(target.repo) });
   }
   if (scopes.length) return scopes;
@@ -29,12 +31,7 @@ export function scopesOfRun(run: Run, cwd = process.cwd()): FactScope[] {
     let root: string | undefined = run.scope.repo ? resolve(run.scope.repo) : undefined;
     for (const path of run.scope.paths) {
       const abs = resolve(run.scope.repo ?? cwd, path);
-      let isDir = false;
-      try {
-        isDir = statSync(abs).isDirectory();
-      } catch {
-        continue;
-      }
+      const isDir = isDirectory(abs);
       if (isDir) {
         files.push(...listFilesUnder(abs));
         root = root ?? abs;

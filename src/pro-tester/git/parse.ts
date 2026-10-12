@@ -5,6 +5,7 @@
  * 这里只有类型与纯解析，没有 IO——解析错了（比如把 ` M a.txt` 的路径 trim 成 `.txt`）
  * 会让整个"按提交记录测"从范围开始就是错的，所以它必须能被单测直接钉住。
  */
+import { isArtifactPath } from '../domain/skip-dirs.js';
 
 export interface RepoUncommitted {
   staged: number;
@@ -58,6 +59,13 @@ export interface ScanResult {
   repos: RepoScan[];
   /** 仓库数量超过上限时，被截掉多少。 */
   skipped: number;
+  /**
+   * 一个仓库都没扫到时，**说清楚看的是哪个目录、为什么没找到**。
+   *
+   * 空数组本身不是答案：它把"看错目录"伪装成"这个工作区没有仓库"，用户与模型都会照着这个错结论往下走
+   * （用户报的真实故障：宿主进程的 cwd 是 profile 目录，`repos` 永远是 `[]` 而一切看起来正常）。
+   */
+  note?: string;
 }
 
 /**
@@ -67,7 +75,14 @@ export interface ScanResult {
  * 实测踩过，而且看起来"路径就是有点怪"，不容易发现。
  */
 export function parseStatus(porcelain: string): RepoUncommitted | null {
-  const lines = porcelain.split('\n').filter((line) => line.length > 0);
+  const lines = porcelain
+    .split('\n')
+    .filter((line) => line.length > 0)
+    // 插件自己在被测仓库里落下的东西（`.pro-tester/`、`.probes/`）不是被测代码的改动：
+    // **范围**那一侧早就滤掉了（`targets.ts`），这里不滤就会出现"面板说 3 处改动、范围里只有 1 个
+    // 文件"——同一份 porcelain 读出两种答案（真发现 f_d873668c 的另一半）。判据只有一份
+    // （`domain/skip-dirs.ts` 的 `isArtifactPath`），两边读同一份。
+    .filter((line) => !isArtifactPath(statusPath(line)));
   if (!lines.length) return null;
   let staged = 0;
   let unstaged = 0;

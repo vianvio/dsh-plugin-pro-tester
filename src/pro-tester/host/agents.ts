@@ -15,9 +15,26 @@ import type { Context } from '@deepseek-ai/cordis';
 import { SessionId } from '@deepseek-ai/dsh-session';
 import { readService } from './services.js';
 
-/** 本插件用到的那一小块 agent 形状：投消息 + 当子代理的父代理。 */
+/** 本插件用到的那一小块 agent 形状：投消息 + 当子代理的父代理 + 这个会话的工作区。 */
 export interface AgentSeam {
   inject(message: unknown): void;
+  /**
+   * 这个 agent 的会话。**工作区在 `session.header.cwd`**——那是官方契约，不是我们发明的：
+   * `@deepseek-ai/dsh-tool-bash` 的 `resolveWorkdir` 与 `dsh-tool-fs` 的 `sessionCwd()` 读的都是它，
+   * 工具那条路（`tools/shared.ts` 的 `cwdOf`）读的也是它。面板那条路按会话 id 反查，靠的就是这里。
+   */
+  session?: { header?: { cwd?: unknown } };
+}
+
+/**
+ * 某个 agent 的工作区：`session.header.cwd`（非空字符串才算数，别的类型一律"读不到"）。
+ *
+ * 拿不到就返回 `undefined`——面板那条路（`cwdForPanel`）会退到进程目录，但**来源会一起报出去**，
+ * 让"取不到"变成一句看得见的话，而不是一个看起来正常的错误目录。
+ */
+export function sessionCwdOf(agent: AgentSeam | undefined): string | undefined {
+  const cwd = agent?.session?.header?.cwd;
+  return typeof cwd === 'string' && cwd.trim() ? cwd.trim() : undefined;
 }
 
 export interface AgentsSeam {
@@ -48,4 +65,20 @@ export function liveAgentFor(ctx: Context, sessionId?: string, options: { guessS
   if (exact || !options.guessSoleRoot) return exact;
   const roots = agents.roots?.();
   return roots?.length === 1 ? roots[0] : undefined;
+}
+
+/**
+ * 面板要的那两个"按会话 id 拿活 Agent"的口子，**成对给出**：
+ *
+ * * `resolveParent` —— 派探针的父代理（**不猜**根 agent：猜错就是把探针派到别人的会话上去跑）；
+ * * `sessionCwd` —— 那个会话的工作区（`session.header.cwd`，与 bash/fs 工具读的是同一个字段）。
+ *
+ * 成对给的理由：两个口子必须由**同一个** `liveAgentFor` 决定"谁是这个会话的 agent"，分成两处接线
+ * 迟早会出现"派探针看的是 A、工作区算的是 B"。而 `sessionCwd` 是面板那条路的第二道保险：
+ * 客户端读不到会话时（DSH 0.2.0 删掉了会话列表快照上的 `current`），面板端点靠它才不会掉进
+ * `process.cwd()`（宿主进程目录，一个 git 仓库都没有）。
+ */
+export function panelAgentSeams(ctx: Context): { resolveParent: (sessionId?: string) => AgentSeam | undefined; sessionCwd: (sessionId?: string) => string | undefined } {
+  const agentOf = (sessionId?: string): AgentSeam | undefined => liveAgentFor(ctx, sessionId);
+  return { resolveParent: agentOf, sessionCwd: (sessionId) => sessionCwdOf(agentOf(sessionId)) };
 }

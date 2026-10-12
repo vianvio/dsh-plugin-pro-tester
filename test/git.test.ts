@@ -14,7 +14,7 @@ import { parseStatus } from '../src/pro-tester/git/parse.js';
 import { repoRootOf, scanRepo, scanRepos } from '../src/pro-tester/git/scan.js';
 import { expandTarget, expandTargets, expandSelectionInput, parseSelections } from '../src/pro-tester/git/targets.js';
 import { gitConcurrency, resetGitConcurrencyPeak } from '../src/pro-tester/git/exec.js';
-import { describeTargets } from '../src/pro-tester/domain/run.js';
+import { describeTargets } from '../src/pro-tester/domain/scope.js';
 import { makeRepo } from './helpers/git-repo.js';
 
 test('parseStatus：前两列是状态码，路径不能被 trim 坏（a.txt 不能变成 .txt）', () => {

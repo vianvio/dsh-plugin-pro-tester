@@ -10,9 +10,10 @@
 import { useCallback, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react';
 import { scorecard, severityLabel } from '../domain/finding.js';
 import { checklistStats } from '../domain/checklist.js';
-import { agentWorking, describeScope, latestAttempts } from '../domain/run.js';
+import { agentWorking, latestAttempts } from '../domain/run.js';
+import { describeScope } from '../domain/scope.js';
 import { ALL_DIRECTIONS, DirectionBar } from './direction-bar.js';
-import { PHASES } from '../method/skill.js';
+import { PHASES } from '../domain/run.js';
 import { useRepos, useRunState } from './hooks.js';
 import { PHASE_ORDER } from './labels.js';
 import { PANEL_KEYFRAMES, chip, secondaryButton } from './parts.js';
@@ -72,7 +73,7 @@ export function ProTesterPanel(props: PanelProps) {
     }
     setTimeout(() => setDiag(''), 2000);
   }, [call, sessionId, setError]);
-  const { repos, error: reposError, loading: loadingRepos, load: loadRepos } = useRepos(call, cwd, newMode === 'git', props.repos ?? null, setError);
+  const { repos, error: reposError, loading: loadingRepos, note: reposNote, load: loadRepos } = useRepos(call, cwd, sessionId, newMode === 'git', props.repos ?? null, setError);
 
   const toggleSelection = useCallback((selection: Selection) => {
     setSelections((current) => (current.some((item) => selectionKey(item) === selectionKey(selection)) ? current.filter((item) => selectionKey(item) !== selectionKey(selection)) : [...current, selection]));
@@ -173,6 +174,7 @@ export function ProTesterPanel(props: PanelProps) {
           onToggleDirection={toggleIn(setNewDirections)}
           repos={repos}
           reposError={reposError}
+          reposNote={reposNote}
           loadingRepos={loadingRepos}
           onLoadRepos={() => void loadRepos()}
           selections={selections}
@@ -218,7 +220,8 @@ export function ProTesterPanel(props: PanelProps) {
           <div style={{ display: 'flex', gap: 4, marginTop: 10, flexWrap: 'wrap' }}>
             {tabButton('process', '过程')}
             {tabButton('findings', '发现', checkStats.open + checkStats.unfixed)}
-            {/* 方案页签的数 = 测试方案条数（单测 + 端到端）；一条都没记时不显示徽标。 */}
+            {/* 方案页签的数 = 测试方案条数（单测 + 端到端）；一条都没记时不显示徽标。
+                这一页的功能先清掉（只留 TODO 占位，见 tabs/plan.tsx）：每条发现的「跑用例」才是主入口。 */}
             {tabButton('plan', '方案', run.plan.unit.length + run.plan.e2e.length)}
           </div>
 
@@ -236,7 +239,7 @@ export function ProTesterPanel(props: PanelProps) {
                 onToggle={(id) => setOpenFinding((current) => (current === id ? '' : id))}
               />
             )}
-            {tab === 'plan' && <PlanTab run={run} sessionId={sessionId} busy={busy} error={error} act={act} />}
+            {tab === 'plan' && <PlanTab run={run} />}
           </div>
         </>
       )}
