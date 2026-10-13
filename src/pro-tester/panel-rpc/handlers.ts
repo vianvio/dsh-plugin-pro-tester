@@ -14,7 +14,6 @@ import { expandSelections, cwdForPanel, probeDeps, textOf, type HandlerDeps, typ
 import { recordDispatchFailure, startProbes, type AutoDispatch, type ProbeStartDeps } from '../dispatch/start.js';
 import { verifyChecks } from '../dispatch/verify.js';
 import { governanceHandlers } from './governance-handlers.js';
-import { handleDiagnostics } from './diagnostics.js';
 import { splitStrategies, startRun } from '../dispatch/start-run.js';
 import { fixTargets, verifyTargets } from '../domain/checklist.js';
 import { fixRequestText } from '../domain/fix-request.js';
@@ -231,10 +230,6 @@ export const panelHandlers: Record<PanelEndpoint, PanelHandler> = {
     return { cleared: true, ...(cleaned ? { cleanup: cleaned } : {}) };
   },
 
-  /**
-   * 「诊断」：合成宿主 + 客户端两半的日志报告（读侧实现拆在 `diagnostics.ts`，见那里的注释）。
-   */
-  'pro-tester/diagnostics': handleDiagnostics,
 };
 
 export { PANEL_ENDPOINTS };

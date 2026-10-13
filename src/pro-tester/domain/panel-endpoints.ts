@@ -29,7 +29,6 @@ export const PANEL_ENDPOINTS = [
   'pro-tester/governance',
   'pro-tester/scenario',
   'pro-tester/govern',
-  'pro-tester/diagnostics',
 ] as const;
 
 export type PanelEndpoint = (typeof PANEL_ENDPOINTS)[number];

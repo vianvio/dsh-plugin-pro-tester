@@ -1,5 +1,5 @@
 /**
- * 面板主体：**只读的观察面 + 三个动作**（新建 / 清空 / 刷新）。
+ * 面板主体：**只读的观察面 + 少数动作**（新建 / 复制报告 / 清空）——状态本来就自动轮询，不需要「刷新」。
  *
  * 它不推导任何东西——阶段、任务状态、发现、证据都直接来自 run（`describeScope`、`scorecard`、
  * `compareFindings` 都是 domain 的纯函数）。这样面板与工具、报告看到的永远是同一份事实。
@@ -47,8 +47,6 @@ export function ProTesterPanel(props: PanelProps) {
   const [openFinding, setOpenFinding] = useState('');
   /** 报告不再是页签（内容与发现/方案重复）：留一个「复制报告」用于交付（贴进 PR / 工单）。 */
   const [copied, setCopied] = useState('');
-  /** 「诊断」：把两半的日志合成一份报告复制出来（`pro-tester/diagnostics`，读侧见 utils/diag.ts）。 */
-  const [diag, setDiag] = useState('');
   const copyReport = useCallback(async () => {
     try {
       const value = (await call('pro-tester/report', { sessionId })) as { report: string };
@@ -59,21 +57,6 @@ export function ProTesterPanel(props: PanelProps) {
       setError(failure instanceof Error ? failure.message : String(failure));
     }
     setTimeout(() => setCopied(''), 2000);
-  }, [call, sessionId, setError]);
-  /**
-   * 诊断报告：**客户端那份日志一并上送**（宿主 adopt 去重合并），取回合并后的报告再复制。
-   * consumerId 由客户端自己生成——宿主半没上线时，它是唯一能把现场对起来的 id。
-   */
-  const copyDiagnostics = useCallback(async () => {
-    try {
-      const value = (await call('pro-tester/diagnostics', { sessionId, consumerId: consumerId(), source: 'client', entries: sharedLog('pro-tester-client').list() })) as { report: string };
-      await navigator.clipboard.writeText(value.report);
-      setDiag('已复制诊断');
-    } catch (failure) {
-      setDiag('诊断失败');
-      setError(failure instanceof Error ? failure.message : String(failure));
-    }
-    setTimeout(() => setDiag(''), 2000);
   }, [call, sessionId, setError]);
   const { repos, error: reposError, loading: loadingRepos, note: reposNote, load: loadRepos } = useRepos(call, cwd, sessionId, newMode === 'git', props.repos ?? null, setError);
 
@@ -156,12 +139,6 @@ export function ProTesterPanel(props: PanelProps) {
             {copied || '复制报告'}
           </button>
         )}
-        <button type="button" onClick={() => void copyDiagnostics()} style={{ ...secondaryButton, color: diag === '诊断失败' ? COLORS.bad : COLORS.muted }}>
-          {diag || '诊断'}
-        </button>
-        <button type="button" onClick={() => void refresh()} style={secondaryButton}>
-          刷新
-        </button>
         {run && (
           <button type="button" disabled={busy} onClick={() => void act('pro-tester/clear', { sessionId })} style={secondaryButton}>
             清空

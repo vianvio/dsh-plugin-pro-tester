@@ -101,7 +101,6 @@ test('端点清单只有一份：列出来的每一个都能路由到（且面�
   assert.deepEqual([...PANEL_ENDPOINTS].sort(), [
     'pro-tester/clear',
     'pro-tester/detail',
-    'pro-tester/diagnostics',
     'pro-tester/dismiss',
     'pro-tester/dispatch',
     'pro-tester/fix',

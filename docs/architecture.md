@@ -10,7 +10,7 @@
 ```
 入口      src/index.ts（宿主）              src/client.tsx（浏览器）
 装配      host/            skill + 工具 + RPC 通道
-接口      tools/ 9 个工具   panel-rpc/ 15 个端点        panel/ 浏览器界面
+接口      tools/ 9 个工具   panel-rpc/ 14 个端点        panel/ 浏览器界面
 执行      dispatch/ 并行分派    git/ 只读提交记录
 事实      analysis/ 按策略采集客观事实（规模 / 依赖 / 重复 / 测试面 / 可删减）
 持久化    persistence/ run 的落盘与变更
@@ -166,7 +166,6 @@ src/pro-tester/
     handlers.ts                 端点注册表（按 PanelEndpoint 打字，少一个/多一个都通不过类型检查）+ 会改动 run 的那些实现
     governance-handlers.ts      治理的两个动作端点（场景确认/否决、开始治理）
     read-handlers.ts            读侧四件（state / detail / report / repos）：只读，不碰 run
-    diagnostics.ts              「诊断」端点：客户端日志上送（adopt）+ 合并报告导出
     panel-deps.ts              端点共用的三件：HandlerDeps / PanelHandler 形状（读侧与写侧都从这里取，注册表只是用户之一）+ 会话分派依赖 + 「按提交记录」的选择展开
   panel/
     index.ts                    对外出口：ProTesterPanel / ProTesterToggle
