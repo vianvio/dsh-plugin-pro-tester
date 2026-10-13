@@ -21,6 +21,7 @@
  * 改完立刻落盘）。任务或 run 已经不在了（被清空、被重开了一次测试）就如实记一条日志，然后什么都不做
  * ——绝不把结果写进一份没人管的副本。
  */
+import { taskDisplayName } from '../domain/task-name.js';
 import { pushEvent, settleTask, startTask } from '../persistence/mutations.js';
 import { absorbCheckResult, absorbChildResult, extractText } from './absorb.js';
 import { CHECK_OUTPUT_SCHEMA } from './check.js';
@@ -82,7 +83,8 @@ export async function runOne(deps: DispatchDeps, task: Task, provider: string): 
   try {
     // 复核任务走封闭契约（没有 findings 字段）；探针走发现契约。
     child = await subagents.start(provider, {
-      label: `${deps.run.title} · ${task.label}`.slice(0, 80),
+      // 名字由 domain 的判据给（`未命名的一次测试` 这类占位符不进名字，见 domain/task-name.ts）。
+      label: taskDisplayName(deps.run, task),
       prompt: [{ type: 'text', text: task.prompt }],
       parent: deps.parent,
       signal: deps.signal,

@@ -219,3 +219,30 @@ test('重复候选：只报"窄锚点"与真正的标题撞车，管道模块与
   const dup = overlapGroups([{ id: 'p1', target: 'test/x.test.ts', modules: [], titles: [] }, { id: 'p2', target: 'test/x.test.ts', modules: [], titles: [] }]);
   assert.ok(dup.some((g) => g.why.includes('登记了两次')), '同一份文件登记两次要单独报');
 });
+
+test('子代理的名字要能认出"哪个仓库 + 哪件事"：占位标题不进名字', async () => {
+  const { taskDisplayName, scopeToken } = await import('../src/pro-tester/domain/task-name.js');
+  const { createRun, startTask } = await import('../src/pro-tester/persistence/mutations.js');
+
+  // 没写标题（`start-run.ts` 落的是占位符）→ 用范围：仓库名
+  const auto = createRun('未命名的一次测试', { paths: ['src'], repo: '/Users/vian/projects/agent-mesh' });
+  assert.equal(scopeToken(auto), 'agent-mesh', '范围取仓库名（不是整条路径）');
+  assert.equal(taskDisplayName(auto, { label: '重复代码（含已分叉）' }), 'pro-tester｜agent-mesh · 重复代码（含已分叉）');
+  assert.doesNotMatch(taskDisplayName(auto, { label: '测试缺口' }), /未命名/, '占位符不许出现在名字里');
+
+  // 人写了标题 → 用标题（比自动摘要更准）
+  const named = createRun('换模型之后的上下文交接', { paths: ['src'], repo: '/tmp/agent-mesh' });
+  assert.equal(taskDisplayName(named, { label: '架构：分层与依赖' }), 'pro-tester｜换模型之后的上下文交接 · 架构：分层与依赖');
+
+  // 复核任务：名字里带发现标题（"复核的是哪条"一眼可见）
+  const run = createRun('未命名的一次测试', { paths: [], claim: '会交接上下文', targets: [] });
+  const check = startTask(run, { label: '复核：/health 路由没有鉴权', area: 'a', prompt: 'p', provider: 'spawn', checkOf: 'f1' });
+  assert.match(taskDisplayName(run, check), /^pro-tester｜会交接上下文 · 复核：\/health/);
+
+  // 什么都没有：只剩"这件事"，也不编
+  const bare = createRun('未命名的一次测试', { paths: [], targets: [] });
+  assert.equal(taskDisplayName(bare, { label: '性能：热点' }), 'pro-tester · 性能：热点');
+
+  // 长度收口（子代理列表一行放得下）
+  assert.ok(taskDisplayName(auto, { label: '很长的方向名'.repeat(20) }).length <= 80);
+});
