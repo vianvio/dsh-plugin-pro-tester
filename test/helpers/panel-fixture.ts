@@ -43,3 +43,7 @@ export const renderFindings = (run: Run, extra: Record<string, unknown> = {}) =>
   renderToStaticMarkup(
     createElement(FindingsTab, { run, sessionId: 's_1', busy: false, error: '', act: async () => undefined, openFinding: '', onToggle: () => undefined, ...extra } as never),
   );
+
+/** 空状态的面板：`call` 与已知状态一起给（静态渲染不跑 effect，不喂它就只会显示"读取中…"）。 */
+export const emptyPanelState = { run: null, parallelism: { available: false, providers: [], reason: '宿主没有 subagents 服务' } };
+export const emptyCall = async () => emptyPanelState;

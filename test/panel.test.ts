@@ -18,11 +18,11 @@ import { STRATEGY_IDS } from '../src/pro-tester/domain/strategy.js';
 import { ALL_DIRECTIONS } from '../src/pro-tester/panel/direction-bar.js';
 import { COMMITS_SHOWN, visibleCommits } from '../src/pro-tester/panel/repo-picker.js';
 
-const emptyCall = async () => ({ run: null, parallelism: { available: false, providers: [], reason: '宿主没有 subagents 服务' } });
+// 面板渲染的共用夹具住在 `helpers/panel-fixture.ts`（两个面板渲染文件共用一份，别各写一遍）。
+import { emptyCall, emptyPanelState } from './helpers/panel-fixture.js';
 
 test('面板能渲染：空状态的引导（两种入口都在）', () => {
-  // 空状态也带一份已知状态：静态渲染不跑 effect，不喂它就只能显示"读取中…"。
-  const state = { run: null, parallelism: { available: false, providers: [], reason: '宿主没有 subagents 服务' } };
+  const state = emptyPanelState;
   const html = renderToStaticMarkup(createElement(ProTesterPanel, { call: emptyCall, state } as never));
   assert.match(html, /测试专家/);
   assert.match(html, /还没有测试/);

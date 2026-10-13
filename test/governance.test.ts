@@ -164,6 +164,7 @@ test('探针产出的用例自动进清单（状态"待整合"）：按发现 id
     severity: 'major',
     area: 'retry',
     cause: '循环写成 <=',
+    source: 't_probe',
     evidence: { command: 'node probe.mjs', output: 'broken' },
     case: { code: "test('重试三次', () => { assert.equal(retries(), 3); });", command: 'node --test .pro-tester/x.test.mjs' },
   });
