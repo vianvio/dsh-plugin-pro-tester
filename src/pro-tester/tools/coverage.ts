@@ -19,6 +19,16 @@ import { governanceSummary, governanceVerdicts, normalizeRate, normalizeScenario
 import { loadGovernance, saveGovernance } from '../persistence/governance-store.js';
 import { cwdOf, sessionOf, text, type ToolDeps, type ToolExec } from './shared.js';
 
+/**
+ * 新场景的 id 兜底。
+ *
+ * **不能只用时间戳**：一次调用里记三条场景时，`Date.now()` 在同一毫秒里是同一个值，于是三条拿到同一个
+ * id——面板上"这条要做 / 不需要"会点错行，更新时还会互相覆盖（真 bug，由 `e2e-governance-flow` 抓出来）。
+ * 时间戳 + 进程内自增序号：跨进程也不会撞（时间戳不同），同一毫秒里也不会撞（序号递增）。
+ */
+let scenarioSeq = 0;
+const nextScenarioId = (): string => `sc_${Date.now().toString(36)}_${(scenarioSeq += 1).toString(36)}`;
+
 const SCENARIO_SCHEMA = {
   type: 'object',
   additionalProperties: false,
@@ -77,7 +87,7 @@ export function coverageTool(deps: ToolDeps) {
             updated.push(existing.name);
             continue;
           }
-          const scenario = normalizeScenario({ ...raw, at: Date.now() }, `sc_${Date.now().toString(36)}`) as Scenario | undefined;
+          const scenario = normalizeScenario({ ...raw, at: Date.now() }, nextScenarioId()) as Scenario | undefined;
           if (!scenario) throw new Error('每条场景都要有 name（一句话说清这条业务链路）。');
           current.scenarios.push(scenario);
           added.push(scenario.name);
