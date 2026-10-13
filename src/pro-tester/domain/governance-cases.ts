@@ -45,13 +45,25 @@ export function caseCommandOf(item: { kind: CaseItem['kind']; id: string; target
 }
 
 
+/**
+ * 规整一条用例。
+ *
+ * **两种形态都认**（整合既有测试套件时必须要第二条）：
+ * 1. **治理新增的**：带 `code`，会写到 `.pro-tester/cases/` 下（清单是它的家）；
+ * 2. **仓库里既有的**：只有 `target`（例如 `test/panel-rpc.test.ts`），**不写文件、不被清理动**
+ *    ——整合的第一步就是把"已经在跑的用例"登记进来，而不是把它们抄一份。
+ * 两种都必须有 `purpose`：**说不清目的的用例就是维护负担**（这是清单的门槛）。
+ */
 export function normalizeCaseItem(raw: unknown, fallbackId: string): CaseItem | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const item = raw as Partial<CaseItem>;
   const purpose = typeof item.purpose === 'string' ? item.purpose.trim() : '';
   const code = typeof item.code === 'string' ? item.code : '';
-  if (!purpose || !code.trim()) return undefined;
+  const existing = typeof item.target === 'string' && item.target.trim() !== '';
+  if (!purpose || (!code.trim() && !existing)) return undefined;
   const kind = item.kind === 'e2e' ? 'e2e' : 'unit';
+  /** 治理新增的（要写文件）还是仓库里既有的（只登记）。 */
+  const owned = Boolean(code.trim());
   const status: CaseStatus = item.status === 'kept' || item.status === 'dropped' ? item.status : 'new';
   const id = typeof item.id === 'string' && item.id ? item.id : fallbackId;
   const target = typeof item.target === 'string' && item.target.trim() ? item.target.trim() : caseTargetOf({ kind, id });
@@ -62,6 +74,7 @@ export function normalizeCaseItem(raw: unknown, fallbackId: string): CaseItem | 
     code,
     target,
     status,
+    ...(owned ? {} : { note: [item.note?.trim(), '仓库里既有'].filter(Boolean).join('；') }),
     at: typeof item.at === 'number' ? item.at : 0,
     ...(typeof item.scenarioId === 'string' && item.scenarioId ? { scenarioId: item.scenarioId } : {}),
     ...(typeof item.command === 'string' && item.command.trim() ? { command: item.command.trim() } : {}),

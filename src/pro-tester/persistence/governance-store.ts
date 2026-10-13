@@ -67,8 +67,10 @@ export interface PruneReport {
  */
 export function pruneCases(repo: string, state: GovernanceState): PruneReport {
   const report: PruneReport = { removed: [], errors: [] };
-  const keep = new Set(managedCases(state).map((item) => casePathOf(repo, item)));
-  const dirs = new Set<string>([join(repo, CASES_DIR), ...managedCases(state).map((item) => casePathOf(repo, item)).map((file) => dirname(file))]);
+  const keep = new Set(managedCases(state).filter((item) => (item.code ?? '').trim()).map((item) => casePathOf(repo, item)));
+  // **只扫治理目录**：仓库里既有的测试文件（登记进来的那些）不归这条清理动——删既有测试是人的决定，
+  // 走清单里的"淘汰"与 note，不由一条自动规则代劳。
+  const dirs = new Set<string>([join(repo, CASES_DIR)]);
   for (const dir of dirs) {
     if (!existsSync(dir)) continue;
     for (const entry of readdirSync(dir)) {
@@ -95,6 +97,8 @@ export async function saveGovernance(state: GovernanceState): Promise<PruneRepor
   const repo = state.repo;
   mkdirSync(join(governanceDir(repo), 'cases'), { recursive: true, mode: 0o700 });
   for (const item of managedCases(state)) {
+    // **只写我们拥有的那份**：没有内联代码的条目是"仓库里既有"的测试文件（登记，不动它）。
+    if (!(item.code ?? '').trim()) continue;
     const file = casePathOf(repo, item);
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     // 用例文件带两行出处：这条是干什么的、怎么跑（人 review 时不用回去翻治理 JSON）。

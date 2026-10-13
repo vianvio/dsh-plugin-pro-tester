@@ -63,6 +63,7 @@ src/pro-tester/
   domain/
     types.ts                    Run / Task / Finding / Evidence / Checklist / 上限常量（范围转出 scope.ts、用例转出 case.ts）
     governance-cases.ts         用例清单：一条用例的形状、规整、规范落点、该不该留在项目目录里
+    governance-verdicts.ts      治理的三条达标判词（场景全覆盖 / 端到端 ≥70% / 总覆盖 ≥85%）
     governance.ts               测试方案治理的判据：场景覆盖、缺口、覆盖率目标（70%/85%）、达标判词
     governance-request.ts       「开始治理」投进主对话的任务书（现状 + 目标 + 顺序 + 纪律 + 缺口逐条点名）
     temp-files.ts               中间文件的判据：什么算临时（`.pro-tester/`）、缩写命令怎么认、清理结果怎么说

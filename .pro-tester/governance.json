@@ -1,0 +1,280 @@
+{
+  "repo": "/Users/vian/Documents/projects/dsh-plugins/dsh-plugin-pro-tester",
+  "scenarios": [
+    {
+      "id": "sc_probe",
+      "name": "新建一次测试到探针全部回收",
+      "steps": [
+        "面板「开始执行」建 run",
+        "勾方向（默认全选）",
+        "并行派探针",
+        "结构化交回",
+        "吸收成发现与证据"
+      ],
+      "status": "confirmed",
+      "at": 1791860130028,
+      "expected": "方向条每个方向有状态；每条发现带命令与输出；没跑成的标出来"
+    },
+    {
+      "id": "sc_verify",
+      "name": "一条发现从记录到复核闭环",
+      "steps": [
+        "tester_finding 记录",
+        "派复核",
+        "结论写进清单",
+        "修完复核成已修复",
+        "移除已修复"
+      ],
+      "status": "confirmed",
+      "at": 1791860130028,
+      "expected": "状态如实流转；移除只动清单"
+    },
+    {
+      "id": "sc_fix",
+      "name": "修复工单投进主对话并唤醒",
+      "steps": [
+        "开始修复",
+        "按状态收窄",
+        "生成工单正文",
+        "注入并唤醒"
+      ],
+      "status": "confirmed",
+      "at": 1791860130028,
+      "expected": "主对话收到工单；投不出去如实报错"
+    },
+    {
+      "id": "sc_clear",
+      "name": "清空与收尾清理",
+      "steps": [
+        "批尾自动收尾",
+        "点清空"
+      ],
+      "status": "confirmed",
+      "at": 1791860130028,
+      "expected": "草稿与空目录清掉；批尾保留用例文件；插件自己的 run/证据不动"
+    },
+    {
+      "id": "sc_cwd",
+      "name": "会话与工作区判定",
+      "steps": [
+        "切会话打开面板",
+        "不带 cwd 调工具",
+        "看仓库列表"
+      ],
+      "status": "confirmed",
+      "at": 1791860130028,
+      "expected": "按会话工作区取数与派探针；空手而归带诊断"
+    },
+    {
+      "id": "sc_gov",
+      "name": "测试方案治理闭环",
+      "steps": [
+        "开始治理注入任务书",
+        "记候选场景",
+        "面板逐条确认",
+        "补覆盖",
+        "交覆盖率命令"
+      ],
+      "status": "confirmed",
+      "at": 1791860130028,
+      "expected": "四个数字与判词随记录更新；缺口点名"
+    },
+    {
+      "id": "sc_install",
+      "name": "装上去能用（安装与加载链路）",
+      "steps": [
+        "打包",
+        "热替换",
+        "重启 DSH",
+        "注册 skill+工具+端点"
+      ],
+      "status": "confirmed",
+      "at": 1791860130028,
+      "expected": "面板能打开、新建即开跑"
+    }
+  ],
+  "cases": [
+    {
+      "id": "e2e_full_flow",
+      "kind": "e2e",
+      "purpose": "从面板一次勾选到一份能交付的报告，整条链路真的跑一遍",
+      "code": "",
+      "target": "test/e2e-full-flow.test.ts",
+      "status": "kept",
+      "note": "仓库里既有",
+      "at": 1791860130028,
+      "scenarioId": "sc_probe",
+      "command": "node --import tsx --test test/e2e-full-flow.test.ts"
+    },
+    {
+      "id": "e2e_host_apply",
+      "kind": "e2e",
+      "purpose": "构建产物真能装上去：skill + 九个工具 + 面板通道都注册",
+      "code": "",
+      "target": "test/e2e-host-apply.test.ts",
+      "status": "kept",
+      "note": "仓库里既有",
+      "at": 1791860130028,
+      "scenarioId": "sc_install",
+      "command": "node --import tsx --test test/e2e-host-apply.test.ts"
+    },
+    {
+      "id": "e2e_gov_flow",
+      "kind": "e2e",
+      "purpose": "治理闭环：记场景 → 确认 → 注入任务书 → 补覆盖 → 达标",
+      "code": "",
+      "target": "test/e2e-governance-flow.test.ts",
+      "status": "kept",
+      "note": "仓库里既有",
+      "at": 1791860130028,
+      "scenarioId": "sc_gov",
+      "command": "node --import tsx --test test/e2e-governance-flow.test.ts"
+    },
+    {
+      "id": "verify",
+      "kind": "e2e",
+      "purpose": "点一次「校验完成情况」把待检查项复核到底（分批自动接续）",
+      "code": "",
+      "target": "test/verify.test.ts",
+      "status": "kept",
+      "note": "仓库里既有",
+      "at": 1791860130028,
+      "scenarioId": "sc_verify",
+      "command": "node --import tsx --test test/verify.test.ts"
+    },
+    {
+      "id": "fix_notify",
+      "kind": "e2e",
+      "purpose": "「开始修复」的投递必须能唤醒主对话；投不出去如实拒",
+      "code": "",
+      "target": "test/host-notify.test.ts",
+      "status": "kept",
+      "note": "仓库里既有",
+      "at": 1791860130028,
+      "scenarioId": "sc_fix",
+      "command": "node --import tsx --test test/host-notify.test.ts"
+    },
+    {
+      "id": "temp_clean",
+      "kind": "e2e",
+      "purpose": "收尾清理：批尾清草稿、清空时连用例文件与探针会话一起清",
+      "code": "",
+      "target": "test/temp-clean.test.ts",
+      "status": "kept",
+      "note": "仓库里既有",
+      "at": 1791860130028,
+      "scenarioId": "sc_clear",
+      "command": "node --import tsx --test test/temp-clean.test.ts"
+    },
+    {
+      "id": "tool_cwd",
+      "kind": "e2e",
+      "purpose": "默认目录 = 这次调用所属会话的工作区（不是宿主进程目录）",
+      "code": "",
+      "target": "test/tool-cwd.test.ts",
+      "status": "kept",
+      "note": "仓库里既有",
+      "at": 1791860130028,
+      "scenarioId": "sc_cwd",
+      "command": "node --import tsx --test test/tool-cwd.test.ts"
+    },
+    {
+      "id": "panel_cwd",
+      "kind": "e2e",
+      "purpose": "面板取数按会话工作区（0.2.0 快照形状变化的回归）",
+      "code": "",
+      "target": "test/panel-cwd.test.ts",
+      "status": "kept",
+      "note": "仓库里既有",
+      "at": 1791860130028,
+      "scenarioId": "sc_cwd",
+      "command": "node --import tsx --test test/panel-cwd.test.ts"
+    },
+    {
+      "id": "rpc_contract",
+      "kind": "e2e",
+      "purpose": "面板通道端点契约与两种入口的一致性",
+      "code": "",
+      "target": "test/panel-rpc.test.ts",
+      "status": "kept",
+      "note": "仓库里既有",
+      "at": 1791860130028,
+      "scenarioId": "sc_verify",
+      "command": "node --import tsx --test test/panel-rpc.test.ts"
+    },
+    {
+      "id": "gov_rules",
+      "kind": "unit",
+      "purpose": "治理判据：场景覆盖 / 缺口 / 覆盖率目标 / 达标口径",
+      "code": "",
+      "target": "test/governance.test.ts",
+      "status": "kept",
+      "note": "仓库里既有",
+      "at": 1791860130028,
+      "command": "node --import tsx --test test/governance.test.ts"
+    },
+    {
+      "id": "arch_guards",
+      "kind": "unit",
+      "purpose": "分层与文件预算是机制，不靠自觉",
+      "code": "",
+      "target": "test/architecture.test.ts",
+      "status": "kept",
+      "note": "仓库里既有",
+      "at": 1791860130028,
+      "command": "node --import tsx --test test/architecture.test.ts"
+    },
+    {
+      "id": "arch_docs",
+      "kind": "unit",
+      "purpose": "文档、模块地图与端点/工具张数不许和磁盘打架",
+      "code": "",
+      "target": "test/architecture-docs.test.ts",
+      "status": "kept",
+      "note": "仓库里既有",
+      "at": 1791860130028,
+      "command": "node --import tsx --test test/architecture-docs.test.ts"
+    },
+    {
+      "id": "verdict_source",
+      "kind": "unit",
+      "purpose": "判词的词面只有一份（抓住现象/通过/超时/没跑起来）",
+      "code": "",
+      "target": "test/case-verdict-single-source.test.ts",
+      "status": "kept",
+      "note": "仓库里既有",
+      "at": 1791860130028,
+      "command": "node --import tsx --test test/case-verdict-single-source.test.ts"
+    },
+    {
+      "id": "redaction",
+      "kind": "unit",
+      "purpose": "脱敏只有一套规则（插件侧与 vendored 逐字同步）",
+      "code": "",
+      "target": "test/redaction.test.ts",
+      "status": "kept",
+      "note": "仓库里既有",
+      "at": 1791860130028,
+      "command": "node --import tsx --test test/redaction.test.ts"
+    },
+    {
+      "id": "session_isolation",
+      "kind": "unit",
+      "purpose": "按会话隔离：几个会话同时开着互不串数据",
+      "code": "",
+      "target": "test/session-isolation.test.ts",
+      "status": "kept",
+      "note": "仓库里既有",
+      "at": 1791860130028,
+      "command": "node --import tsx --test test/session-isolation.test.ts"
+    }
+  ],
+  "coverage": {
+    "e2e": 0.7219,
+    "total": 0.8261,
+    "command": "node --import tsx --test --experimental-test-coverage test/*.test.ts",
+    "output": "端到端一套：all files 72.19%（5 个 e2e 文件）；全量 423 个测试：all files 82.61%。两个数各自对应一条命令，逐字见 e2e-governance 与本文。",
+    "at": 1791860130028
+  },
+  "updatedAt": 1791860130028
+}

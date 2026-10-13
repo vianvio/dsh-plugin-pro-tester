@@ -64,6 +64,8 @@ export interface GovernanceState {
 export const EMPTY_GOVERNANCE = (repo: string): GovernanceState => ({ repo, scenarios: [], cases: [], updatedAt: 0 });
 
 /** 老数据 / 半截对象 → 结构化用例（没目的或缺代码的丢掉：清单里不留说不清的条目）。 */
+export { governanceVerdicts, type TargetVerdict } from './governance-verdicts.js';
+
 export const SCENARIO_STATUS_LABEL: Record<ScenarioStatus, string> = {
   proposed: '待确认',
   confirmed: '已确认',
@@ -175,7 +177,16 @@ export interface ScenarioStats {
 export function scenarioStats(state: GovernanceState): ScenarioStats {
   const scenarios = state.scenarios;
   const confirmed = scenarios.filter((item) => item.status === 'confirmed');
-  const covered = confirmed.filter((item) => (item.coveredBy?.length ?? 0) > 0);
+  /**
+   * **覆盖只认用例清单**：某条场景有没有被覆盖，看的是清单里有没有挂到它的用例
+   * （`CaseItem.scenarioId`）——不再在场景上另存一份 `coveredBy`。
+   *
+   * 真事故：两处各存一份时立刻分叉（用例登记进清单了，缺口却还报 7 条）。场景上的 `coveredBy`
+   * 只作为老数据的兼容读法。判据只有这一处，面板、工具、注入主对话的任务书读的都是它。
+   */
+  const coveredIds = new Set(managedCases(state).filter((item) => item.scenarioId).map((item) => item.scenarioId));
+  const isCovered = (item: Scenario): boolean => coveredIds.has(item.id) || (item.coveredBy?.length ?? 0) > 0;
+  const covered = confirmed.filter(isCovered);
   return {
     total: scenarios.length,
     proposed: scenarios.filter((item) => item.status === 'proposed').length,
@@ -183,51 +194,11 @@ export function scenarioStats(state: GovernanceState): ScenarioStats {
     rejected: scenarios.filter((item) => item.status === 'rejected').length,
     covered: covered.length,
     ...(confirmed.length ? { rate: covered.length / confirmed.length } : {}),
-    gaps: confirmed.filter((item) => !(item.coveredBy?.length ?? 0)),
+    gaps: confirmed.filter((item) => !isCovered(item)),
     pending: scenarios.filter((item) => item.status === 'proposed'),
   };
 }
 
-/** 一条目标的达标判词（面板上的 chip 与工具回执共用）。 */
-export interface TargetVerdict {
-  label: string;
-  target?: number;
-  actual?: number;
-  ok: boolean;
-  text: string;
-}
-
-/**
- * 治理的三条判词：场景全覆盖 / e2e 覆盖率 ≥70% / 总覆盖率 ≥85%。
- *
- * "没测"与"没达标"必须分开说：没测是**还没做**（该去跑），没达标是**做完了不够**（该去补）。
- */
-export function governanceVerdicts(state: GovernanceState): { scenario: TargetVerdict; e2e: TargetVerdict; total: TargetVerdict } {
-  const stats = scenarioStats(state);
-  const measured = normalizeMeasurement(state.coverage);
-  // 达标 = **至少有一个已确认的场景**、没有缺口、没有待确认。
-  // "一个场景都没有"不算达标（与"场景覆盖率 100%"是同一类错：空集合不能说已经做到了）。
-  const scenarioOk = stats.confirmed > 0 && stats.gaps.length === 0 && stats.pending.length === 0;
-  const scenarioText = stats.total === 0
-    ? '还没有场景：先设计业务链路，再与用户确认'
-    : scenarioOk
-      ? `已确认 ${stats.confirmed} 个场景全部有覆盖`
-      : [stats.gaps.length ? `还有 ${stats.gaps.length} 个已确认场景没有覆盖` : '', stats.pending.length ? `${stats.pending.length} 个候选还没与用户确认` : '']
-          .filter(Boolean)
-          .join('；') || '还没有确认要做的场景（候选都没定，或者都被标成"不需要"）';
-  const rate = (target: number, actual: number | undefined, what: string): TargetVerdict => {
-    if (actual === undefined) return { label: what, target, ok: false, text: `还没测：跑一次覆盖率，把命令与输出一起交回来（目标 ${percent(target)}）` };
-    const ok = actual >= target;
-    return { label: what, target, actual, ok, text: ok ? `${percent(actual)} ≥ ${percent(target)}` : `${percent(actual)} < ${percent(target)}（还差 ${percent(target - actual)}）` };
-  };
-  return {
-    scenario: { label: '场景全覆盖', ok: scenarioOk, text: scenarioText },
-    e2e: rate(COVERAGE_TARGETS.e2e, measured?.e2e, '端到端覆盖率'),
-    total: rate(COVERAGE_TARGETS.total, measured?.total, '总覆盖率'),
-  };
-}
-
-/** 治理这一页抬头要看的几个数（面板一屏能看完）。 */
 export interface GovernanceSummary {
   scenarioCount: number;
   confirmed: number;
@@ -242,12 +213,13 @@ export function governanceSummary(state: GovernanceState): GovernanceSummary {
   const stats = scenarioStats(state);
   const measured = normalizeMeasurement(state.coverage);
   const cases = managedCases(state);
+  // "能跑"看的是**落点与跑法**：既有测试文件（只登记、无内联代码）照样能跑，不能只数带代码的那些。
   return {
     scenarioCount: stats.total,
     confirmed: stats.confirmed,
     ...(stats.rate === undefined ? {} : { scenarioRate: stats.rate }),
     cases: cases.length,
-    runnableCases: cases.filter(isRunnable).length,
+    runnableCases: cases.filter((item) => (item.target ?? item.code ?? '').trim().length > 0 && (isRunnable(item) || Boolean(item.target))).length,
     ...(measured ? { e2e: measured.e2e, total: measured.total } : {}),
   };
 }
