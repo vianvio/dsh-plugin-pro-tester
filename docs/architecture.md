@@ -10,7 +10,7 @@
 ```
 入口      src/index.ts（宿主）              src/client.tsx（浏览器）
 装配      host/            skill + 工具 + RPC 通道
-接口      tools/ 9 个工具   panel-rpc/ 14 个端点        panel/ 浏览器界面
+接口      tools/ 9 个工具   panel-rpc/ 15 个端点        panel/ 浏览器界面
 执行      dispatch/ 并行分派    git/ 只读提交记录
 事实      analysis/ 按策略采集客观事实（规模 / 依赖 / 重复 / 测试面 / 可删减）
 持久化    persistence/ run 的落盘与变更
@@ -60,6 +60,7 @@ src/pro-tester/
     notify.ts                   把待检查清单投进主对话（agents 服务 + agent.inject）
     case-io.ts                  「跑用例」的 IO 边缘适配器（落盘 + 子进程），由 install 注入 dispatch/run-case
     finding-cases.ts            探针产出的用例自动进治理清单（状态"待整合"；只登记不复制代码）
+    run-control.ts              一次测试的「停止」开关：共享可中止 signal + 子代理句柄登记 + 全部关闭
     temp-clean.ts               收尾清理的 IO：删 `<范围根>/.pro-tester/` 与本次探针的会话记录（判据在 domain/temp-files.ts）
   domain/
     types.ts                    Run / Task / Finding / Evidence / Checklist / 上限常量（范围转出 scope.ts、用例转出 case.ts）
@@ -167,6 +168,7 @@ src/pro-tester/
   panel-rpc/
     router.ts                   端点分发与错误封装（未知端点被拒）；端点清单转出 domain/panel-endpoints
     handlers.ts                 端点注册表（按 PanelEndpoint 打字，少一个/多一个都通不过类型检查）+ 会改动 run 的那些实现
+    run-control-handlers.ts     「停止」端点（探测与校验共用）
     governance-handlers.ts      治理的两个动作端点（场景确认/否决、开始治理）
     read-handlers.ts            读侧四件（state / detail / report / repos）：只读，不碰 run
     panel-deps.ts              端点共用的三件：HandlerDeps / PanelHandler 形状（读侧与写侧都从这里取，注册表只是用户之一）+ 会话分派依赖 + 「按提交记录」的选择展开

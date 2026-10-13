@@ -28,6 +28,9 @@ export interface ToolDeps {
   webRecipe: () => string;
   /** 「交回之前先自校」那段正文（宿主注入；见 `dispatch/seam.ts` 的 `DispatchDeps.contractRecipe`）。 */
   contractRecipe?: (input: { resultPath: string; kind: ContractKind }) => string;
+  /** 共享的取消信号与子代理登记（宿主注入；见 `host/run-control.ts`）。 */
+  signalFor?: (sessionId?: string) => AbortSignal;
+  trackChild?: (sessionId: string | undefined, child: { dispose(): Promise<void> }) => () => void;
   log: (message: string, data?: Record<string, unknown>) => void;
   /** 失败路径的留痕口（宿主接 `diag.warn`；见 `dispatch/seam.ts` 的说明）。没注入就退回 `log`。 */
   logWarn?: (message: string, data?: Record<string, unknown>) => void;

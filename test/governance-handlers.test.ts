@@ -95,3 +95,49 @@ test('tester_coverage：只把状态改成 confirmed，不许把 steps / expecte
   assert.deepEqual(after.steps, ['申请', '到账'], '只改状态：步骤不许被清空');
   assert.equal(after.expected, '钱到账', '验收点也不许被清空');
 });
+
+test('「停止」端点：在跑/排队的任务落成 aborted、子代理全关、回执说清关了几个', async () => {
+  const { RunStore } = await import('../src/pro-tester/persistence/run-store.js');
+  const { scratchPath } = await import('./helpers/scratch.js');
+  const { createRun, startTask, pushEvent } = await import('../src/pro-tester/persistence/mutations.js');
+  const { testWebRecipe } = await import('./helpers/web-recipe.js');
+  const { fakeParent } = await import('./helpers/subagents.js');
+
+  const repo = mkdtempSync(join(tmpdir(), 'stop-repo-'));
+  const store = new RunStore(scratchPath(`stop-${Math.random().toString(36).slice(2)}.json`));
+  const run = createRun('急停', { paths: ['src'], repo });
+  const running = startTask(run, { label: '探针', area: 'a', prompt: 'p', provider: 'spawn', strategy: 'architecture', strategyLabel: '架构' });
+  const queued = startTask(run, { label: '复核', area: 'b', prompt: 'p', provider: 'spawn', checkOf: 'f1' });
+  const done = startTask(run, { label: '早跑完的', area: 'c', prompt: 'p', provider: 'spawn' });
+  done.state = 'ok';
+  running.state = 'running';
+  store.set(run);
+
+  const stoppedSessions: (string | undefined)[] = [];
+  const deps = {
+    storeFor: () => store,
+    subagents: undefined,
+    resolveParent: () => fakeParent(),
+    webRecipe: testWebRecipe,
+    log: () => undefined,
+    logWarn: () => undefined,
+    stopSession: async (sessionId?: string) => {
+      stoppedSessions.push(sessionId);
+      return { children: 2, errors: [] };
+    },
+  };
+  const reply = (await panelHandlers['pro-tester/stop']!({ sessionId: 's-stop', cwd: repo } as never, deps as never)) as { stopped: number; children: number; errors: string[] };
+  assert.deepEqual(stoppedSessions, ['s-stop'], '停止要按**这个会话**执行（别停错人）');
+  assert.equal(reply.children, 2, '回执里带上关了几个子代理');
+  assert.equal(reply.stopped, 2, '在跑 + 排队的两条都要落定');
+  const after = store.current()!;
+  assert.deepEqual(after.tasks.map((task) => task.state), ['aborted', 'aborted', 'ok'], '在跑/排队的 → aborted；已经跑完的不许被动');
+  assert.match(after.tasks[0]!.error ?? '', /用户点了停止/, '状态里写清是谁停的');
+  assert.ok(after.events.some((event) => String(event.message ?? '').includes('停止：2 个')), '时间线上要留一条');
+
+  // 没有接停止开关的宿主：如实说出来，不假装停成功（但任务状态照旧落定，免得面板一直转）。
+  const noStop = { ...deps, stopSession: undefined };
+  const again = (await panelHandlers['pro-tester/stop']!({ sessionId: 's-stop', cwd: repo } as never, noStop as never)) as { errors: string[] };
+  assert.equal(again.errors.length, 1);
+  assert.match(again.errors[0]!, /没接上停止开关/);
+});

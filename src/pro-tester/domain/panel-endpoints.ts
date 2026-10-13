@@ -25,6 +25,7 @@ export const PANEL_ENDPOINTS = [
   'pro-tester/dismiss',
   'pro-tester/verify',
   'pro-tester/fix',
+  'pro-tester/stop',
   'pro-tester/clear',
   'pro-tester/governance',
   'pro-tester/scenario',

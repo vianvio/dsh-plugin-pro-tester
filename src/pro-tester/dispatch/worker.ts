@@ -78,6 +78,7 @@ export async function runOne(deps: DispatchDeps, task: Task, provider: string): 
   if (!subagents) return;
   if (!(await edit(deps, task.id, (_run, live) => void (live.state = 'running')))) return;
   let child: Awaited<ReturnType<NonNullable<DispatchDeps['subagents']>['start']>> | undefined;
+  let untrack: (() => void) | undefined;
   try {
     // 复核任务走封闭契约（没有 findings 字段）；探针走发现契约。
     child = await subagents.start(provider, {
@@ -91,6 +92,8 @@ export async function runOne(deps: DispatchDeps, task: Task, provider: string): 
     // 额度不足这类原因只写在它那边）。
     const childId = String(child.id);
     await edit(deps, task.id, (_run, live) => void (live.childId = childId));
+    // 登记到"停止"开关上：用户点停止时要能把这个子代理**显式关掉**（不只是取消信号）。
+    untrack = deps.trackChild?.(child);
 
     const result = await child.result;
     const text = extractText(result.output);
@@ -133,6 +136,7 @@ export async function runOne(deps: DispatchDeps, task: Task, provider: string): 
     );
   } finally {
     try {
+      untrack?.();
       await child?.dispose();
     } catch (error) {
       // dispose 失败没有补救动作：子代理已经不在我们的控制范围内。但**不能无声吞掉**：

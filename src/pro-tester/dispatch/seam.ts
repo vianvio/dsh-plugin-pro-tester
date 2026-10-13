@@ -88,6 +88,13 @@ export interface DispatchDeps {
    */
   registerCases?: (run: Run, findingIds: readonly string[]) => Promise<{ added: string[]; updated: string[]; errors: string[] }>;
   /**
+   * 登记一个活着的子代理，返回"注销"函数（见 `host/run-control.ts`）。
+   *
+   * 为什么要由 dispatch 层登记：句柄只在 `subagents.start()` 的返回值里，而"停止"要能把它关掉。
+   * 没注入就不登记（测试与嵌入式用法照旧跑；这种情形下"停止"只取消信号）。
+   */
+  trackChild?: (child: { dispose(): Promise<void> }) => () => void;
+  /**
    * 「交回之前先自校」那段正文（宿主注入；见 `analysis/json-contract.ts`）。
    *
    * 传的是**函数**：这次结果写哪个文件、对着哪份 schema 校，都由这一层算好了再交给它渲染

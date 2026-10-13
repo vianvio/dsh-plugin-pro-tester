@@ -33,6 +33,10 @@ export interface ProbeStartDeps {
   cleanup?: (request: CleanupRequest) => Promise<CleanupReport>;
   /** 探针用例进治理清单（宿主注入；见 `seam.ts` 的 `DispatchDeps.registerCases`）。 */
   registerCases?: (run: Run, findingIds: readonly string[]) => Promise<{ added: string[]; updated: string[]; errors: string[] }>;
+  /** 子代理登记（宿主注入；见 `seam.ts` 的 `DispatchDeps.trackChild`）。 */
+  trackChild?: (sessionId: string | undefined, child: { dispose(): Promise<void> }) => () => void;
+  /** 这次分派属于哪个会话（停止开关按会话记）。 */
+  sessionId?: string;
   log?: (message: string, data?: Record<string, unknown>) => void;
   /** 失败路径的留痕口（见 `dispatch/seam.ts` 的 `DispatchDeps.logWarn`）。 */
   logWarn?: (message: string, data?: Record<string, unknown>) => void;
@@ -67,7 +71,10 @@ export async function startProbes(
   input: { strategies?: string[]; tasks?: DispatchTaskInput[]; checks?: string[]; wait?: boolean },
 ): Promise<ProbeStartOutcome> {
   return dispatch(
-    { run, subagents: deps.subagents, parent: deps.parent, signal: deps.signal, webRecipe: deps.webRecipe, contractRecipe: deps.contractRecipe, cleanup: deps.cleanup, registerCases: deps.registerCases, mutate: (change) => deps.store.mutate(change), log: deps.log, logWarn: deps.logWarn },
+    { run, subagents: deps.subagents, parent: deps.parent, signal: deps.signal, webRecipe: deps.webRecipe, contractRecipe: deps.contractRecipe, cleanup: deps.cleanup, registerCases: deps.registerCases,
+    // 会话在这里绑定一次：worker 只认"登记这个句柄"，不知道也不该知道这是哪个会话。
+    ...(deps.trackChild ? { trackChild: (child: { dispose(): Promise<void> }) => deps.trackChild!(deps.sessionId, child) } : {}),
+    mutate: (change) => deps.store.mutate(change), log: deps.log, logWarn: deps.logWarn },
     input,
   );
 }

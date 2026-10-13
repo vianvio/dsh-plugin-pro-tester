@@ -14,6 +14,7 @@ import { agentWorking, latestAttempts } from '../domain/run.js';
 import { describeScope } from '../domain/scope.js';
 import { ALL_DIRECTIONS, DirectionBar } from './direction-bar.js';
 import { PHASES } from '../domain/run.js';
+import { hasActiveTasks } from '../domain/run.js';
 import { useRepos, useRunState } from './hooks.js';
 import { PHASE_ORDER } from './labels.js';
 import { PANEL_KEYFRAMES, chip, secondaryButton } from './parts.js';
@@ -47,6 +48,18 @@ export function ProTesterPanel(props: PanelProps) {
   const [openFinding, setOpenFinding] = useState('');
   /** 报告不再是页签（内容与发现/方案重复）：留一个「复制报告」用于交付（贴进 PR / 工单）。 */
   const [copied, setCopied] = useState('');
+  /** 「停止」的回执（点了之后显示"关了几个"；探测器自己会把状态翻成已中止）。 */
+  const [stopNote, setStopNote] = useState('');
+  const stopRun = useCallback(async () => {
+    try {
+      const reply = (await act('pro-tester/stop', { sessionId })) as { stopped: number; children: number; errors: string[] };
+      setStopNote(`已停 ${reply.stopped}${reply.errors.length ? `（${reply.errors.length} 个没关掉）` : ''}`);
+    } catch (failure) {
+      setStopNote('停止失败');
+      setError(failure instanceof Error ? failure.message : String(failure));
+    }
+    setTimeout(() => setStopNote(''), 3000);
+  }, [act, sessionId, setError]);
   const copyReport = useCallback(async () => {
     try {
       const value = (await call('pro-tester/report', { sessionId })) as { report: string };
@@ -137,6 +150,13 @@ export function ProTesterPanel(props: PanelProps) {
         {run && (
           <button type="button" onClick={() => void copyReport()} style={{ ...secondaryButton, color: copied === '复制失败' ? COLORS.bad : COLORS.muted }}>
             {copied || '复制报告'}
+          </button>
+        )}
+        {/* 「停止」只在**有活干的时候**出现（探测中 / 核验中）：它是急停，不是常驻按钮。
+            探测与校验共用这一颗（宿主把在跑/排队的任务都落成 aborted，并把所有子代理关掉）。 */}
+        {run && hasActiveTasks(run) && (
+          <button type="button" onClick={() => void stopRun()} style={{ ...secondaryButton, color: COLORS.bad }}>
+            {stopNote || '停止'}
           </button>
         )}
         {run && (

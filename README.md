@@ -286,7 +286,7 @@ skill + 这个范围的事实 + 证据纪律 + JSON 输出契约"。
 
 ## 安装与状态
 
-* 插件装进 DSH profile：`dsh plugin --profile <p> add dsh-plugin-pro-tester-0.1.0.tgz`。
+* 插件装进 DSH profile：`dsh plugin --profile <p> add dsh-plugin-pro-tester-0.1.1.tgz`。
 * 一次测试的状态**按会话隔离**：`~/.agent-mesh/pro-tester/runs/<会话 id>.json`（可用 `MESH_PRO_TESTER_HOME`
   覆盖）。面板与工具读的都是**当前会话**那一份——同一个人同时开着几个会话时互不干扰（全局一个文件时，
   A 会话的诊断结论会原封不动出现在 B 会话的面板上）。从旧版升级时，原来的全局 `run.json` 会被

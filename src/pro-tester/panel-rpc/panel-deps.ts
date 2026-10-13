@@ -42,6 +42,10 @@ export interface HandlerDeps {
   cleanup?: (request: CleanupRequest) => Promise<CleanupReport>;
   /** 探针用例进治理清单（宿主注入；见 `DispatchDeps.registerCases`）。 */
   registerCases?: (run: Run, findingIds: readonly string[]) => Promise<{ added: string[]; updated: string[]; errors: string[] }>;
+  /** 共享的取消信号 / 子代理登记 / 停止（宿主注入；见 `host/run-control.ts`）。 */
+  signalFor?: (sessionId?: string) => AbortSignal;
+  trackChild?: (sessionId: string | undefined, child: { dispose(): Promise<void> }) => () => void;
+  stopSession?: (sessionId?: string) => Promise<{ children: number; errors: string[] }>;
   /**
    * 「开始修复」的投递口（宿主装配时注入；没有 agents 服务时为 undefined，面板会如实报错）。
    * `woke`: 投进去之后主对话会不会**立刻开始**（见 `host/notify.ts`：`inject` 不唤醒，`followup` 会）。
@@ -100,6 +104,12 @@ export interface PanelSeams {
   cleanup?: (request: CleanupRequest) => Promise<CleanupReport>;
   /** 探针用例进治理清单（宿主注入；见 `DispatchDeps.registerCases`）。 */
   registerCases?: (run: Run, findingIds: readonly string[]) => Promise<{ added: string[]; updated: string[]; errors: string[] }>;
+  /** 共享的取消信号（宿主注入；见 `host/run-control.ts`）。 */
+  signalFor?: (sessionId?: string) => AbortSignal;
+  /** 子代理登记（宿主注入）。 */
+  trackChild?: (sessionId: string | undefined, child: { dispose(): Promise<void> }) => () => void;
+  /** 「停止」：把所有子代理关掉（宿主注入）。 */
+  stopSession?: (sessionId?: string) => Promise<{ children: number; errors: string[] }>;
   log: (message: string, data?: Record<string, unknown>) => void;
   /** 失败路径的留痕口（见 `dispatch/seam.ts` 的 `DispatchDeps.logWarn`）。 */
   logWarn?: (message: string, data?: Record<string, unknown>) => void;
@@ -151,13 +161,16 @@ export function cwdForPanel(deps: SessionCwdSeam, body: PanelBody): PanelCwd {
  */
 export const probeDeps = (deps: PanelSeams, body: PanelBody): ProbeStartDeps => ({
   store: deps.storeFor(textOf(body, 'sessionId')),
+  sessionId: textOf(body, 'sessionId'),
   subagents: deps.subagents,
   parent: deps.resolveParent?.(textOf(body, 'sessionId')),
-  signal: new AbortController().signal,
+  // 用**这个会话共享的**取消信号：用户点「停止」时它会被 abort，驱动力即取消子代理（见 host/run-control.ts）。
+  signal: deps.signalFor?.(textOf(body, 'sessionId')) ?? new AbortController().signal,
   webRecipe: deps.webRecipe,
   contractRecipe: deps.contractRecipe,
   cleanup: deps.cleanup,
   registerCases: deps.registerCases,
+  trackChild: deps.trackChild,
   log: deps.log,
   logWarn: deps.logWarn,
 });
