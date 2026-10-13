@@ -132,6 +132,11 @@ export function normalizeRun(input: unknown): Run {
   const normalized: Run = {
     ...run,
     title: typeof run.title === 'string' ? run.title : '(没有标题)',
+    // 报告落点：形状不对就当"没记下来"（老 run 里根本没有这个字段）——不抛，丢一份报告的路径不该让
+    // 整次测试读不出来；没有它时行为退回从前（回执里只说"出过报告"，让人用面板的「复制报告」）。
+    reportPath: typeof run.reportPath === 'string' && run.reportPath.trim() ? run.reportPath.trim() : undefined,
+    // 报告抬头那份「生成时间」的来源：形状不对就当没有（渲染侧会退回"现在"这一种口径）。
+    reportWrittenAt: typeof run.reportWrittenAt === 'number' && Number.isFinite(run.reportWrittenAt) ? run.reportWrittenAt : undefined,
     scope: { ...(scope as unknown as Run['scope']), paths: arrayOf<string>(scope.paths, 'scope.paths'), targets: arrayOf<ScopeTarget>(scope.targets, 'scope.targets') },
     tasks: arrayOf<unknown>(input.tasks, 'tasks').map(taskOf),
     findings: arrayOf<unknown>(input.findings, 'findings').map(findingOf),

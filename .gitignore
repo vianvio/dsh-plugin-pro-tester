@@ -11,3 +11,6 @@ dist/
 .probes/
 .pro-tester/results/
 .pro-tester/*.test.mjs
+# 报告：测试里面板那条路会真落盘一份（`<工作区>/.pro-tester/reports/`），是产物，不进版本库。
+# （真实使用中报告落在**被测仓库**里，那份要不要提交归被测仓库自己定。）
+.pro-tester/reports/

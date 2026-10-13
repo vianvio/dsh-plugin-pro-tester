@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import './helpers/scratch.js';
-import { mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fakeHost, invoker, loadBuiltHost } from './helpers/built-host.js';
@@ -44,7 +44,10 @@ test('面板那条真 HTTP 路由走得通：新建 → 读状态 → 出报告'
 
   const invoke = await invoker(route);
 
-  const created = await invoke('pro-tester/new', { title: '从面板开的', paths: ['x'] });
+  // 工作区给临时目录：面板「复制报告」会把报告**真写进** `<工作区>/.pro-tester/reports/`，
+  // 不给它就会写进跑测试的这个仓库（那正是落点判据该被测出来的地方）。
+  const cwd = mkdtempSync(join(tmpdir(), 'built-report-'));
+  const created = await invoke('pro-tester/new', { title: '从面板开的', paths: ['x'], cwd });
   assert.equal(created.status, 200);
   assert.equal(created.result.ok, true, created.result.error?.message ?? '');
   assert.equal(created.result.value.run.title, '从面板开的');
@@ -58,8 +61,15 @@ test('面板那条真 HTTP 路由走得通：新建 → 读状态 → 出报告'
   assert.equal(state.result.value.run.title, '从面板开的');
   assert.equal(state.result.value.parallelism.available, true, '面板要能告诉用户"这台宿主能不能并行"');
 
-  const report = await invoke('pro-tester/report', {});
+  // 面板「复制报告」顺带把报告落盘（同一个落点、同一份内容）：面板据此显示"落在哪"。
+  const report = await invoke('pro-tester/report', { cwd });
   assert.match(report.result.value.report, /从面板开的/);
+  const saved = (report.result.value as { saved?: { path: string; error?: string } }).saved;
+  assert.ok(saved && !saved.error, `报告要真的落盘：${saved?.error ?? '没有 saved 字段'}`);
+  const file = saved!.path;
+  assert.equal(existsSync(file), true, `报告文件不在：${file}`);
+  assert.match(readFileSync(file, 'utf8'), /从面板开的/, '落盘的就是那一份 Markdown');
+  assert.match(file, /\.pro-tester[\\/]reports[\\/]/, '落点是项目目录里的 .pro-tester/reports/（绝对路径）');
 });
 
 /** 线上形状与 DSH 的 rpcFetchHandler 一致：POST 一个 client-request 到那条真路由。 */

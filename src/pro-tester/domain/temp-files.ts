@@ -27,6 +27,14 @@ export interface CleanupRequest {
   probeSessionIds?: string[];
   /** 跑用例落盘的用例文件也一并删（同一个 `.pro-tester/` 命名空间下的 `*.test.mjs`）。 */
   caseFiles?: boolean;
+  /**
+   * 报告也一并删。**只有「清空」用**（这份 run 彻底不要了）：那时整份 `.pro-tester/` 一起清，
+   * 而批次收尾（`caseFiles`）**不许动报告**——报告里的复现命令与结论还指着它。
+   *
+   * 真发现：清空之后回执说"清掉 1 个中间文件"，而 `.pro-tester/reports/` 原样留在用户仓库里
+   * （还挡掉了"空目录一并收掉"那一句），run 已经没了、没有任何东西再引用那份报告。
+   */
+  reportFiles?: boolean;
 }
 
 /** 清理结果：删了什么、多大、哪些没删掉（失败要如实报，不吞）。 */

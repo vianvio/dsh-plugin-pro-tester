@@ -90,6 +90,12 @@ function cleanTempFiles(request: CleanupRequest, report: CleanupReport): void {
       remove(join(root, entry), report, `${TEMP_DIR}/${entry}`);
     }
   }
+  // 报告：**只有「清空」才删**（`reportFiles`）。批次收尾绝不能碰它——报告里的复现命令与结论还指着它，
+  // 而"证据要能照着跑"是硬要求（`docs/design.md` 的收尾清理那一节）。
+  if (request.reportFiles) {
+    const reports = join(root, 'reports');
+    if (existsSync(reports)) remove(reports, report, `${TEMP_DIR}/reports/`);
+  }
   // 空目录一并收掉（自内向外）：`results/` 空了、`.pro-tester/` 也空了，就没有存在意义了——
   // 留一个空目录同样是在别人仓库里留东西（真发现：删完文件后 .pro-tester/results/ 还杵在那儿）。
   for (const dir of [join(root, 'results'), root]) {

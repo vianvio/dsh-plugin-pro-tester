@@ -8,6 +8,9 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { panelDeps as deps } from './helpers/panel-deps.js';
 import { scratchPath } from './helpers/scratch.js';
 import { makeRepo } from './helpers/git-repo.js';
@@ -27,7 +30,7 @@ test('面板端点：读状态、新建、出报告、清空，且都只回数�
   assert.equal((empty.value as { run: unknown }).run, null);
   assert.equal((empty.value as { parallelism: { available: boolean } }).parallelism.available, true);
 
-  const created = await handlePanelEndpoint('pro-tester/new', { title: '面板开的', paths: ['x'] }, d);
+  const created = await handlePanelEndpoint('pro-tester/new', { title: '面板开的', paths: ['x'], cwd: d.cwd }, d);
   assert.equal((created.value as { run: { title: string } }).run.title, '面板开的');
 
   recordFinding(d.store.current()!, {
@@ -65,7 +68,7 @@ test('端点清单只有一份：列出来的每一个都能路由到（且面�
     ['pro-tester/detail', {}],
     ['pro-tester/report', {}],
     ['pro-tester/repos', { cwd: process.cwd() }],
-    ['pro-tester/new', { title: '契约' }],
+    ['pro-tester/new', { title: '契约', cwd: d.cwd }],
     ['pro-tester/dispatch', { strategies: ['architecture'] }],
     // 治理三项：读（按仓库）+ 改场景状态 + 开始治理（没接主对话通道时如实报错，所以这里只验路由）。
     ['pro-tester/governance', { cwd: process.cwd() }],
@@ -119,7 +122,7 @@ test('端点清单只有一份：列出来的每一个都能路由到（且面�
 
 test('待检查项：手动删除只动清单（发现与报告不受影响），可恢复', async () => {
   const d = deps('dismiss');
-  await handlePanelEndpoint('pro-tester/new', { title: '删除' }, d);
+  await handlePanelEndpoint('pro-tester/new', { title: '删除', cwd: d.cwd }, d);
   const { finding } = recordFinding(d.store.current()!, { title: '条目', kind: 'bug', severity: 'major', area: 'a', cause: 'c', source: 'host' });
   await d.store.persist();
 
@@ -177,7 +180,8 @@ test('开始修复：把待检查项投进会话；投不出去就如实报错',
   const sent: { sessionId?: string; text: string }[] = [];
   const d = deps('fix');
   const withNotify = { ...d, notifyMainSession: (sessionId: string | undefined, text: string) => { sent.push({ sessionId, text }); return { ok: true as const }; } };
-  await handlePanelEndpoint('pro-tester/new', { title: '修复' }, withNotify);
+  const fixRepo = mkdtempSync(join(tmpdir(), 'panel-fix-'));
+  await handlePanelEndpoint('pro-tester/new', { title: '修复', cwd: fixRepo }, withNotify);
   const { finding } = recordFinding(d.store.current()!, {
     title: '切换后没有附交接块',
     kind: 'bug',
@@ -194,17 +198,24 @@ test('开始修复：把待检查项投进会话；投不出去就如实报错',
   assert.equal(reply.ok, true, reply.error?.message ?? '');
   assert.equal(sent.length, 1);
   assert.equal(sent[0]!.sessionId, 's_1');
-  assert.match(sent[0]!.text, /切换后没有附交接块/);
-  assert.match(sent[0]!.text, /handoff\.ts:120/);
+  // 正文**不列**条目（连标题与位置都不列）——它只有条数 + 报告路径 + 干什么。
+  assert.match(sent[0]!.text, /有 1 条要处理的条目/);
+  assert.match(sent[0]!.text, /想细报告：\S+\.pro-tester\/reports\//);
+  assert.doesNotMatch(sent[0]!.text, /切换后没有附交接块|handoff\.ts:120/, '细节在报告里，不抄进对话');
   assert.match(sent[0]!.text, /不要自己宣布通过/);
-  // 这条消息是给模型的工单：复核怎么走是用户在面板上的操作，不该塞进模型的任务里；也不用 markdown
-  // （它以纯文本呈现，星号会原样显示出来）。
+  // 给模型的工单：复核怎么走是用户在面板上的操作，不该塞进模型的任务里；也不用 markdown（纯文本呈现）。
   assert.doesNotMatch(sent[0]!.text, /复核由/);
   assert.doesNotMatch(sent[0]!.text, /\*\*/);
-  // 面板要据实显示"投进去之后主对话会不会立刻开始"（`inject` 不唤醒）。
-  assert.deepEqual(reply.value, { injected: true, items: 1, obsolete: 0, woke: true });
+  // 面板要说清"投进去之后会不会立刻开始"（`inject` 不唤醒）与**报告落在哪**：工单的细节全指着那个文件
+  // （落盘失败就不许投，正反两条用例在 `panel-report-save.test.ts`）。
+  const value = reply.value as { injected: boolean; items: number; obsolete: number; woke: boolean; report?: string };
+  assert.deepEqual({ injected: value.injected, items: value.items, obsolete: value.obsolete, woke: value.woke }, { injected: true, items: 1, obsolete: 0, woke: true });
+  assert.match(value.report ?? '', /\.pro-tester\/reports\//, '回执要说清报告落在哪');
+  assert.ok(sent[0]!.text.includes(value.report!), '工单正文里要带着同一个路径');
   const noWake = { ...d, notifyMainSession: () => ({ ok: true as const, woke: false }) };
-  assert.deepEqual((await handlePanelEndpoint('pro-tester/fix', {}, noWake)).value, { injected: true, items: 1, obsolete: 0, woke: false });
+  const second = (await handlePanelEndpoint('pro-tester/fix', {}, noWake)).value as Record<string, unknown>;
+  assert.equal(second.woke, false, '宿主只支持 inject 时如实回报不唤醒（面板据此说清"它不会自己开始"）');
+  assert.match(String(second.report), /\.pro-tester\/reports\//, '第二份回执同样要带报告落点');
 
   // 投递口失败：错误如实冒出来。
   const failing = { ...d, notifyMainSession: () => ({ ok: false as const, reason: '主对话不在内存里' }) };

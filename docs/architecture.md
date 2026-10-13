@@ -31,13 +31,14 @@
 | `analysis/` | `node:*` | domain、method、analysis |
 | `persistence/` | `node:*`、`@deepseek-ai/dsh-atomic-write` | domain、persistence |
 | `git/` | `node:*` | domain、analysis、git |
-| `dispatch/` | 无 | domain、persistence、method、analysis、dispatch |
-| `reporting/` | 无 | domain、method、reporting |
+| `dispatch/` | 无 | domain、persistence、method、analysis、reporting、dispatch |
+| `reporting/` | 无 | domain、method、reporting（纯渲染，谁都依赖它、它谁也不依赖上层） |
 | `tools/` | `@deepseek-ai/dsh-tools` | domain、persistence、git、dispatch、reporting、method、analysis、tools |
 | `panel-rpc/` | 无 | 同上 + panel-rpc |
 | `host/`（含 `src/index.ts`） | `node:*`、`@deepseek-ai/*` | 全部内部层 + utils |
 | `panel/`（含 `src/client.tsx`） | `react`、`react-dom` | domain、method、panel + utils |
 | `utils/`（vendored 共享代码） | `node:*`、`react`、`react-dom` | 仅 utils（不参与业务分层） |
+| `types/`（上游缺类型的垫片） | 无 | 无（纯 `declare module`，谁也不许运行期 import 它） |
 
 两条补充规则：
 
@@ -51,6 +52,8 @@
 ```
 src/index.ts                    宿主入口：inject、加载日志、apply → host/install
 src/client.tsx                  客户端入口：三个挂载点 + RPC 失败翻译
+src/types/
+  @deepseek-ai/dsh-atomic-write/index.d.ts  上游缺 lib/types/index.d.ts 的本地垫片（白名单与删除条件见 test/type-shims.test.ts）
 src/pro-tester/
   host/
     install.ts                  装配：注册 skill、9 个工具、/pro-tester 通道
@@ -60,16 +63,22 @@ src/pro-tester/
     notify.ts                   把待检查清单投进主对话（agents 服务 + agent.inject）
     case-io.ts                  「跑用例」的 IO 边缘适配器（落盘 + 子进程），由 install 注入 dispatch/run-case
     finding-cases.ts            探针产出的用例自动进治理清单（状态"待整合"；只登记不复制代码）
+    resident.ts                 平台侧：起常驻子代理 / 追问 / 收干净（唯一跟平台形状绑在一起的地方）
+    reuse.ts                    续话子代理的名册（TTL/上限）+ 追问 + 等结果文件 + 收干净
+    panel-wiring.ts             面板通道那条路的依赖装配（install.ts 保持只剩接线）
     run-control.ts              一次测试的「停止」开关：共享可中止 signal + 子代理句柄登记 + 全部关闭
     temp-clean.ts               收尾清理的 IO：删 `<范围根>/.pro-tester/` 与本次探针的会话记录（判据在 domain/temp-files.ts）
+    report-io.ts                报告落盘的 IO 边缘适配器（mkdir + writeFile），由 install 注入 tester_report 与面板「复制报告」（路径判据在 domain/report-file.ts）
   domain/
     types.ts                    Run / Task / Finding / Evidence / Checklist / 上限常量（范围转出 scope.ts、用例转出 case.ts）
     governance-cases.ts         用例清单：一条用例的形状、规整、规范落点、该不该留在项目目录里
+    reuse.ts                    什么时候复用同一个子代理（key 即规则）+ 追问正文（逼它面对变化）
     task-name.ts                派出去的子代理叫什么：范围 + 这件事（占位标题"未命名的一次测试"不进名字）
     governance-verdicts.ts      治理的三条达标判词（场景全覆盖 / 端到端 ≥70% / 总覆盖 ≥85%）
     governance.ts               测试方案治理的判据：场景覆盖、缺口、覆盖率目标（70%/85%）、达标判词
     governance-request.ts       「开始治理」投进主对话的任务书（现状 + 目标 + 顺序 + 纪律 + 缺口逐条点名）
     temp-files.ts               中间文件的判据：什么算临时（`.pro-tester/`）、缩写命令怎么认、清理结果怎么说
+    report-file.ts              报告落在哪：`<范围根>/.pro-tester/reports/<run id>.md` + 报告文件的读写契约（IO 在 host/report-io.ts）
     scope.ts                    范围：形状（RunScope / ScopeTarget / TargetSelection）+ 构造（buildScope）+ 说法（describeScope / describeTargets）
     case.ts                     用例的形状（TestCase / CaseRun / CaseOutcome）与规则：什么算能跑、跑过没有、抓住了还是通过了
     evidence.ts                 证据纪律：evidenceLevelOf / isDecisive / isReproducible / clipOutput + 等级文案（已验证 / 仅静态，面板与报告共用）
@@ -77,7 +86,7 @@ src/pro-tester/
     run.ts                      EMPTY_RUN / PHASES / phaseFor / syncPhase / 任务结局与统计 / 方向名（宿主、自定义探针）
     strategy.ts                 策略类型：StrategyId / StrategyText / Strategy
     checklist.ts                待检查清单的判断：排序、状态统计、两个集合（要复核 verifyTargets / 要修复 fixTargets）
-    fix-request.ts              「开始修复」那条消息的正文：谁进工单（消费 fixTargets）、场景已变怎么说明、有上限时先保住谁
+    fix-request.ts              「开始修复」那条消息的正文：谁进工单（消费 fixTargets）、逐条只给索引 + 报告路径、场景已变怎么说明、有上限时先保住谁
     plan.ts                     测试方案的类型与判据（能跑、落到哪、跑过没有）
     redact.ts                   抹掉会进交付物的密钥（与 vendored utils/diag.ts 同规则；test/redaction.test.ts 盯着两边不分叉）
     skip-dirs.ts                往下扫源文件跳过的目录（git 与 analysis 读同一份）
@@ -121,7 +130,8 @@ src/pro-tester/
   persistence/
     home.ts                     状态落在哪：**按会话隔离**（runs/<会话 id>.json；MESH_PRO_TESTER_HOME 可覆盖）
     stores.ts                   会话 → RunStore 的唯一取用口（工具按 exec.agent、面板按 sessionId）
-    mutations.ts                所有对 run 的写入：事件/任务/证据/发现/阶段（转出 events/evict）
+    mutations.ts                所有对 run 的写入：事件/任务/证据/发现/阶段（转出 events/evict）    mutations.ts                所有对 run 的写入：事件/任务/证据/发现/阶段（转出 events/evict）
+    report-state.ts              报告交付在 run 上的状态：`reportPath` / `reportWrittenAt` / `reportAt`（`markReported` 推阶段、`rememberReport` 只记落点）
     events.ts                   时间线事件与环形缓冲上限
     governance-store.ts         按仓库存的治理状态（`governance/<仓库 key>.json`；原子写、读坏当空白）
     evict.ts                    证据上限的驱逐策略：引用跟着清、通知合并（不刷爆事件缓冲）
@@ -147,17 +157,21 @@ src/pro-tester/
     prompt.ts                   探针提示词：范围 + 方向 skill + 事实 + 纪律 + 输出契约
     absorb.ts                   回收子代理结果：证据优先、等级不能被声称抬高；复核结果只写清单
     pool.ts                     并发池、失败隔离、按策略采集事实并归档、复核任务同池（事实按提供方去重）
+    reuse-run.ts                复用分支：命中名册 → 投追问 → 等结果文件；任何一步不成立就新起
     cleanup.ts                  一批跑完之后的收尾清理（删中间文件与探针会话记录，落一条时间线）
     worker.ts                   一条任务的执行；**写 run 一律 deps.mutate + 任务 id**（见下）
     check.ts                    复核任务的封闭契约：提示词 + CHECK_OUTPUT_SCHEMA + 任务展开（结论四种：fixed/unfixed/unclear/obsolete）
     start-run.ts                「新建一次测试」这条用例（工具与面板共用）：范围 → 建 run → 开跑事件
     run-case.ts                 「跑一条发现的用例」这条用例：默认落点/命令、真实执行、证据归档、等级只由真跑推
+    deliver-report.ts           **报告交付的唯一一份编排**（读旧内容 → 渲染 → 写盘 → 记落点/阶段 → 按内容再渲染一次，
+                                 并按路径串行化）；`tester_report` 与面板「复制报告」都只调它，差异只有 advancePhase 一个参数
     verify.ts                   复核分批与自动接续（面板与工具同一条）
     verify-jobs.ts              复核轮次的槽位：只允许一轮、放掉的轮次不许复活
     salvage.ts                  从子代理的自由文本里把契约 JSON 捞回来（驱动没按契约交回时）
     self-check.ts               「先自校」那段正文按任务装配：一任务一个草稿文件、渲染归宿主、没注入也要说
   reporting/
     markdown.ts                 报告渲染（分区 + 汇总 + 主次 + 待检查项 + 附录）
+    receipt.ts                  出报告的**回执**（路径 + 大小 + 分区计数 + 未执行的方向）与面板「复制报告」的落盘：进对话的只有路径，不是报告正文
     blocks.ts                   一条发现/一条证据渲染成 Markdown 块（`redactedEvidence` 是证据文本的唯一出口）
     cluster.ts                  跨方向汇总：按文件聚簇、印证、排序、方向覆盖（未跑的方向也列出）
     status.ts                   给模型的紧凑状态 + 下一步建议
@@ -183,6 +197,7 @@ src/pro-tester/
     direction-bar.tsx / filter-row.tsx / use-detail.ts
     finding-card.tsx / repo-picker.tsx / new-run-form.tsx / direction-picker.tsx / toggle.tsx
     finding-case.tsx            「用例」那一块：状态 chip + 代码块 + 「跑用例」按钮（判据在 domain/case.ts）
+    report-copy.ts             「复制报告」按下去之后按钮说什么（纯判据：落盘成功给落点、失败直说没落盘）
     finding-filters.ts          「发现」页那四行筛选标签的判据：状态（含「清单 / 已移除」）/ 证据 / 类别 / 方向 + 分面计数
     checklist-actions.tsx       「发现」页动作行：三个按钮 + loading + 那颗说明 ⓘ（判据来自 domain）
     help-tip.tsx                说明 ⓘ 点开的**全局弹窗**（遮罩 + 居中对话框；× / 遮罩 / Esc 关闭）
@@ -224,7 +239,7 @@ src/utils/                     从 plugin-shared 复制进来的最小集合（v
     会让"跑完了"变成"永远跑着"——事故与本条规矩见 `docs/design.md` 与 `dispatch/worker.ts`
   → dispatch/absorb.ts（证据优先回收：等级只由证据推）
 出报告
-  → reporting/markdown.ts（分区 + cluster.ts 汇总 + 待检查项）
+  → reporting/markdown.ts（分区 + cluster.ts 汇总 + 待检查项）→ host/report-io.ts 落进 .pro-tester/reports/<run id>.md；回执见 reporting/receipt.ts
 待检查（面板三个动作；工具与面板同一条分派）
   → 「开始修复」：panel-rpc/handlers.ts（集合判据 fixTargets：待检查 + 仍未修复 + 场景已变）
      → domain/fix-request.ts（正文：场景已变那几条带上"场景如何改变" = 复核说明 + 当时的命令）
@@ -272,7 +287,7 @@ src/utils/                     从 plugin-shared 复制进来的最小集合（v
 5. **仓库自包含**——源码不许再引用 `vendor/plugin-shared`；`src/utils/` 下每个文件必须带 `// vendored：` 出处标记
    与 `VENDOR.json` 校验和（`test/vendored.test.ts`：改了副本没更新清单就红）；
 5b. **同一份契约只有一处定义**——面板端点名单（domain/panel-endpoints.ts）、跳过目录（domain/skip-dirs.ts）、
-   面板样式原语、报告/面板的任务结局统计各自只有一份；`host/` 是装配层（直接起进程/落盘只许出现在 `case-io.ts`）；
+   面板样式原语、报告/面板的任务结局统计各自只有一份；`host/` 是装配层（直接起进程/落盘只许出现在边缘适配器 `case-io.ts` / `report-io.ts` / `temp-clean.ts`）；
 6. **分层目录完整**——domain / method / analysis / persistence / git / dispatch / reporting /
    tools / panel-rpc / host / panel 少一个就红；新增一层必须先在规则表里登记。
 

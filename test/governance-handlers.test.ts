@@ -18,6 +18,7 @@ import { fakeParent } from './helpers/subagents.js';
 import { RunStore } from '../src/pro-tester/persistence/run-store.js';
 import { scratchPath } from './helpers/scratch.js';
 import { testWebRecipe } from './helpers/web-recipe.js';
+import { reportFileIo } from './helpers/report-io.js';
 import type { GovernanceState } from '../src/pro-tester/domain/governance.js';
 
 /** 造一份种子治理状态（走真落盘，端点读的就是它）。 */
@@ -82,7 +83,7 @@ test('治理任务书投不出去时：没有通道 / 通道拒绝，都要如�
 test('tester_coverage：只把状态改成 confirmed，不许把 steps / expected 清空', async () => {
   const store = new RunStore(scratchPath(`gov-merge-${Math.random().toString(36).slice(2)}.json`));
   const tools = new Map(
-    goodTesterTools({ storeFor: () => store, subagents: () => undefined, webRecipe: testWebRecipe, log: () => undefined }).map((tool) => [tool.name, tool]),
+    goodTesterTools({ storeFor: () => store, subagents: () => undefined, webRecipe: testWebRecipe, reportFile: reportFileIo, log: () => undefined }).map((tool) => [tool.name, tool]),
   );
   const repo = mkdtempSync(join(tmpdir(), 'gov-merge-repo-'));
   const exec = { agent: { ...fakeParent(), session: { id: 's', header: { cwd: repo } } }, signal: new AbortController().signal } as never;

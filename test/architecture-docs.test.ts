@@ -41,20 +41,23 @@ test('文档与注释不许和磁盘打架：tabs 清单、工具张数', () => 
 });
 
 
-test('host/ 是装配层：直接起子进程/落盘只许在边缘适配器 case-io.ts 里', () => {
+test('host/ 是装配层：直接起子进程/落盘只许在边缘适配器（case-io / report-io / temp-clean）里', () => {
   // 真发现 f_29ae1256：host 从前对"塞什么都不会红"——跑用例（落盘 → spawn bash → 归档证据）
   // 整个用例就长在 host/run-plan.ts 里。现在用例搬到 dispatch/run-case.ts，IO 原语集中在 case-io.ts 注入；
   // 这条守卫把"装配层不该出现的形状"钉住：别的 host 文件里再长出执行/落盘就是用例逻辑回流。
+  //
+  // 边缘适配器是**一份名单**（不是某一个文件）：跑用例的 IO（case-io）、报告落盘的 IO（report-io）、
+  // 收尾清理的 IO（temp-clean）。名单挂在下面那句"host/ 的文件清单是固定的"上——多一个都要先登记。
   const patterns: [RegExp, string][] = [
     [/\b(?:spawn|execFile|execFileSync|execSync|fork)\s*\(/, '直接起子进程'],
     [/\b(?:writeFileSync|writeFile|appendFileSync|appendFile|mkdirSync|mkdtempSync)\s*\(/, '直接落盘'],
   ];
   const hostDir = `${join('pro-tester', 'host')}/`;
-  const edge = `${hostDir}case-io.ts`;
+  const edges = [`${hostDir}case-io.ts`, `${hostDir}report-io.ts`, `${hostDir}temp-clean.ts`];
   const offenders: string[] = [];
   for (const file of sourceFiles()) {
     const rel = relative(SRC, file);
-    if ((!rel.startsWith(hostDir) && rel !== 'index.ts') || rel === edge) continue;
+    if ((!rel.startsWith(hostDir) && rel !== 'index.ts') || edges.includes(rel)) continue;
     stripComments(readFileSync(file, 'utf8'))
       .split('\n')
       .forEach((line, index) => {
@@ -63,7 +66,7 @@ test('host/ 是装配层：直接起子进程/落盘只许在边缘适配器 cas
         }
       });
   }
-  assert.deepEqual(offenders, [], `用例住在 dispatch/；host/ 只做装配与注入（IO 边缘适配器只有 case-io.ts）：\n${offenders.join('\n')}`);
+  assert.deepEqual(offenders, [], `用例/落盘的逻辑住在 dispatch/ 或 reporting/；host/ 只做装配与注入（IO 边缘适配器：${edges.map((edge) => edge.split('/').pop()).join(' / ')}）：\n${offenders.join('\n')}`);
 
   // 只查"直接执行/落盘"还不够：把移走的用例本体（io 注入式编排：默认命令、超时语义、证据归档）
   // 整份放回 host/run-plan.ts，形状守卫是绿的（复核实测）。所以再钉两条**结构**规则：
@@ -71,8 +74,8 @@ test('host/ 是装配层：直接起子进程/落盘只许在边缘适配器 cas
   //   · 单个装配文件有行数上限——把用例塞进已有文件会顶破它。
   const HOST_MAX_LINES = 140;
   const hostAbs = join(SRC, 'pro-tester', 'host');
-  // temp-clean.ts 与 case-io.ts 同类：都是"要碰磁盘的边缘适配器"，所以登记进来（逻辑在 dispatch/cleanup.ts）。
-  const allowed = ['agents.ts', 'case-io.ts', 'diagnostics.ts', 'finding-cases.ts', 'install.ts', 'notify.ts', 'services.ts', 'run-control.ts', 'temp-clean.ts'];
+  // report-io.ts 与 case-io.ts 同类：都是"要碰磁盘的边缘适配器"，所以登记进来（路径判据在 domain/report-file.ts）。
+  const allowed = ['agents.ts', 'case-io.ts', 'diagnostics.ts', 'finding-cases.ts', 'install.ts', 'notify.ts', 'report-io.ts', 'services.ts', 'panel-wiring.ts', 'resident.ts', 'reuse.ts', 'run-control.ts', 'temp-clean.ts'];
   const present = readdirSync(hostAbs)
     .filter((file) => /\.tsx?$/.test(file))
     .sort();

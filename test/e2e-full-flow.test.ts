@@ -10,6 +10,7 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { existsSync, readFileSync } from 'node:fs';
 import { scratchPath } from './helpers/scratch.js';
 import { makeRepo } from './helpers/git-repo.js';
 import { fakeParent, fakeSubagents, findingsPayload } from './helpers/subagents.js';
@@ -17,6 +18,7 @@ import { RunStore } from '../src/pro-tester/persistence/run-store.js';
 import { handlePanelEndpoint } from '../src/pro-tester/panel-rpc/router.js';
 import { goodTesterTools } from '../src/pro-tester/tools/index.js';
 import { testWebRecipe } from './helpers/web-recipe.js';
+import { reportFileIo } from './helpers/report-io.js';
 
 test('端到端：面板选提交记录 → 并行探针 → 回收证据 → 方案 → 报告', async () => {
   // 真仓库：一次提交 + 一处未提交改动 + 一个未跟踪文件
@@ -30,7 +32,7 @@ test('端到端：面板选提交记录 → 并行探针 → 回收证据 → �
   const fake = fakeSubagents(({ label }) => ({ structured: findingsPayload(label, 'a.txt:1') }));
   // 工具要的是"现取提供方"的函数（宿主可能没有子代理服务）；面板端点要的是当下的提供方 +
   // 这次测试挂靠的父代理（真宿主给的是那个会话的活 Agent）。
-  const toolsDeps = { storeFor: () => store, subagents: () => fake.seam, webRecipe: testWebRecipe, log: () => undefined };
+  const toolsDeps = { storeFor: () => store, subagents: () => fake.seam, webRecipe: testWebRecipe, reportFile: reportFileIo, log: () => undefined };
   const panelDeps = { store, storeFor: () => store, subagents: fake.seam, log: () => undefined, webRecipe: testWebRecipe, resolveParent: () => fakeParent() };
   const tools = new Map(goodTesterTools(toolsDeps).map((tool) => [tool.name, tool]));
   // 工具从 `exec.agent.session.id` 认会话：这里给一个稳定的会话 id，与面板那条路对得上。
@@ -69,12 +71,17 @@ test('端到端：面板选提交记录 → 并行探针 → 回收证据 → �
     unit: [{ title: '断言未提交改动被覆盖', code: "test('未提交改动', () => { assert.ok(true); });" }],
     e2e: [{ title: '真机跑一次未提交改动的路径', code: "test('真链路', async () => { assert.equal(await realPath(), 'ok'); });" }],
   });
-  const report = await call('tester_report');
+  const receipt = await call('tester_report');
 
   // —— 交付物断言 ——
   const current = store.current()!;
   assert.equal(current.phase, 'done', '出过报告 → 流程走完（不再停在"并行分派"）');
   assert.ok(current.reportAt);
+  // 报告**必须真落进那个文件**：回执里给的路径是交付物的唯一凭据（读不到就等于这次没交出去）。
+  assert.ok(current.reportPath, '报告落在哪要记在 run 上');
+  assert.equal(existsSync(current.reportPath!), true, `报告文件不存在：${current.reportPath}`);
+  assert.match(current.reportPath!, /\.pro-tester\/reports\//, '落点是项目目录里的 .pro-tester/reports/');
+  assert.match(receipt, /\.pro-tester\/reports\//, '回执要给出那个路径');
   // 两个探针：新建时自动开跑的那个方向探针 + 工具派的那个自定义探针。
   assert.deepEqual(current.tasks.map((task) => task.strategy ?? '(自定义)'), ['test-gap', '(自定义)']);
   assert.equal(current.tasks.every((task) => task.findingIds.length === 2), true, '两条发现都要归到跑出它的那个探针头上');
@@ -84,7 +91,8 @@ test('端到端：面板选提交记录 → 并行探针 → 回收证据 → �
   assert.equal(verified.length, 3, '两个探针各一条 + 宿主一条');
   assert.equal(staticOnes.length, 3, '两个探针各一条 + 宿主一条');
 
-  // 范围说得出出处（范围必须有来源）。
+  // 范围说得出出处（范围必须有来源）。**看的是落盘那一份报告**：进对话的只有回执 + 路径。
+  const report = readFileSync(current.reportPath!, 'utf8');
   assert.match(report, /- 范围：未提交改动（2 个文件）/);
   assert.doesNotMatch(report, /范围：（未指定）/);
   // 分区：能复现的与怀疑不能混。
@@ -99,6 +107,11 @@ test('端到端：面板选提交记录 → 并行探针 → 回收证据 → �
   // 证据附录：命令可复算。
   assert.match(report, /## [^、]+、证据附录/);
   assert.match(report, /echo .*改动文件/);
+  // **回执才是模型读到的东西**：路径 + 分区计数，且不含任何一条发现的标题（否则又等于贴了一份小报告）。
+  assert.match(receipt, /报告写完了/);
+  assert.match(receipt, /\.pro-tester\/reports\//);
+  assert.match(receipt, /一、可复现的问题：3 条；二、未验证的怀疑：3 条/);
+  assert.doesNotMatch(receipt, /宿主看到的实现错误/);
 
   // 面板读回的是同一份事实：状态、详情都能对上。
   const state = await handlePanelEndpoint('pro-tester/state', {}, panelDeps);

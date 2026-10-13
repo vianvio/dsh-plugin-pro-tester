@@ -67,6 +67,7 @@ export function dispatchTool(deps: ToolDeps) {
           // 会话在这里带上：工具那条路的探针同样要能被「停止」关掉。
           // 直接调 `dispatch` 时给的是 DispatchDeps（会话已绑定）：在这里把会话带上。
           ...(deps.trackChild ? { trackChild: (child: { dispose(): Promise<void> }) => deps.trackChild!(sessionOf(exec), child) } : {}),
+          ...(deps.reuse ? { reuse: deps.reuse } : {}),
           webRecipe: deps.webRecipe,
           contractRecipe: deps.contractRecipe,
           logWarn: deps.logWarn,

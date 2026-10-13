@@ -1,22 +1,20 @@
 /**
- * 「开始修复」要投出去的清单：**待检查 + 仍未修复 + 场景已变**，而且"场景已变"的那几条必须带上
- * **场景怎么变的**（复核说明 + 当初跑的命令）。
+ * 「开始修复」要投出去的清单：**只给条数与报告路径，一行条目都不列**，而且那条路径必须真实存在。
  *
- * 用户拍的口径：复核发现"场景已变"的条目，开始修复时也要一起发送，并且带上场景如何改变的具体说明。
- * 从前那条路把它们整个丢掉了（`fixRequestText` 只筛 `open | unfixed`），于是"判据搬了家"和"问题没了"
- * 在工单上长得一模一样——它们连一句说明都没进过主对话。
+ * 两轮真反馈把这条消息削到现在的形状：
  *
- * 这里钉三层：domain 的集合判据（`fixTargets`）、工单正文（`domain/fix-request.ts` 的 `fixRequestText`
- * 与上限取法 `capFixes`）、宿主端点（`pro-tester/fix` 真投一次，回话里的条数与正文都对得上）。
+ * 1. 先是"把所有诊断出的问题都插入对话，上下文过长还会被截断"——从前它逐条铺开位置/根因/复现/期望/实际；
+ * 2. 改成"索引 + 路径"之后**仍然不够**：用户要的是只有路径（"59 条要处理的条目，想细报告：【路径】"）。
  *
- * 正文原来住在 `domain/checklist.ts`，它自己写过一份 `open | unfixed` 的筛选——**判据在家门口被抄了
- * 第二份**，所以那边再也没有正文代码（拆分理由见 `test/domain.test.ts` 的测试名与 `domain/fix-request.ts` 顶部）。
+ * 所以这一层钉的是：**判据只有 `fixTargets` 一份**（待检查 + 仍未修复 + 场景已变）、**正文里没有条目、
+ * 没有根因复现**、**报的是真条数**、**路径是落盘之后的那一个**（由端点先把报告交付出去保证）。
+ * 逐条的细节在报告里——它由 `tester_report` / 端点用同一个 `deliverReport` 落盘。
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EMPTY_RUN } from '../src/pro-tester/domain/run.js';
 import { fixTargets } from '../src/pro-tester/domain/checklist.js';
-import { capFixes, fixRequestText } from '../src/pro-tester/domain/fix-request.js';
+import { fixRequestText } from '../src/pro-tester/domain/fix-request.js';
 import { handlePanelEndpoint } from '../src/pro-tester/panel-rpc/router.js';
 import { recordEvidence, recordFinding } from '../src/pro-tester/persistence/mutations.js';
 import { panelDeps, type PanelTestDeps } from './helpers/panel-deps.js';
@@ -44,6 +42,7 @@ const finding = (patch: Partial<Finding>): Finding => ({
  */
 function runWithEveryStatus(): Run {
   const run = EMPTY_RUN('run_fix', '开始修复的口径', { paths: [] });
+  run.reportPath = '/repo/.pro-tester/reports/run_fix.md';
   run.findings.push(
     finding({ id: 'f_open', title: '还没验的', severity: 'major' }),
     finding({ id: 'f_unfixed', title: '验过还在的', severity: 'major' }),
@@ -70,42 +69,37 @@ test('要投出去的集合 = 待检查 + 仍未修复 + 场景已变；已修�
   assert.equal(fixTargets(run).some((item) => item.finding.id === 'f_gone'), false, '手动移除过的不再投（清单上已经没有了）');
 });
 
-test('场景已变的条目进工单，并带上"场景如何改变"的说明与当初那几条命令', () => {
+test('工单正文 = 条数 + 报告路径 + 干什么：**一行条目都不列**', () => {
   const text = fixRequestText(runWithEveryStatus());
-  assert.match(text, /3 条要处理的条目/);
-  assert.match(text, /其中 1 条已复核为「场景已变」/);
-  assert.match(text, /原判据不在了的（复核结论：场景已变）/, '标题后要标出复核结论——工单里能一眼看出哪几条是"验过一遍"的');
-  assert.match(text, /场景如何改变：handoff\.ts 已经拆掉了：交接块改成 session-handoff\.ts 的 buildHandoff\(\)/, '说明原样带上：修的人据此按新场景判断');
-  assert.match(text, /复核依据（当时的命令）：grep -n "attachHandoff" src\/handoff\.ts/, '凭什么说它变了也要带上');
-  assert.match(text, /原判据\/位置已经不在了：按上面的新场景重新判断[\s\S]*就按新位置修，不在就说明依据/, '要说清这批该怎么处理');
-  assert.match(text, /验过还在的（复核结论：仍未修复）/, '仍未修复的也标结论');
-  assert.doesNotMatch(text, /已经修好的/, '已修复的不再打扰');
-  assert.doesNotMatch(text, /复核没拿准的/, '说不清的不投：它什么都没证明，投出去等于把"没验成"当成工单');
-  assert.doesNotMatch(text, /还没验的（复核结论/, '待检查的没有复核结论可标');
-});
-
-test('仍要照旧说清"干什么、别自吹"：仍未修复的在正文里、已修复的不再打扰（原来在 domain.test.ts）', () => {
-  const text = fixRequestText(runWithEveryStatus());
-  assert.match(text, /3 条要处理的条目/, '待检查 + 仍未修复 + 场景已变（说不清那条不投）');
-  assert.match(text, /还没验的/);
-  assert.match(text, /不要自己宣布通过/);
-  // 修复阶段的新纪律：多条问题可能共享同一个改动点——先归组、共享点只改一次，并说清覆盖/牵连了哪几条。
+  // 抬头：条数（真数）与报告路径（细节的唯一出处）。
+  assert.match(text, /有 3 条要处理的条目（其中 1 条已复核为「场景已变」）/);
+  assert.match(text, /想细报告：\/repo\/\.pro-tester\/reports\/run_fix\.md/);
+  // 正文里**没有**任何一条的标题 / 位置 / 根因 / 复现——那正是"贴原文"的形状。
+  assert.doesNotMatch(text, /还没验的|验过还在的|原判据不在了的/, '标题一条都不列');
+  assert.doesNotMatch(text, /src\/handoff\.ts:120/, '位置不列');
+  assert.doesNotMatch(text, /根因：|复现：|场景如何改变：/, '根因 / 复现 / 场景说明都在报告里');
+  // 「干什么」照旧：逐条修 + 先归组 + 别自吹。
+  assert.match(text, /请逐条修复。/);
   assert.match(text, /共享同一个改动点[\s\S]*覆盖（或牵连）了哪几条/);
-
-  const allFixed = runWithEveryStatus();
-  allFixed.checklist = { results: { ...allFixed.checklist!.results, f_unfixed: { status: 'fixed', at: 2 }, f_gone: { status: 'fixed', at: 3 } } };
-  assert.match(fixRequestText(allFixed), /1 条要处理的条目/, '复核成已修复的不再打扰（剩下那条仍是待检查）');
+  assert.match(text, /修完不要自己宣布通过。/);
+  // 体积：这条路存在的理由就是它小。
+  assert.ok(text.length < 400, `工单要短（实际 ${text.length} 字符）——它每点一次就进一笔对话`);
 });
 
-test('复核那次的说明缺失时如实说缺，不替它编一句（更早的结论可能没写 note）', () => {
+test('还没出过报告时如实说"先落一份"，不编一个路径出来', () => {
   const run = runWithEveryStatus();
-  run.checklist!.results!.f_gone = { status: 'obsolete', at: 11 };
-  const text = fixRequestText(run);
-  assert.match(text, /场景如何改变：那条复核没写说明/);
-  assert.match(text, /原判据不在了的/, '条目本身照旧要投出去');
+  run.reportPath = undefined;
+  assert.match(fixRequestText(run), /还没出过报告——先 `tester_report` 落一份/);
 });
 
-test('宿主端点真投一次：回话说几条、正文里就有那几条（含场景已变那条的说明）', async () => {
+test('复核成已修复 / 说不清的不打扰：条数只数该修的那批', () => {
+  const run = runWithEveryStatus();
+  assert.match(fixRequestText(run), /有 3 条要处理的条目/);
+  run.checklist = { results: { ...run.checklist!.results, f_unfixed: { status: 'fixed', at: 2 }, f_gone: { status: 'fixed', at: 3 } } };
+  assert.match(fixRequestText(run), /有 1 条要处理的条目/, '剩下那条仍是待检查');
+});
+
+test('宿主端点真投一次：先把报告落盘，投出去的正文带着那个路径', async () => {
   const d = panelDeps('fix-obsolete');
   const run = runWithEveryStatus();
   d.store.set(run);
@@ -118,12 +112,17 @@ test('宿主端点真投一次：回话说几条、正文里就有那几条（�
     },
   };
 
-  const reply = (await handlePanelEndpoint('pro-tester/fix', { sessionId: 's_1' }, withNotify)) as unknown as { ok: boolean; value?: { items?: number; obsolete?: number; woke?: boolean } };
+  // 端点会把 run 的范围根指到临时仓库（`runWithEveryStatus` 没有 repo，落盘会落在夹具的工作区里）——
+  // 这里只断言"投出去的那条正文与 run 上记的落点是同一个"。
+  const reply = (await handlePanelEndpoint('pro-tester/fix', { sessionId: 's_1', cwd: d.cwd }, withNotify)) as unknown as { ok: boolean; value?: { items?: number; obsolete?: number; report?: string; woke?: boolean } };
   assert.equal(reply.ok, true);
   assert.equal(reply.value?.items, 3, '回话里的条数就是真投出去的条数');
   assert.equal(reply.value?.obsolete, 1, '回话里单独说清其中几条是"场景已变"');
   assert.equal(sent.length, 1);
-  assert.match(sent[0]!, /场景如何改变：handoff\.ts 已经拆掉了/);
+  assert.ok(reply.value?.report, '回执要给报告落点');
+  assert.ok(sent[0]!.includes(`想细报告：${reply.value!.report}`), `正文里的路径要与回执逐字一致（回执 ${reply.value!.report}）`);
+  assert.ok(reply.value!.report!.startsWith('/'), '给的是绝对路径：消费者在别的 cwd 下干活，相对路径打不开');
+  assert.equal(sent[0], fixRequestText(d.store.current()!), '投出去的正文与"此刻的 run"一致（含刚刚补上的落点）');
   assert.match(sent[0]!, /修完不要自己宣布通过/, '工单的收尾纪律照旧');
 });
 
@@ -134,10 +133,10 @@ test('只剩"场景已变"的条目时也能投（从前这一刻按钮是灰的
   run.checklist = { results: { f_gone: { status: 'obsolete' as CheckStatus, at: 1, note: '文件被删了' } } };
   d.store.set(run);
   const sent: string[] = [];
-  const reply = (await handlePanelEndpoint('pro-tester/fix', {}, { ...d, notifyMainSession: (_id, text) => { sent.push(text); return { ok: true }; } })) as unknown as { ok: boolean; value?: { items?: number } };
+  const reply = (await handlePanelEndpoint('pro-tester/fix', { cwd: d.cwd }, { ...d, notifyMainSession: (_id: string | undefined, text: string) => { sent.push(text); return { ok: true }; } })) as unknown as { ok: boolean; value?: { items?: number } };
   assert.equal(reply.ok, true, '没有"待检查 + 仍未修复"时，场景已变的那条照样值得投');
   assert.equal(reply.value?.items, 1);
-  assert.match(sent[0]!, /场景如何改变：文件被删了/);
+  assert.match(sent[0]!, /有 1 条要处理的条目（其中 1 条已复核为「场景已变」）/);
 });
 
 test('清单上只剩已修复 / 说不清时如实拒，不投一条空工单', async () => {
@@ -146,47 +145,27 @@ test('清单上只剩已修复 / 说不清时如实拒，不投一条空工单',
   run.findings.push(finding({ id: 'f_fixed' }), finding({ id: 'f_unclear' }));
   run.checklist = { results: { f_fixed: { status: 'fixed', at: 1 }, f_unclear: { status: 'unclear', at: 2 } } };
   d.store.set(run);
-  const reply = await handlePanelEndpoint('pro-tester/fix', {}, { ...d, notifyMainSession: () => ({ ok: true }) });
+  const reply = await handlePanelEndpoint('pro-tester/fix', { cwd: d.cwd }, { ...d, notifyMainSession: () => ({ ok: true }) });
   assert.equal(reply.ok, false);
   assert.match(reply.error?.message ?? '', /没有要处理的条目/);
 });
 
-test('记录用的证据命令取自复核结果指向的那几条（不是那条发现当时的证据）', () => {
-  const run = runWithEveryStatus();
-  const oldEvidence = recordEvidence(run, { command: '旧的复现命令', output: 'x', exitCode: 0, source: 'host' });
-  run.findings[2]!.evidenceIds = [oldEvidence.id];
-  const text = fixRequestText(run);
-  assert.match(text, /grep -n "attachHandoff"/, '带的是复核那次跑的命令');
-  assert.doesNotMatch(text, /旧的就成了依据/, '不许拿旧证据充当复核依据');
-});
-
-test('工单正文只消费 fixTargets，自己手里根本没有"整份清单"可筛（这就是它当初漏掉"场景已变"的机制）', () => {
+test('工单正文只消费 fixTargets；它连标题都不列，所以不存在"裁掉了谁"', () => {
   const source = stripComments(sourceText('pro-tester/domain/fix-request.ts'));
   assert.match(source, /const items = fixTargets\(run\);/, '投出去的那批只有一个来源');
-  assert.doesNotMatch(source, /checklistOf|verifyTargets/, '正文这一层看不见整份清单——想自己再筛一份都没有原料（判据的家只有 checklist.ts）');
+  assert.doesNotMatch(source, /checklistOf|verifyTargets/, '正文这一层看不见整份清单');
+  // 没有上限、没有裁剪：条数只用来说"有几条"，不决定列哪几条。
+  assert.doesNotMatch(source, /capFixes|limit/, '列表没了，裁剪判据也就不该还在');
 });
 
-test('条数超过上限时，"场景已变"的不许被裁掉（它常常排在后面，被裁就等于又变回"一句话都没说清"）', () => {
-  const run = EMPTY_RUN('run_long', '四十三条的长清单', { paths: [] });
-  const ids: string[] = [];
-  for (let i = 0; i < 43; i += 1) {
-    const item = finding({ id: `f_${i}`, title: `第 ${i} 条`, severity: i === 0 ? 'blocker' : 'nit' });
-    run.findings.push(item);
-    ids.push(item.id);
-  }
-  // 排最后的那条是"场景已变"（严重度最低 → 按 compareFindings 排到第 43 位，正是会被裁掉的位置）。
-  run.checklist = { results: { [ids[42]!]: { status: 'obsolete', at: 5, note: '原判据所在的文件已经拆开了' } } };
-
-  const capped = capFixes(fixTargets(run), 40);
-  assert.equal(capped.length, 41, '40 条 + 补回来的那 1 条');
-  assert.equal(capped.filter((item) => item.status === 'obsolete').length, 1);
-  const text = fixRequestText(run);
-  assert.match(text, /有 43 条要处理的条目/);
-  assert.match(text, /这里列出前 40 条，另外把排序靠后被裁掉的 1 条「场景已变」补了回来/);
-  assert.match(text, /场景如何改变：原判据所在的文件已经拆开了/, '被裁掉的那条也带着说明进来了');
-
-  // 对照组：没有"场景已变"要救时，如实说还有几条没列（不许装作"就这些"）。
-  const plain = EMPTY_RUN('run_plain', '没有要救的', { paths: [] });
-  for (let i = 0; i < 43; i += 1) plain.findings.push(finding({ id: `f_${i}`, title: `第 ${i} 条`, severity: 'nit' }));
-  assert.match(fixRequestText(plain), /这里列出前 40 条（还有 3 条没列，用「复制报告」看全部）/);
+test('记录用的证据与复核说明都在**报告**里：报告渲染时必须带上「场景如何改变」', async () => {
+  // 工单不列了，这条信息就不能跟着消失——它在报告的待检查项一节里（`checklistOf` + 复核说明）。
+  const { renderReport } = await import('../src/pro-tester/reporting/markdown.js');
+  const run = runWithEveryStatus();
+  const report = renderReport(run, { generatedAt: 1_700_000_000_000 });
+  assert.match(report, /原判据不在了的/, '待检查项一节要列出这条');
+  assert.match(report, /场景已变/, '复核结论要在报告里');
+  const oldEvidence = recordEvidence(run, { command: '旧的复现命令', output: 'x', exitCode: 0, source: 'host' });
+  run.findings[2]!.evidenceIds = [oldEvidence.id];
+  assert.doesNotMatch(renderReport(run, { generatedAt: 1_700_000_000_000 }), /旧的就成了依据/);
 });

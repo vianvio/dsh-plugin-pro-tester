@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { makeRepo } from './helpers/git-repo.js';
 import { scratchPath } from './helpers/scratch.js';
 import { testWebRecipe } from './helpers/web-recipe.js';
+import { reportFileIo } from './helpers/report-io.js';
 import { RunStore } from '../src/pro-tester/persistence/run-store.js';
 import { goodTesterTools } from '../src/pro-tester/tools/index.js';
 import { cwdOf } from '../src/pro-tester/tools/shared.js';
@@ -31,7 +32,7 @@ function execWith(sessionCwd?: string) {
 function harness() {
   const store = new RunStore(scratchPath(`cwd-${Math.random().toString(36).slice(2)}.json`));
   const tools = new Map(
-    goodTesterTools({ storeFor: () => store, subagents: () => undefined, webRecipe: testWebRecipe, log: () => {} }).map((tool) => [tool.name, tool]),
+    goodTesterTools({ storeFor: () => store, subagents: () => undefined, webRecipe: testWebRecipe, reportFile: reportFileIo, log: () => {} }).map((tool) => [tool.name, tool]),
   );
   const call = async (name: string, args: unknown, exec: unknown): Promise<Record<string, unknown>> =>
     JSON.parse(String(await tools.get(name)!.execute(args, exec as never))) as Record<string, unknown>;

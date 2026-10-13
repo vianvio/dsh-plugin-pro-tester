@@ -24,17 +24,20 @@ const MAX_LINES = 260;
 
 /** 每一层的规则：允许的包、允许依赖的内部层、能不能用 vendor 共享源码。 */
 const LAYER_RULES: Record<string, { external: RegExp[]; internal: string[]; vendor?: boolean }> = {
-  // 领域层必须是纯的：不读文件、不碰框架、不认识 React。
+  // 领域层必须是纯的：不读文件、不碰框架、不认识 React。方法论只有一段文本，谁也不依赖。
   domain: { external: [], internal: ['domain'] },
-  // 方法论只有一段文本，谁也不依赖。
   method: { external: [], internal: [] },
-  // 事实层：宿主机械地看代码（读文件、跑命令）。依赖领域类型与方法论文本。
+  // 上游缺类型的垫片（`src/types/<包名>/index.d.ts`，登记在 `test/type-shims.test.ts` 的白名单里）：
+  // 纯 `declare module`，谁也不依赖，也不许被运行期 import。
+  types: { external: [], internal: [] },
+  // 事实层：宿主机械地看代码（读文件、跑命令）。
   analysis: { external: [/^node:/], internal: ['domain', 'method', 'analysis'] },
-  // vendored 的共享代码（见 src/utils/README.md）：框架级小工具，不参与业务分层。
-  utils: { external: [/^node:/, /^react$/, /^react-dom(\/.*)?$/], internal: ['utils'] },
+  utils: { external: [/^node:/, /^react$/, /^react-dom(\/.*)?$/], internal: ['utils'] }, // vendored 共享代码，不参与业务分层
   persistence: { external: [/^node:/, /^@deepseek-ai\/dsh-atomic-write$/], internal: ['domain', 'persistence'] },
   git: { external: [/^node:/], internal: ['domain', 'analysis', 'git'] },
-  dispatch: { external: [], internal: ['domain', 'persistence', 'method', 'analysis', 'dispatch'] },
+  // `reporting` 在允许之列：交付编排（dispatch/deliver-report.ts）要渲染报告，而它是纯函数
+  // （domain + method）。反过来才是错的：编排住在 reporting 里只能靠注入回调绕过分层（真发现：两处各写一遍）。
+  dispatch: { external: [], internal: ['domain', 'persistence', 'method', 'analysis', 'reporting', 'dispatch'] },
   reporting: { external: [], internal: ['domain', 'method', 'reporting'] },
   tools: { external: [/^@deepseek-ai\/dsh-tools$/], internal: ['domain', 'persistence', 'git', 'dispatch', 'reporting', 'method', 'analysis', 'tools'] },
   'panel-rpc': { external: [], internal: ['domain', 'persistence', 'git', 'dispatch', 'reporting', 'method', 'analysis', 'panel-rpc'] },
@@ -56,8 +59,10 @@ function walk(dir: string): string[] {
 function layerOf(file: string): string {
   const rel = relative(SRC, file).split(sep);
   if (rel.length === 1) return rel[0] === 'index.ts' ? 'host' : 'panel';
-  // vendored 的共享代码整棵子树算一层（见 src/utils/README.md）。
-  if (rel[0] === 'utils') return 'utils';
+  // 两棵子树整棵算一层，不按第二段当层名：`utils`（vendored 共享代码，见 src/utils/README.md）与
+  // `types`（上游缺类型的垫片，登记在 test/type-shims.test.ts）——后者的第二段是 `@scope`，
+  // 按老规则会得到一层叫 `@deepseek-ai` 的"层"。
+  if (rel[0] === 'utils' || rel[0] === 'types') return rel[0]!;
   return rel[1]!;
 }
 

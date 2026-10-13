@@ -23,6 +23,7 @@ import { goodTesterTools } from '../src/pro-tester/tools/index.js';
 import { handlePanelEndpoint } from '../src/pro-tester/panel-rpc/router.js';
 import { governancePath } from '../src/pro-tester/persistence/governance-store.js';
 import { testWebRecipe } from './helpers/web-recipe.js';
+import { reportFileIo } from './helpers/report-io.js';
 import type { GovernanceState } from '../src/pro-tester/domain/governance.js';
 
 /** 走真端点：返回 `value`（失败直接抛，免得测试把"端点报错"当成"数据就是这样"）。 */
@@ -45,6 +46,7 @@ test('端到端：记场景 → 读回判词 → 逐条确认 → 开始治理�
         storeFor: () => store,
         subagents: () => undefined,
         webRecipe: testWebRecipe,
+        reportFile: reportFileIo,
         log: () => undefined,
       }).map((tool) => [tool.name, tool]),
     );

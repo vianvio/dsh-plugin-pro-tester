@@ -21,8 +21,13 @@ export const slimTask = (task: Task): Task => ({ ...task, prompt: '' });
 export const slimEvidence = (item: Evidence): Evidence => ({ ...item, output: '' });
 export const slimRun = (run: Run): Run => ({ ...run, tasks: run.tasks.map(slimTask), evidence: run.evidence.map(slimEvidence) });
 
-/** 标量字段：整段比对，只把变了的塞进 `set`（`updatedAt` 每次 mutate 都变，所以增量从不空转）。 */
-const SCALAR_KEYS = ['id', 'title', 'scope', 'phase', 'createdAt', 'updatedAt', 'reportAt'] as const;
+/**
+ * 标量字段：整段比对，只把变了的塞进 `set`（`updatedAt` 每次 mutate 都变，所以增量从不空转）。
+ *
+ * `reportPath` / `reportWrittenAt` 在里面：出报告时会新出现或变一次，读盘重放要能把它们带回来
+ * （否则面板与 `tester_status` 只知道"出过报告"，不知道报告在哪、也不知道它是哪一刻写出来的）。
+ */
+const SCALAR_KEYS = ['id', 'title', 'scope', 'phase', 'createdAt', 'updatedAt', 'reportAt', 'reportPath', 'reportWrittenAt'] as const;
 
 type KeyedPatch<T> = { put?: T[]; del?: string[] };
 

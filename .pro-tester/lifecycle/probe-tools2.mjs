@@ -1,0 +1,13 @@
+import { Context } from '@deepseek-ai/cordis';
+import ToolRuntime from '@deepseek-ai/dsh-tools';
+console.log('ToolRuntime.provide =', ToolRuntime.provide, '| name =', ToolRuntime.name);
+console.log('has Config =', typeof ToolRuntime.Config);
+const ctx = new Context();
+ctx.on('internal/error', (e) => console.log('internal/error', e?.message));
+ctx.on('internal/warning', (e) => console.log('internal/warning', e?.message));
+const fork = ctx.plugin(ToolRuntime, { mode: 'native' });
+console.log('fork state', fork.state, 'isActive', fork.active);
+await new Promise(r => setTimeout(r, 200));
+console.log('ctx.tools =', typeof ctx.get('tools'), ctx.get('tools') && Object.getOwnPropertyNames(Object.getPrototypeOf(ctx.get('tools'))).slice(0, 60).join(','));
+await fork.dispose();
+console.log('disposed');

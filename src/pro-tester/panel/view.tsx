@@ -16,6 +16,7 @@ import { ALL_DIRECTIONS, DirectionBar } from './direction-bar.js';
 import { PHASES } from '../domain/run.js';
 import { hasActiveTasks } from '../domain/run.js';
 import { useRepos, useRunState } from './hooks.js';
+import { isReportCopyWarning, reportCopyLabel, type ReportCopyReply } from './report-copy.js';
 import { PHASE_ORDER } from './labels.js';
 import { PANEL_KEYFRAMES, chip, secondaryButton } from './parts.js';
 import { NewRunForm } from './new-run-form.js';
@@ -60,16 +61,17 @@ export function ProTesterPanel(props: PanelProps) {
     }
     setTimeout(() => setStopNote(''), 3000);
   }, [act, sessionId, setError]);
+  /** 「复制报告」：复制 Markdown，并如实说清落盘那一步（文案判据在 `panel/report-copy.ts`）。 */
   const copyReport = useCallback(async () => {
     try {
-      const value = (await call('pro-tester/report', { sessionId })) as { report: string };
+      const value = (await call('pro-tester/report', { sessionId })) as ReportCopyReply & { report: string };
       await navigator.clipboard.writeText(value.report);
-      setCopied('已复制');
+      setCopied(reportCopyLabel(value));
     } catch (failure) {
       setCopied('复制失败');
       setError(failure instanceof Error ? failure.message : String(failure));
     }
-    setTimeout(() => setCopied(''), 2000);
+    setTimeout(() => setCopied(''), 4000);
   }, [call, sessionId, setError]);
   const { repos, error: reposError, loading: loadingRepos, note: reposNote, load: loadRepos } = useRepos(call, cwd, sessionId, newMode === 'git', props.repos ?? null, setError);
 
@@ -148,7 +150,7 @@ export function ProTesterPanel(props: PanelProps) {
         </span>
         <span style={{ flex: 1 }} />
         {run && (
-          <button type="button" onClick={() => void copyReport()} style={{ ...secondaryButton, color: copied === '复制失败' ? COLORS.bad : COLORS.muted }}>
+          <button type="button" onClick={() => void copyReport()} style={{ ...secondaryButton, color: copied === '复制失败' || copied.startsWith('已复制，但') ? COLORS.bad : COLORS.muted }}>
             {copied || '复制报告'}
           </button>
         )}

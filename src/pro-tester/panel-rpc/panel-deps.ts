@@ -18,6 +18,7 @@ import type { ProbeStartDeps } from '../dispatch/start.js';
 import type { SubagentSeam } from '../dispatch/seam.js';
 import type { ContractKind } from '../method/contract-check.js';
 import type { CleanupReport, CleanupRequest } from '../domain/temp-files.js';
+import type { ReportFileIo } from '../domain/report-file.js';
 import type { Run } from '../domain/types.js';
 
 export interface HandlerDeps {
@@ -42,6 +43,8 @@ export interface HandlerDeps {
   cleanup?: (request: CleanupRequest) => Promise<CleanupReport>;
   /** 探针用例进治理清单（宿主注入；见 `DispatchDeps.registerCases`）。 */
   registerCases?: (run: Run, findingIds: readonly string[]) => Promise<{ added: string[]; updated: string[]; errors: string[] }>;
+  /** 复用同一个子代理会话（宿主注入；见 `dispatch/seam.ts` 的 `DispatchDeps.reuse`）。 */
+  reuse?: import('../dispatch/seam.js').DispatchDeps['reuse'];
   /** 共享的取消信号 / 子代理登记 / 停止（宿主注入；见 `host/run-control.ts`）。 */
   signalFor?: (sessionId?: string) => AbortSignal;
   trackChild?: (sessionId: string | undefined, child: { dispose(): Promise<void> }) => () => void;
@@ -73,6 +76,13 @@ export interface HandlerDeps {
    * 输出按证据归档。没注入就如实拒绝——面板不自己伪造一个"跑过了"。
    */
   runCase?: (store: RunStore, runId: string, findingId: string) => Promise<RunCaseResult>;
+  /**
+   * 报告文件的读写面（宿主装配时注入；契约在 `domain/report-file.ts`，实现是 `host/report-io.ts`）。
+   *
+   * 「复制报告」靠它把报告**顺带落盘**（交付物要能持久化：进对话的只有路径，用户要能打开那个文件）。
+   * 没注入就不落盘，只把 Markdown 交回面板——复制本身照旧可用。
+   */
+  reportFile?: ReportFileIo;
   /**
    * 诊断报告的**读侧**（宿主装配时注入，见 `utils/diag.ts`）：客户端日志上送（adopt）+ 合并报告导出。
    * 没注入就如实拒绝——面板不自己伪造一份"诊断"。
@@ -110,6 +120,8 @@ export interface PanelSeams {
   trackChild?: (sessionId: string | undefined, child: { dispose(): Promise<void> }) => () => void;
   /** 「停止」：把所有子代理关掉（宿主注入）。 */
   stopSession?: (sessionId?: string) => Promise<{ children: number; errors: string[] }>;
+  /** 复用同一个子代理会话（宿主注入；见 `dispatch/seam.ts` 的 `DispatchDeps.reuse`）。 */
+  reuse?: import('../dispatch/seam.js').DispatchDeps['reuse'];
   log: (message: string, data?: Record<string, unknown>) => void;
   /** 失败路径的留痕口（见 `dispatch/seam.ts` 的 `DispatchDeps.logWarn`）。 */
   logWarn?: (message: string, data?: Record<string, unknown>) => void;
@@ -171,6 +183,7 @@ export const probeDeps = (deps: PanelSeams, body: PanelBody): ProbeStartDeps => 
   cleanup: deps.cleanup,
   registerCases: deps.registerCases,
   trackChild: deps.trackChild,
+  ...(deps.reuse ? { reuse: deps.reuse } : {}),
   log: deps.log,
   logWarn: deps.logWarn,
 });

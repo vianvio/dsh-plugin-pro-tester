@@ -26,11 +26,14 @@ import { notifyMainSession } from './notify.js';
 import { panelAgentSeams } from './agents.js';
 import { runFindingCase } from '../dispatch/run-case.js';
 import { caseIo } from './case-io.js';
+import { reportFileIo } from './report-io.js';
 import { readService, subagentsOf } from './services.js';
 import { webRecipeNow } from '../analysis/web-scripts.js';
 import { contractRecipeNow } from '../analysis/json-contract.js';
 import { registerFindingCases } from './finding-cases.js';
-import { signalFor, stopSession, trackChild } from './run-control.js';
+import { panelWiring } from './panel-wiring.js';
+import { reuseSeam } from './panel-wiring.js';
+import { signalFor } from './run-control.js';
 import { cleanupProbeArtifacts } from './temp-clean.js';
 import type { SubagentSeam } from '../dispatch/seam.js';
 
@@ -38,6 +41,11 @@ export function install(ctx: Context) {
   // **状态按会话隔离**：每个会话一份 run——工具（`exec.agent` 的会话）与面板（请求里的 sessionId）都从这里取。
   const stores = new RunStores({ log: (message, data) => diag.info('store', message, data) });
   const subagents = (): SubagentSeam | undefined => subagentsOf(ctx);
+  /** 面板每次调用都带会话 id（`reuse` 名册按会话分）。 */
+  const sessionIdOf = (payload: unknown): string | undefined => {
+    const value = (payload as { sessionId?: unknown } | undefined)?.sessionId;
+    return typeof value === 'string' && value ? value : undefined;
+  };
   const availability = parallelism(subagents());
   diag.info('load', '并行能力', { available: availability.available, providers: availability.providers, ...(availability.reason ? { reason: availability.reason } : {}) });
 
@@ -86,49 +94,31 @@ export function install(ctx: Context) {
     diag.warn('load', '这台宿主没有 skills 服务：方法论只以工具描述与子代理提示词的形式生效');
   }
 
-  // 2) 工具。每个工具一个文件，这里只负责注册。`log` 是过程留痕、`logWarn` 是失败留痕：诊断报告里
-  // 两者必须能一眼分开（webRecipe 见 analysis/web-scripts.ts、logWarn 见 dispatch/seam.ts）。
-  for (const tool of goodTesterTools({ storeFor: (sessionId) => stores.for(sessionId), subagents, webRecipe: webRecipeNow, contractRecipe: contractRecipeNow, log: (message, data) => diag.info('tool', message, data), logWarn: (message, data) => diag.warn('tool', message, data) })) {
-    ctx.tools.register(tool);
-  }
+  // 2) 工具。每个工具一个文件，这里只负责注册。`log` 是过程留痕、`logWarn` 是失败留痕（webRecipe 见
+  // analysis/web-scripts.ts、logWarn 见 dispatch/seam.ts）；`reportFile` 同 `caseIo`，是注入进来的打盘面。
+  const toolDeps: Parameters<typeof goodTesterTools>[0] = {
+    storeFor: (sessionId) => stores.for(sessionId), subagents, webRecipe: webRecipeNow, contractRecipe: contractRecipeNow, reportFile: reportFileIo,
+    reuse: reuseSeam({ service: subagents(), sessionId: undefined, signalFor }),
+    log: (message, data) => diag.info('tool', message, data), logWarn: (message, data) => diag.warn('tool', message, data),
+  };
+  for (const tool of goodTesterTools(toolDeps)) ctx.tools.register(tool);
   diag.info('load', '工具已注册', { tools: [...TOOL_NAMES] });
 
-  // 3) 面板通道（形状见 panel-rpc/panel-deps.ts）。
   installRpcChannel({
     ctx,
     channel: '/pro-tester',
     label: 'pro-tester',
     log: diag,
     scopedToServices,
-    onFailure: (reason: string) => {
-      ctx.logger?.error?.(`[pro-tester] RPC 通道注册失败，右侧面板不可用：${reason}`);
-    },
+    onFailure: (reason: string) => ctx.logger?.error?.(`[pro-tester] RPC 通道注册失败，面板不可用：${reason}`),
     dispatch: async (endpoint, payload) => {
       const started = Date.now();
       const reply = await handlePanelEndpoint(endpoint, payload, {
-        storeFor: (sessionId) => stores.for(sessionId),
-        subagents: subagents(),
-        webRecipe: webRecipeNow,
-        contractRecipe: contractRecipeNow, cleanup: cleanupProbeArtifacts, registerCases: registerFindingCases, signalFor, trackChild, stopSession,
-        log: (message, data) => diag.info('panel', message, data),
-        logWarn: (message, data) => diag.warn('panel', message, data),
-        // 「开始修复」的投递口；没有 agents 服务时如实报错。
-        notifyMainSession: (sessionId, text) => notifyMainSession(ctx, sessionId, text),
-        // 「派探针」的父代理 + 面板那条路的工作区反查：**两个口子成对**按会话 id 拿那个活 Agent
-        // （为什么不能传 undefined、为什么必须同一个 agent，写在 host/agents.ts 的 panelAgentSeams）。
-        ...panelAgentSeams(ctx),
-        // 面板要说清"宿主半是不是旧代码"（客户端半有 HMR、宿主半没有）：见 `panel/view.tsx`。
-        hostBuild: () => hostBuild(),
-        // 「跑用例」的执行面：用例在 dispatch/run-case.ts（落盘 → 真跑 → 归档证据），IO 原语由
-        // 这里的 `caseIo` 注入（dispatch 层不许 import node:）。
-        runCase: (store, runId, findingId) => runFindingCase(store, runId, findingId, { io: caseIo, log: (message, data) => diag.info('case', message, data) }),
-        // 「诊断」的读侧（真发现 f_5ffa2324）：把客户端上送的日志并进宿主环形缓冲，再合成一份可直接
-        // 复制的报告。`consumerId` 由客户端自己生成——宿主半没上线时它也拿得到。
-        diagnostics: {
-          report: (consumer) => formatReport({ plugin: '测试专家', version: PLUGIN_VERSION, consumerId: consumer, hostId: BUILD_MARKER, entries: diag.list() }),
-          adopt: (entries, source) => diag.adopt(entries as DiagEntry[], source),
-          consumerId: () => consumerId(),
-        },
+        ...panelWiring({
+          ctx, payload, stores, subagents, webRecipeNow, contractRecipeNow, cleanupProbeArtifacts, registerFindingCases,
+          runFindingCase: (store, runId, findingId) => runFindingCase(store, runId, findingId, { io: caseIo, log: (message, data) => diag.info('case', message, data) }),
+          reportFileIo, diag: { list: () => diag.list(), adopt: (entries, source) => void diag.adopt(entries as never, source), info: (kind, message, data) => diag.info(kind, message, data), warn: (kind, message, data) => diag.warn(kind, message, data) }, version: PLUGIN_VERSION, buildMarker: BUILD_MARKER, goodHome: goodTesterHome(),
+        }),
       });
       logRpc(diag, endpoint, { ok: reply.ok, ms: Date.now() - started, ...(reply.ok ? {} : { error: reply.error?.message }) });
       return reply as { ok: boolean; value?: unknown; error?: { code: string; message: string; details: Record<string, unknown> } };

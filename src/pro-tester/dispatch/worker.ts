@@ -21,7 +21,9 @@
  * 改完立刻落盘）。任务或 run 已经不在了（被清空、被重开了一次测试）就如实记一条日志，然后什么都不做
  * ——绝不把结果写进一份没人管的副本。
  */
+import { reuseKeyOf, turnDraftPath } from '../domain/reuse.js';
 import { taskDisplayName } from '../domain/task-name.js';
+import { runViaReuse } from './reuse-run.js';
 import { pushEvent, settleTask, startTask } from '../persistence/mutations.js';
 import { absorbCheckResult, absorbChildResult, extractText } from './absorb.js';
 import { CHECK_OUTPUT_SCHEMA } from './check.js';
@@ -81,6 +83,44 @@ export async function runOne(deps: DispatchDeps, task: Task, provider: string): 
   let child: Awaited<ReturnType<NonNullable<DispatchDeps['subagents']>['start']>> | undefined;
   let untrack: (() => void) | undefined;
   try {
+    // **先试复用**（同 run 同方向重跑 / 同 run 同发现复核；判据在 domain/reuse.ts）：
+    // 命中就投一条带 delta 的追问、读它写出来的结果文件；任何一步不成立都回落新起一个。
+    const reuseKey = reuseKeyOf({
+      runId: deps.run.id,
+      ...(task.strategy ? { strategy: task.strategy } : {}),
+      ...(task.checkOf ? { checkOf: task.checkOf } : {}),
+      ...(task.checkOf ? { where: deps.run.findings.find((finding) => finding.id === task.checkOf)?.where } : {}),
+    });
+    if (reuseKey) {
+      const reused = await runViaReuse(deps, task, reuseKey);
+      if (reused) {
+        await edit(deps, task.id, (run, live) => {
+          void run;
+          live.childId = reused.childId;
+          const absorbed = live.checkOf ? absorbCheckResult(run, live, reused.structured) : absorbChildResult(run, live, reused.structured);
+          settleTask(run, live, { state: 'ok', ...absorbed });
+          pushEvent(run, 'note', `任务「${live.label}」复用了上次的子代理（缓存命中；结果来自 ${reused.draftPath.split('/').slice(-1)[0]}）`);
+        });
+        return;
+      }
+    }
+    // 走复用这条路时，新起也要起成**常驻可续话**的（否则下一次没东西可复用）。
+    const resident = deps.reuse?.enabled && reuseKey ? await deps.reuse.startResident?.({ provider, label: taskDisplayName(deps.run, task), text: task.prompt, parent: deps.parent, signal: deps.signal }) : undefined;
+    if (resident) {
+      await edit(deps, task.id, (_run, live) => void (live.childId = resident.childId));
+      if (reuseKey) deps.reuse?.keep(reuseKey.key, resident.childId, deps.parent);
+      // 常驻孩子没有 result 句柄：它的结论同样从结果文件里取（正文里已写清写到哪）。
+      const draftPath = turnDraftPath(deps.run.id, `first-${task.label.slice(0, 24).replace(/[^\w\u4e00-\u9fff-]/g, '_')}-${Date.now().toString(36)}`);
+      const since = Date.now();
+      await deps.reuse?.followup(resident.childId, `${task.prompt}\n\n## 交回方式（这一版走常驻子代理）\n把最终 JSON **写到这个文件**：\`${draftPath}\`。**不要用 send_message 向父会话回话。**`);
+      const draft = await deps.reuse?.awaitDraft(draftPath, since, 8 * 60 * 1000);
+      const parsed = draft?.trim() ? salvageStructured(draft, task.checkOf ? 'check' : 'probe') ?? safeJson(draft) : undefined;
+      await edit(deps, task.id, (run, live) => {
+        const absorbed = parsed ? (live.checkOf ? absorbCheckResult(run, live, parsed) : absorbChildResult(run, live, parsed)) : { findingIds: [] };
+        settleTask(run, live, { state: parsed ? 'ok' : 'failed', ...absorbed, ...(parsed ? {} : { error: '常驻子代理没有按约定写出结果文件（8 分钟内）' }) });
+      });
+      return;
+    }
     // 复核任务走封闭契约（没有 findings 字段）；探针走发现契约。
     child = await subagents.start(provider, {
       // 名字由 domain 的判据给（`未命名的一次测试` 这类占位符不进名字，见 domain/task-name.ts）。
@@ -177,4 +217,13 @@ function copyTaskState(target: Task, from: Task): void {
   if (from.summary !== undefined) target.summary = from.summary;
   if (from.error !== undefined) target.error = from.error;
   if (from.childId !== undefined) target.childId = from.childId;
+}
+
+/** 结果文件里最直接的形态：纯 JSON。捞不到就交给 `salvageStructured`（见上面那两处）。 */
+function safeJson(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return undefined;
+  }
 }

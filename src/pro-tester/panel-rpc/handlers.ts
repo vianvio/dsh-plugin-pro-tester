@@ -13,6 +13,7 @@ import { panelRun } from '../domain/panel-payload.js';
 import { expandSelections, cwdForPanel, probeDeps, textOf, type HandlerDeps, type PanelBody, type PanelHandler } from './panel-deps.js';
 import { recordDispatchFailure, startProbes, type AutoDispatch, type ProbeStartDeps } from '../dispatch/start.js';
 import { verifyChecks } from '../dispatch/verify.js';
+import { deliverReport } from '../dispatch/deliver-report.js';
 import { governanceHandlers } from './governance-handlers.js';
 import { runControlHandlers } from './run-control-handlers.js';
 import { splitStrategies, startRun } from '../dispatch/start-run.js';
@@ -23,6 +24,7 @@ import { PANEL_ENDPOINTS, RUN_CASE_KEYS, type PanelEndpoint, type RunCaseReply }
 import { STRATEGY_IDS } from '../domain/strategy.js';
 import { expandTargets } from '../git/targets.js';
 import type { SubagentSeam } from '../dispatch/seam.js';
+import type { ReportDelivered } from '../domain/report-file.js';
 import type { HostBuildInfo } from '../panel/types.js';
 import type { RunCaseResult } from '../dispatch/run-case.js';
 import type { Run } from '../domain/types.js';
@@ -176,12 +178,14 @@ export const panelHandlers: Record<PanelEndpoint, PanelHandler> = {
   },
 
   /**
-   * 面板点「开始修复」：把要处理的条目（待检查 + 仍未修复 + **场景已变**）作为一条用户消息投进主对话，
-   * **并唤醒它**。判据只有 `domain/checklist.ts` 的 `fixTargets` 一份——面板那颗按钮用的也是它，
-   * 所以按钮上"有几条"与消息里"投了几条"不会各说各话。
+   * 面板点「开始修复」：**先把报告落盘**，再把要处理的条目（待检查 + 仍未修复 + **场景已变**）作为一条
+   * 用户消息投进主对话，**并唤醒它**。
    *
-   * 投不出去（没有 agents 服务 / 会话不在内存里）就**如实报错**；投得出去但没能唤醒（宿主只支持
-   * `inject`）也如实回报 `woke: false`，面板会说清"它不会自己开始"（见 `host/notify.ts`）。
+   * 为什么必须先出报告（真反馈："还是没把诊断结论的文件路径插进对话，还是直接贴了原文"）：这条消息是
+   * **索引 + 路径**（逐条一行，根因 / 复现 / 证据原文都在报告里），可它从前**不确保报告存在**——run 还没
+   * 出过报告时（点「开始修复」时最常见的情形），消息里就只有索引、**没有任何路径**，"细节在文件里"
+   * 于是落不了地。三条边界：判据只有 `fixTargets` 一份；**报告写不出来就如实拒绝**，绝不投一条指不到
+   * 文件的工单；投递失败 / 没唤醒（`host/notify.ts` 的 `inject`）都如实回报。
    */
   'pro-tester/fix': async (body: PanelBody, deps: HandlerDeps) => {
     const store = deps.storeFor(textOf(body, 'sessionId'));
@@ -191,15 +195,26 @@ export const panelHandlers: Record<PanelEndpoint, PanelHandler> = {
     const items = fixTargets(run);
     if (!items.length) throw new Error('没有要处理的条目：清单为空，或全部都复核成"已修复 / 说不清"了。');
     if (!deps.notifyMainSession) throw new Error('这台宿主没接上主对话通道（agents 服务），无法把清单投进去。');
+    if (!deps.reportFile) throw new Error('这台宿主没有报告落盘面（reportFile），工单指不到报告文件——先修好装配再试。');
     const sessionId = textOf(body, 'sessionId');
-    const injected = deps.notifyMainSession(sessionId, fixRequestText(run));
+
+    // 1) 先出报告（与 `tester_report` 同一个编排）：工单里"细节在哪儿"必须是真的。
+    //    阶段留给 `tester_report`（工单本身不是"出报告"）；写不出来就如实拒绝，不投没路径的工单。
+    let delivered: ReportDelivered;
+    try {
+      delivered = await deliverReport({ store, file: deps.reportFile, cwd: cwdForPanel(deps, body).cwd, advancePhase: false, ...(deps.logWarn ? { log: deps.logWarn } : {}) });
+    } catch (error) {
+      throw new Error(`报告没能落盘，工单没投（它的细节全指着那个文件）：${error instanceof Error ? error.message : String(error)}`);
+    }
+
+    // 2) 投工单——用落盘**之后**的那份 run（`reportPath` 这时一定在）。
+    const current = store.current() ?? run;
+    const injected = deps.notifyMainSession(sessionId, fixRequestText(current));
     if (!injected.ok) throw new Error(injected.reason ?? '投递失败。');
     const obsolete = items.filter((item) => item.status === 'obsolete').length;
-    deps.log('把要处理的清单投进主对话', { runId: run.id, items: items.length, obsolete, woke: injected.woke ?? true });
-    return { injected: true, items: items.length, obsolete, woke: injected.woke ?? true };
+    deps.log('把要处理的清单投进主对话', { runId: current.id, items: items.length, obsolete, report: delivered.display, woke: injected.woke ?? true });
+    return { injected: true, items: items.length, obsolete, report: delivered.display, woke: injected.woke ?? true };
   },
-
-
 
   'pro-tester/clear': async (body: PanelBody, deps: HandlerDeps) => {
     const store = deps.storeFor(textOf(body, 'sessionId'));
@@ -222,6 +237,8 @@ export const panelHandlers: Record<PanelEndpoint, PanelHandler> = {
           ...(before.scope.repo ? { scopeRepo: before.scope.repo } : {}),
           probeSessionIds: before.tasks.map((task) => task.childId).filter((id): id is string => Boolean(id)),
           caseFiles: true,
+          // 「清空」是"这份 run 彻底不要了"的时刻：报告也一起清（批次收尾不碰它，见 domain/temp-files.ts）。
+          reportFiles: true,
         });
         cleaned = describeCleanup(report);
       } catch (error) {

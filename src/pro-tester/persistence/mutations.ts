@@ -22,6 +22,9 @@ import {
 } from '../domain/types.js';
 
 export { pushEvent } from './events.js';
+// 报告交付在 run 上留下的状态（`reportPath` / `reportWrittenAt` / `reportAt`）：**语义不同、入口不同**，
+// 所以实现搬到 `report-state.ts`；这里 re-export，既有 import 路径不用改。
+export { markReported, rememberReport } from './report-state.js';
 
 const newId = (prefix: string): string => `${prefix}_${randomUUID().slice(0, 8)}`;
 
@@ -202,12 +205,6 @@ export function settleOrphans(run: Run, reason = ORPHAN_REASON): number {
   const orphans = run.tasks.filter(isTaskActive);
   for (const task of orphans) settleTask(run, task, { state: 'failed', error: reason });
   return orphans.length;
-}
-
-/** 报告生成过：阶段因此能推到 `done`（否则阶段条永远停在分派）。 */
-export function markReported(run: Run): Run {
-  run.reportAt = Date.now();
-  return syncPhase(run);
 }
 
 /** 把一条复核结果写进待检查清单（复核只回答"还在不在"，不产生新发现）。 */

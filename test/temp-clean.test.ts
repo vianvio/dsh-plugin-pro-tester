@@ -51,6 +51,28 @@ test('清理：删掉这次的草稿、用例文件与探针会话记录，并�
   }
 });
 
+test('报告：**批次收尾不碰，清空才清**（报告里的复现命令还指着它，删了就跑不起来了）', async () => {
+  const { repo, home, sessionsRoot, sessionId } = scene();
+  process.env.DSH_HOME = home;
+  try {
+    // 落一份报告（与真实落点一致：`<范围根>/.pro-tester/reports/<run id>.md`）。
+    const reports = join(repo, '.pro-tester', 'reports');
+    mkdirSync(reports, { recursive: true });
+    writeFileSync(join(reports, 'run_1.md'), '# 报告\n');
+
+    // 批次收尾（`caseFiles: true`）：**报告必须留着**——这是"证据要能照着跑"的硬要求。
+    await cleanupProbeArtifacts({ runId: 'run_1', scopeRepo: repo, probeSessionIds: [], caseFiles: true });
+    assert.equal(existsSync(join(reports, 'run_1.md')), true, '批次收尾不许删报告');
+
+    // 「清空」（`reportFiles: true`）：整份 `.pro-tester/` 一起走，空目录也收掉。
+    const cleared = await cleanupProbeArtifacts({ runId: 'run_1', scopeRepo: repo, probeSessionIds: [], caseFiles: true, reportFiles: true });
+    assert.ok(cleared.removed.some((path) => path.includes('reports')), '清空要说清删了报告');
+    assert.equal(existsSync(join(repo, '.pro-tester')), false, '清空之后 .pro-tester/ 不该留下（它挡掉了"空目录一并收掉"那句）');
+  } finally {
+    delete process.env.DSH_HOME;
+  }
+});
+
 test('清理：别的东西一件不碰（插件自己的 run 与证据是产品数据），跳过与失败都如实说', async () => {
   const { repo, home, sessionsRoot, sessionId } = scene();
   process.env.DSH_HOME = home;

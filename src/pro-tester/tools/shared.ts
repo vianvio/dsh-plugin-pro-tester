@@ -6,6 +6,7 @@
  */
 import type { Run } from '../domain/types.js';
 import type { ContractKind } from '../method/contract-check.js';
+import type { ReportFileIo } from '../domain/report-file.js';
 import type { SubagentSeam } from '../dispatch/seam.js';
 import type { RunStore } from '../persistence/run-store.js';
 
@@ -28,8 +29,18 @@ export interface ToolDeps {
   webRecipe: () => string;
   /** 「交回之前先自校」那段正文（宿主注入；见 `dispatch/seam.ts` 的 `DispatchDeps.contractRecipe`）。 */
   contractRecipe?: (input: { resultPath: string; kind: ContractKind }) => string;
+  /**
+   * 报告文件的读写面（宿主注入；契约在 `domain/report-file.ts`，实现是 `host/report-io.ts`）。
+   *
+   * **`tester_report` 靠它把整份报告写进文件**：工具的返回值只有回执 + 路径（一份报告三万多个 token，
+   * 贴进对话会把上下文吃干）。tools 层不许 import `node:`，所以 IO 必须从宿主注入——
+   * 不注入就等于这个插件交不出报告，所以它是**必需的**（宁可装不上，也不静默退回"把报告贴进对话"）。
+   */
+  reportFile: ReportFileIo;
   /** 共享的取消信号与子代理登记（宿主注入；见 `host/run-control.ts`）。 */
   signalFor?: (sessionId?: string) => AbortSignal;
+  /** 复用同一个子代理会话（宿主注入；见 `dispatch/seam.ts` 的 `DispatchDeps.reuse`）。 */
+  reuse?: import('../dispatch/seam.js').DispatchDeps['reuse'];
   trackChild?: (sessionId: string | undefined, child: { dispose(): Promise<void> }) => () => void;
   log: (message: string, data?: Record<string, unknown>) => void;
   /** 失败路径的留痕口（宿主接 `diag.warn`；见 `dispatch/seam.ts` 的说明）。没注入就退回 `log`。 */

@@ -95,6 +95,23 @@ export interface DispatchDeps {
    */
   trackChild?: (child: { dispose(): Promise<void> }) => () => void;
   /**
+   * **复用同一个子代理会话**（用户拍的口径：同 run 同方向重跑 / 同 run 同发现复核可以复用；
+   * 跨 run、或发现被改写过（`where` 变）强制新起——判据见 `domain/reuse.ts`）。
+   *
+   * 宿主注入；`enabled` 为假（默认）时整条复用分支不生效，走原来的一次性分派。
+   * 之所以逐项注入而不是"一个函数"：这四件事分别对应平台的四个能力，缺哪个就只缺哪一段。
+   */
+  reuse?: {
+    enabled: boolean;
+    take(key: string): { childId: string } | undefined;
+    keep(key: string, childId: string, parent: unknown): void;
+    followup(childId: string, text: string): Promise<{ ok: boolean; error?: string }>;
+    /** 等结果文件（超时返回 undefined）；`timeoutMs` 由 dispatch 侧给上限。 */
+    awaitDraft(path: string, since: number, timeoutMs: number): Promise<string | undefined>;
+    /** 起一个**常驻可续话**的孩子（平台不支持时返回 undefined → 回落一次性分派）。 */
+    startResident?: (input: { provider: string; label: string; text: string; parent: unknown; signal: AbortSignal }) => Promise<{ childId: string } | undefined>;
+  };
+  /**
    * 「交回之前先自校」那段正文（宿主注入；见 `analysis/json-contract.ts`）。
    *
    * 传的是**函数**：这次结果写哪个文件、对着哪份 schema 校，都由这一层算好了再交给它渲染

@@ -11,6 +11,7 @@ import { mainStatus, cwdForPanel, textOf, type HandlerDeps, type PanelBody, type
 import { renderReport } from '../reporting/markdown.js';
 import { renderStatus } from '../reporting/status.js';
 import { detailOf } from '../reporting/detail.js';
+import { deliverReport } from '../dispatch/deliver-report.js';
 import { parallelism } from '../dispatch/provider.js';
 import { scanRepos } from '../git/scan.js';
 import { scanCaseOverlaps } from '../analysis/case-overlaps.js';
@@ -46,11 +47,36 @@ export const readHandlers = {
     return detailOf(run, typeof body.id === 'string' ? body.id : '');
   },
 
+  /**
+   * 「复制报告」：把 Markdown 交给面板去复制，**同时把它落成文件**（交付物要能持久化）。
+   *
+   * 走的是与 `tester_report` **同一个** `deliverReport`（同一份渲染、同一个落点、同一套判据）——
+   * 差异只有一个：这条路**不改阶段**（它没有回执、也不在时间线里留痕，推了阶段没人能解释那次变化）。
+   * 落盘失败**不改写报告本身**：复制照旧能用，只把原因如实带回去（`saved.error`）。
+   */
   'pro-tester/report': async (body: PanelBody, deps: HandlerDeps) => {
     const store = deps.storeFor(textOf(body, 'sessionId'));
     await store.load();
     const run = store.current();
-    return { report: run ? renderReport(run) : '', status: run ? renderStatus(run) : renderStatus(null) };
+    const markdown = run ? renderReport(run) : '';
+    const saved = run && deps.reportFile
+      ? await deliverReport({
+          store,
+          file: deps.reportFile,
+          // 落点跟着**范围根**走（`reportDirOf` 的判据），工作区只作兜底：与工具那条路同一份规则。
+          cwd: cwdForPanel(deps, body).cwd,
+          advancePhase: false,
+          ...(deps.logWarn ? { log: deps.logWarn } : {}),
+        })
+          .then((delivery) => ({ path: delivery.display, bytes: delivery.bytes, replaced: delivery.replaced, unchanged: delivery.unchanged }))
+          .catch((error: unknown) => {
+            // **复制不受落盘影响**：把原因带回去（面板据此显示"没落盘"），不把整条端点打成失败。
+            const reason = error instanceof Error ? error.message : String(error);
+            deps.logWarn?.('面板「复制报告」：报告没能落盘（复制照旧可用）', { error: reason });
+            return { path: '', bytes: 0, replaced: false, unchanged: false, error: reason };
+          })
+      : undefined;
+    return { report: markdown, status: run ? renderStatus(run) : renderStatus(null), ...(saved ? { saved } : {}) };
   },
 
   /**

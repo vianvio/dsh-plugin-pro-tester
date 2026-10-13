@@ -1,0 +1,10 @@
+import { buildApp } from './harness.mjs';
+const app = await buildApp();
+console.log('A) keys right after build:', JSON.stringify([...app.webServer.prefixes.keys()]));
+const out = await app.skills.list({ cwd: process.cwd() });
+console.log('B) skill list type:', Array.isArray(out) ? 'array' : typeof out, '| pro-tester:', JSON.stringify((Array.isArray(out) ? out : (out.candidates ?? [])).map(s => s.name).filter(n => /pro-tester/.test(n))));
+console.log('C) keys after skills.list:', JSON.stringify([...app.webServer.prefixes.keys()]));
+console.log('D) proto of webServer:', Object.getOwnPropertyNames(Object.getPrototypeOf(app.webServer)).slice(0, 8).join(','));
+const viaCtx = app.root.get('webServer');
+console.log('E) root.get(webServer) === app.webServer ?', viaCtx === app.webServer, '| keys:', JSON.stringify([...viaCtx.prefixes.keys()]));
+process.exit(0);

@@ -5,8 +5,11 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import { scratchPath } from './helpers/scratch.js';
-import { fakeParent, fakeSubagents, findingsPayload } from './helpers/subagents.js';
+import { execCtx } from './helpers/exec-ctx.js';
+import { reportFileIo } from './helpers/report-io.js';
+import { fakeSubagents, findingsPayload } from './helpers/subagents.js';
 import { makeRepo } from './helpers/git-repo.js';
 import { makeAnalysisFixture } from './helpers/analysis-fixture.js';
 import { RunStore } from '../src/pro-tester/persistence/run-store.js';
@@ -15,9 +18,6 @@ import { goodTesterTools, TOOL_NAMES } from '../src/pro-tester/tools/index.js';
 import type { SubagentSeam } from '../src/pro-tester/dispatch/seam.js';
 import { STRATEGY_IDS } from '../src/pro-tester/domain/strategy.js';
 import { testWebRecipe } from './helpers/web-recipe.js';
-
-/** 工具运行上下文：`agent` 与 `signal` 是分派真正用到的两项（父代理要"长得对"，见 `fakeParent`）。 */
-const execCtx = () => ({ agent: { ...fakeParent(), session: { id: 'session-tools', header: { delegationDepth: 0 } } }, signal: new AbortController().signal }) as never;
 
 interface LogLine {
   message: string;
@@ -33,6 +33,7 @@ function harness(subagents?: SubagentSeam) {
       storeFor: () => store,
       subagents: () => subagents,
       webRecipe: testWebRecipe, // "怎么搜"那段由宿主注入（生产见 host/install.ts）
+      reportFile: reportFileIo, // 报告真写进临时工作区（假具会让"路径算错"这类故障测不出来）
       log: (message, data) => logs.push({ message, ...(data ? { data } : {}) }),
     }).map((tool) => [tool.name, tool]),
   );
@@ -134,30 +135,6 @@ test('tester_finding 收"可执行用例"：带了就收下并在回话里说清
   assert.match(withoutCase.case, /没有可执行用例/);
 });
 
-test('tester_plan + tester_report：方案进报告，报告把阶段推到 done', async () => {
-  const { store, call } = harness();
-  await call('tester_run', { title: '出报告' });
-  await call('tester_finding', { title: '一条已跑的', kind: 'bug', severity: 'blocker', area: 'a', cause: 'c', command: 'pwd', output: '/tmp' });
-  const planned = JSON.parse(
-    await call('tester_plan', {
-      unit: [{ title: '断言首轮带交接块', code: "test('首轮带交接块', () => { assert.ok(true); });", target: 'test/handoff.test.ts' }],
-      e2e: [{ title: '真机切一次模型', code: "test('切换后仍能继续', async () => { assert.equal(await realSwitch(), true); });" }],
-    }),
-  );
-  assert.equal(planned.unit, 1);
-  assert.equal(planned.e2e, 1);
-  assert.equal(planned.added.length, 2, '回执里要指名道姓：新加了哪几条（便于随后逐条运行）');
-
-  const report = await call('tester_report');
-  assert.match(report, /一条已跑的/);
-  assert.match(report, /断言首轮带交接块/);
-  assert.equal(store.current()?.phase, 'done', '出了报告 → 流程走完');
-
-  const status = JSON.parse(await call('tester_status'));
-  assert.equal(status.run.phase, 'done');
-  assert.equal(status.scorecard.verified, 1);
-});
-
 test('tester_dispatch：没有子代理服务时明说；有服务时 wait 直接拿到结局', async () => {
   const without = harness();
   await without.call('tester_run', { title: '不能并行' });
@@ -195,7 +172,7 @@ test('落盘写不进去时：tester_finding / tester_report 如实报错，不�
   writeFileSync(blocker, 'x'); // 父路径是普通文件：写它下面必然失败
   const store = new RunStore(join(blocker, 'run.json'));
   store.set(createRun('落盘失败', { paths: ['src'] }));
-  const tools = new Map(goodTesterTools({ storeFor: () => store, subagents: () => undefined, webRecipe: testWebRecipe, log: () => undefined }).map((tool) => [tool.name, tool]));
+  const tools = new Map(goodTesterTools({ storeFor: () => store, subagents: () => undefined, webRecipe: testWebRecipe, reportFile: reportFileIo, log: () => undefined }).map((tool) => [tool.name, tool]));
   const call = (name: string, args: unknown = {}) => tools.get(name)!.execute(args, execCtx());
 
   await assert.rejects(

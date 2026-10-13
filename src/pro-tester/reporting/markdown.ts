@@ -25,13 +25,19 @@ const CN_NUM = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '
 const sectionNo = (index: number): string => CN_NUM[index] ?? String(index);
 
 export interface ReportOptions {
-  /** 报告抬头里的时间由调用方给（便于测试与"导出时刻"语义）。 */
+  /**
+   * 报告抬头里的「生成时间」。
+   *
+   * **默认取 `run.reportWrittenAt`**（这份报告正文是哪一刻写出来的），只有还没有过报告时才用"现在"。
+   * 不这么定的话，同一份 run 每次渲染都会盖一个新时间戳——面板的「复制报告」每点一次都算"内容变了"，
+   * 于是反复重写文件、反复往时间线里记"生成了报告"（真事故：那一栏永远在变，看不出报告到底更新了没有）。
+   */
   generatedAt?: number;
 }
 
 export function renderReport(run: Run, options: ReportOptions = {}): string {
   const cards = scorecard(run);
-  const generatedAt = options.generatedAt ?? Date.now();
+  const generatedAt = options.generatedAt ?? run.reportWrittenAt ?? Date.now();
   const lines: string[] = [];
 
   lines.push(`# 测试报告：${run.title}`);

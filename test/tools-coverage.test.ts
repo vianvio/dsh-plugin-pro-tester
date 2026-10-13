@@ -14,13 +14,14 @@ import { RunStore } from '../src/pro-tester/persistence/run-store.js';
 import { scratchPath } from './helpers/scratch.js';
 import { fakeParent } from './helpers/subagents.js';
 import { testWebRecipe } from './helpers/web-recipe.js';
+import { reportFileIo } from './helpers/report-io.js';
 import { loadGovernance } from '../src/pro-tester/persistence/governance-store.js';
 
 async function harness(): Promise<{ repo: string; tool: (args: unknown) => Promise<any> }> {
   const repo = mkdtempSync(join(tmpdir(), 'tools-cov-'));
   const store = new RunStore(scratchPath(`tools-cov-${Math.random().toString(36).slice(2)}.json`));
   const tools = new Map(
-    goodTesterTools({ storeFor: () => store, subagents: () => undefined, webRecipe: testWebRecipe, log: () => undefined }).map((tool) => [tool.name, tool]),
+    goodTesterTools({ storeFor: () => store, subagents: () => undefined, webRecipe: testWebRecipe, reportFile: reportFileIo, log: () => undefined }).map((tool) => [tool.name, tool]),
   );
   const exec = { agent: { ...fakeParent(), session: { id: 's', header: { cwd: repo } } }, signal: new AbortController().signal } as never;
   return { repo, tool: async (args) => JSON.parse(String(await tools.get('tester_coverage')!.execute(args as never, exec))) };

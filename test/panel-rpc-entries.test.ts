@@ -12,6 +12,7 @@ import { handlePanelEndpoint } from '../src/pro-tester/panel-rpc/router.js';
 import { goodTesterTools } from '../src/pro-tester/tools/index.js';
 import { snapshot } from '../src/pro-tester/persistence/run-store.js';
 import { testWebRecipe } from './helpers/web-recipe.js';
+import { reportFileIo } from './helpers/report-io.js';
 import { runCaseRequest } from '../src/pro-tester/domain/panel-endpoints.js';
 
 test('未知方向：面板 dispatch 与 new、与工具一样拒（真发现 f_5befb13d）', async () => {
@@ -32,7 +33,7 @@ test('同一份勾选（含空 repo）经工具与面板得到同一种范围，
   repo.write('x.txt', 'x\n');
   repo.commit('只有一次提交');
   const d = deps('selection-parity');
-  const tools = new Map(goodTesterTools({ storeFor: () => d.store, subagents: () => undefined, webRecipe: testWebRecipe, log: () => undefined }).map((tool) => [tool.name, tool]));
+  const tools = new Map(goodTesterTools({ storeFor: () => d.store, subagents: () => undefined, webRecipe: testWebRecipe, reportFile: reportFileIo, log: () => undefined }).map((tool) => [tool.name, tool]));
   // 发现里那条原样的 payload：空 repo —— 从前工具静默丢掉它、面板却接受并绑到唯一仓库。
   const selections = [{ repo: '', kind: 'commit', ref: 'HEAD' }];
 
@@ -52,7 +53,7 @@ test('同一份勾选（含空 repo）经工具与面板得到同一种范围，
 
 test('两条入口写出来的形状只有一种：同一意图经 tester_run 与面板 new，scope / 标题 / 开跑事件逐字一致', async () => {
   const d = deps('both-entries');
-  const tools = new Map(goodTesterTools({ storeFor: () => d.store, subagents: () => undefined, webRecipe: testWebRecipe, log: () => undefined }).map((tool) => [tool.name, tool]));
+  const tools = new Map(goodTesterTools({ storeFor: () => d.store, subagents: () => undefined, webRecipe: testWebRecipe, reportFile: reportFileIo, log: () => undefined }).map((tool) => [tool.name, tool]));
   await tools.get('tester_run')!.execute({ description: '换座席时的上下文交接', paths: ['src'] }, {} as never);
   const fromTool = snapshot(d.store.current()!)!;
 
