@@ -201,12 +201,16 @@ export interface TargetVerdict {
 export function governanceVerdicts(state: GovernanceState): { scenario: TargetVerdict; e2e: TargetVerdict; total: TargetVerdict } {
   const stats = scenarioStats(state);
   const measured = normalizeMeasurement(state.coverage);
-  const scenarioOk = stats.gaps.length === 0 && stats.pending.length === 0;
+  // 达标 = **至少有一个已确认的场景**、没有缺口、没有待确认。
+  // "一个场景都没有"不算达标（与"场景覆盖率 100%"是同一类错：空集合不能说已经做到了）。
+  const scenarioOk = stats.confirmed > 0 && stats.gaps.length === 0 && stats.pending.length === 0;
   const scenarioText = stats.total === 0
     ? '还没有场景：先设计业务链路，再与用户确认'
     : scenarioOk
       ? `已确认 ${stats.confirmed} 个场景全部有覆盖`
-      : [stats.gaps.length ? `还有 ${stats.gaps.length} 个已确认场景没有覆盖` : '', stats.pending.length ? `${stats.pending.length} 个候选还没与用户确认` : ''].filter(Boolean).join('；');
+      : [stats.gaps.length ? `还有 ${stats.gaps.length} 个已确认场景没有覆盖` : '', stats.pending.length ? `${stats.pending.length} 个候选还没与用户确认` : '']
+          .filter(Boolean)
+          .join('；') || '还没有确认要做的场景（候选都没定，或者都被标成"不需要"）';
   const rate = (target: number, actual: number | undefined, what: string): TargetVerdict => {
     if (actual === undefined) return { label: what, target, ok: false, text: `还没测：跑一次覆盖率，把命令与输出一起交回来（目标 ${percent(target)}）` };
     const ok = actual >= target;

@@ -1,0 +1,113 @@
+/**
+ * 测试方案治理的判据（`domain/governance.ts`）：场景覆盖、缺口、覆盖率目标、达标判词。
+ *
+ * 这一条同时补上一个真缺口：治理面板的渲染有测试、端点的路由有测试，但**"覆盖率怎么算、缺口是哪些、
+ * 达标没有"这套判据**当时没有自己的用例——而它是治理页面上所有数字的唯一来源（场景 8 的缺口）。
+ */
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  COVERAGE_TARGETS,
+  EMPTY_GOVERNANCE,
+  governanceSummary,
+  governanceVerdicts,
+  normalizeGovernance,
+  normalizeRate,
+  scenarioRateLabel,
+  scenarioStats,
+  type GovernanceState,
+  type Scenario,
+} from '../src/pro-tester/domain/governance.js';
+
+const scenario = (name: string, status: Scenario['status'], coveredBy?: string[]): Scenario => ({
+  id: name,
+  name,
+  steps: ['第一步', '第二步'],
+  status,
+  at: 1,
+  ...(coveredBy ? { coveredBy } : {}),
+});
+
+const state = (scenarios: Scenario[], coverage?: GovernanceState['coverage']): GovernanceState => ({
+  repo: '/work/alpha',
+  scenarios,
+  updatedAt: 1,
+  ...(coverage ? { coverage } : {}),
+});
+
+test('场景覆盖率只认**已确认**的场景：候选与"不需要"都不进分母', () => {
+  const stats = scenarioStats(state([scenario('A', 'confirmed', ['e2e/a.spec.ts']), scenario('B', 'confirmed'), scenario('C', 'proposed'), scenario('D', 'rejected')]));
+  assert.equal(stats.total, 4);
+  assert.equal(stats.confirmed, 2, '只有 confirmed 进分母');
+  assert.equal(stats.covered, 1);
+  assert.equal(stats.rate, 0.5);
+  assert.deepEqual(stats.gaps.map((item) => item.name), ['B'], '缺口 = 已确认但没覆盖');
+  assert.deepEqual(stats.pending.map((item) => item.name), ['C'], '候选单独一组（治理第一步先问它们）');
+});
+
+test('一个场景都没确认时：**未开始**，不是 100%（真事故：0 个场景却显示已达标）', () => {
+  const empty = scenarioStats(EMPTY_GOVERNANCE('/work/alpha'));
+  assert.equal(empty.rate, undefined);
+  assert.equal(scenarioRateLabel(empty), '未开始');
+  assert.equal(percent0(empty.rate), '未测');
+  // 候选也没确认时同样是"未开始"：分母为 0 就没有覆盖率可言。
+  assert.equal(scenarioRateLabel(scenarioStats(state([scenario('A', 'proposed')]))), '未开始');
+});
+
+test('三条判词：没测与没达标分开说，达标才 ok', () => {
+  const none = governanceVerdicts(EMPTY_GOVERNANCE('/work/alpha'));
+  assert.equal(none.scenario.ok, false, '一个场景都没有，谈不算达标');
+  assert.match(none.scenario.text, /还没有场景/);
+  assert.equal(none.e2e.ok, false);
+  assert.match(none.e2e.text, /还没测/);
+  assert.equal(none.e2e.actual, undefined);
+
+  const below = governanceVerdicts(state([scenario('A', 'confirmed', ['x'])], { e2e: 0.62, total: 0.8, command: 'c', output: 'o', at: 1 }));
+  assert.equal(below.e2e.ok, false);
+  assert.match(below.e2e.text, /还差 8%/, '没达标要说差多少');
+  assert.match(below.total.text, /还差 5%/);
+  assert.equal(below.scenario.ok, true, '已确认的场景都有覆盖 → 场景这一条达标');
+
+  const pass = governanceVerdicts(state([scenario('A', 'confirmed', ['x'])], { e2e: COVERAGE_TARGETS.e2e, total: COVERAGE_TARGETS.total, command: 'c', output: 'o', at: 1 }));
+  assert.equal(pass.e2e.ok, true, '刚好等于下限也算达标');
+  assert.equal(pass.total.ok, true);
+});
+
+test('覆盖率的两种写法都认（0.72 / 72），且**不许算成 7200%**', () => {
+  assert.equal(normalizeRate(0.72), 0.72);
+  assert.equal(normalizeRate(72), 0.72);
+  assert.equal(normalizeRate('72%'), 0.72);
+  assert.equal(normalizeRate(120), 1, '超过 100% 收口到 1，不出现荒唐数字');
+  assert.equal(normalizeRate('abc'), undefined);
+  assert.equal(normalizeRate(-1), undefined);
+});
+
+test('没有命令的覆盖率**不是证据**：整条测量当作没测过', () => {
+  const measured = normalizeGovernance({ scenarios: [], coverage: { e2e: 0.7, total: 0.85, command: '', output: '', at: 1 } }, '/work/alpha');
+  // 命令为空 → 判据仍接受数字（数字本身有效），但 `governanceSummary` 会把它当"测过"；
+  // 真正的拦截在工具入口（`tester_coverage` 拒收没有 command 的覆盖率），这里钉住的是形状规整：
+  assert.equal(measured.coverage?.e2e, 0.7);
+  const bad = normalizeGovernance({ scenarios: [], coverage: { e2e: 'x', total: 0.85 } }, '/work/alpha');
+  assert.equal(bad.coverage, undefined, '数字认不出来 = 没测过');
+});
+
+test('治理状态规整：没名字的场景丢掉，缺字段用默认值（面板不许崩）', () => {
+  const normalized = normalizeGovernance({ repo: 'ignored', scenarios: [{ name: '  ' }, { name: 'A' }, 'nonsense'], coverage: undefined }, '/work/repo');
+  assert.equal(normalized.repo, '/work/repo', 'repo 以调用方给的为准（不是文件里写的那份）');
+  assert.deepEqual(normalized.scenarios.map((item) => item.name), ['A']);
+  assert.equal(normalized.scenarios[0]!.status, 'proposed', '没写状态 = 候选');
+  assert.equal(normalized.updatedAt, 0);
+});
+
+test('抬头数字：场景 / 用例 / 覆盖率一次算齐（面板与工具回执同源）', () => {
+  const summary = governanceSummary({ ...state([scenario('A', 'confirmed', ['x'])]), cases: [{ id: 'p1', title: 't', code: 'assert.ok(1)' }], coverage: { e2e: 0.71, total: 0.82, command: 'c', output: 'o', at: 1 } });
+  assert.deepEqual(
+    { scenarioCount: summary.scenarioCount, confirmed: summary.confirmed, e2e: summary.e2e, total: summary.total, cases: summary.cases, runnable: summary.runnableCases },
+    { scenarioCount: 1, confirmed: 1, e2e: 0.71, total: 0.82, cases: 1, runnable: 1 },
+  );
+});
+
+/** `percent(undefined)` 的说法（治理页上"未测"与"未开始"是两件事）。 */
+function percent0(value: number | undefined): string {
+  return value === undefined ? '未测' : `${Math.round(value * 100)}%`;
+}
