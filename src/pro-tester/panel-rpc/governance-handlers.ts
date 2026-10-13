@@ -3,7 +3,9 @@
  * 与"探测那条流水线"没有关系——它们读写的是**按仓库**的治理状态）。
  */
 import { governanceRequestText } from '../domain/governance-request.js';
-import { scenarioStats } from '../domain/governance.js';
+import {
+  scenarioStats,
+} from '../domain/governance.js';
 import { loadGovernance, saveGovernance } from '../persistence/governance-store.js';
 import { cwdForPanel, textOf, type HandlerDeps, type PanelBody, type PanelHandler } from './panel-deps.js';
 
@@ -23,6 +25,15 @@ export const governanceHandlers: Record<'pro-tester/scenario' | 'pro-tester/gove
     const { state } = await loadGovernance(cwd);
     const scenario = state.scenarios.find((item) => item.id === id);
     if (!scenario) throw new Error(`这份仓库的治理里没有场景 ${id}（可能刚被清掉，刷新看看）。`);
+    if (status === 'rejected') {
+      // **"不需要"就是删掉**（用户拍的：没必要记录）——连同它名下的 e2e 用例一起淘汰，
+      // 落盘时的清理会把那些用例文件从项目目录里删掉。
+      state.scenarios = state.scenarios.filter((item) => item.id !== id);
+      for (const item of state.cases) if (item.scenarioId === id) item.status = 'dropped';
+      const pruned = await saveGovernance(state);
+      deps.log('测试方案治理：场景标成"不需要"并删除', { repo: cwd, scenario: scenario.name, pruned: pruned.removed.length });
+      return { ...state, cwdSource: source, removed: scenario.name, ...(pruned.removed.length ? { prunedCases: pruned.removed } : {}) };
+    }
     scenario.status = status;
     scenario.at = Date.now();
     await saveGovernance(state);

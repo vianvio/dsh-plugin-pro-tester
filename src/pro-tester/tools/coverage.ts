@@ -15,7 +15,16 @@
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { clipOutput } from '../domain/evidence.js';
 import { redactSecrets } from '../domain/redact.js';
-import { governanceSummary, governanceVerdicts, normalizeRate, normalizeScenario, scenarioRateLabel, scenarioStats, type Scenario } from '../domain/governance.js';
+import {
+  governanceSummary,
+  governanceVerdicts,
+  normalizeRate,
+  normalizeScenario,
+  scenarioRateLabel,
+  scenarioStats,
+  type Scenario,
+} from '../domain/governance.js';
+import { caseCommandOf, caseStats, caseTargetOf, normalizeCaseItem, type CaseItem } from '../domain/governance-cases.js';
 import { loadGovernance, saveGovernance } from '../persistence/governance-store.js';
 import { cwdOf, sessionOf, text, type ToolDeps, type ToolExec } from './shared.js';
 
@@ -28,6 +37,8 @@ import { cwdOf, sessionOf, text, type ToolDeps, type ToolExec } from './shared.j
  */
 let scenarioSeq = 0;
 const nextScenarioId = (): string => `sc_${Date.now().toString(36)}_${(scenarioSeq += 1).toString(36)}`;
+let caseSeq = 0;
+const nextCaseId = (): string => `case_${Date.now().toString(36)}_${(caseSeq += 1).toString(36)}`;
 
 const SCENARIO_SCHEMA = {
   type: 'object',
@@ -43,13 +54,39 @@ const SCENARIO_SCHEMA = {
   },
 } as const;
 
+const CASE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    id: { type: 'string', description: '已有用例的 id（整合 / 淘汰 / 改目的时带上）。' },
+    kind: { type: 'string', enum: ['e2e', 'unit'], description: 'e2e=端到端；unit=单测。' },
+    purpose: { type: 'string', description: '**这条用例是干什么的**（一句话；单测卡片上会显示它）。' },
+    code: { type: 'string', description: '用例代码（含断言）。会写到项目目录 .pro-tester/cases/ 下，要能真跑。' },
+    scenarioId: { type: 'string', description: '它覆盖哪条场景（e2e 应该都有；单测可以没有）。' },
+    target: { type: 'string', description: '落点（相对仓库根；默认 .pro-tester/cases/<kind>-<id>.test.mjs）。' },
+    command: { type: 'string', description: '跑它的命令（默认 `node --test <target>`）。' },
+    status: { type: 'string', enum: ['new', 'kept', 'dropped'], description: 'new=探测刚新增；kept=治理评估后保留；dropped=淘汰（文件会被删掉）。' },
+    note: { type: 'string', description: '淘汰 / 保留的理由（别让下一个人重新加一遍）。' },
+  },
+} as const;
+
 export function coverageTool(deps: ToolDeps) {
   return defineTool({
     name: 'tester_coverage',
     description:
       '记录**端到端场景**与**覆盖率**（测试方案治理）。场景先只交候选（status=proposed）并在对话里与用户逐条确认——**用户确认的才算数**，确认要做的必须全覆盖；覆盖率必须带真跑过的命令与输出（e2e ≥70%、加单测 ≥85% 是硬指标）。回执给出缺口与下一步。',
     parameters: {
-      scenarios: { type: 'array', items: SCENARIO_SCHEMA, description: '新增或更新场景（按 id / name 命中已有条目则更新）。' },
+      scenarios: {
+        type: 'array',
+        items: SCENARIO_SCHEMA,
+        description: '新增或更新场景（按 id / name 命中已有条目则更新）。**标成 rejected 的会被直接删掉**（不必要的场景不记录）。',
+      },
+      cases: {
+        type: 'array',
+        items: CASE_SCHEMA,
+        description: '用例清单的更新（探测新增的用例也登记在这里）：整合、去重、按维护性评估后保留 / 淘汰。',
+      },
+      drop: { type: 'array', items: { type: 'string' }, description: '要淘汰的用例 id（写清理由走 cases 里的 note 更好）。' },
       e2e: { type: 'number', description: '端到端场景全跑过之后的代码覆盖率（0.7 或 70 都认）。' },
       total: { type: 'number', description: '加上单测之后的总覆盖率（0.85 或 85 都认）。' },
       command: { type: 'string', description: '跑覆盖率的那条命令（**逐字粘贴**，含完整路径与参数）。' },
@@ -72,10 +109,19 @@ export function coverageTool(deps: ToolDeps) {
         const current = state;
         const added: string[] = [];
         const updated: string[] = [];
+        const removed: string[] = [];
+        const dropped: string[] = [];
         for (const raw of wanted) {
           const name = String(raw.name ?? '').trim();
           const existing = current.scenarios.find((item) => (raw.id ? item.id === raw.id : item.name === name));
           if (existing) {
+            // **被标"不需要"的场景直接删掉**（用户拍的：没必要记录）——顺带把它名下的 e2e 用例也淘汰。
+            if (raw.status === 'rejected') {
+              current.scenarios = current.scenarios.filter((item) => item.id !== existing.id);
+              for (const item of current.cases) if (item.scenarioId === existing.id) item.status = 'dropped';
+              removed.push(existing.name);
+              continue;
+            }
             // 更新：只覆盖显式给了的字段（"只把状态改成 confirmed"不该把 steps 清空）。
             if (name) existing.name = name;
             if (Array.isArray(raw.steps) && raw.steps.length) existing.steps = raw.steps.map((step) => String(step).trim()).filter(Boolean);
@@ -87,10 +133,41 @@ export function coverageTool(deps: ToolDeps) {
             updated.push(existing.name);
             continue;
           }
+          if (raw.status === 'rejected') continue; // 新提的候选又被标"不需要"：不记录
           const scenario = normalizeScenario({ ...raw, at: Date.now() }, nextScenarioId()) as Scenario | undefined;
           if (!scenario) throw new Error('每条场景都要有 name（一句话说清这条业务链路）。');
           current.scenarios.push(scenario);
           added.push(scenario.name);
+        }
+        // 用例清单：探测新增的登记进来、治理整合（改目的 / 改代码 / 认领场景）、淘汰（文件会被删掉）。
+        for (const raw of args.cases ?? []) {
+          const existing = raw.id ? current.cases.find((item) => item.id === raw.id) : undefined;
+          if (existing) {
+            if (typeof raw.purpose === 'string' && raw.purpose.trim()) existing.purpose = raw.purpose.trim();
+            if (typeof raw.code === 'string' && raw.code.trim()) existing.code = raw.code;
+            if (typeof raw.scenarioId === 'string') existing.scenarioId = raw.scenarioId.trim() || undefined;
+            if (typeof raw.target === 'string' && raw.target.trim()) existing.target = raw.target.trim();
+            if (typeof raw.command === 'string' && raw.command.trim()) existing.command = raw.command.trim();
+            if (raw.status) existing.status = raw.status;
+            if (typeof raw.note === 'string' && raw.note.trim()) existing.note = raw.note.trim();
+            existing.at = Date.now();
+            if (existing.status === 'dropped') dropped.push(existing.id);
+            else updated.push(existing.id);
+            continue;
+          }
+          if (raw.status === 'dropped') continue; // 淘汰一条不存在的用例：没什么可做的
+          const item = normalizeCaseItem({ ...raw, at: Date.now() }, nextCaseId()) as CaseItem | undefined;
+          if (!item) throw new Error('每条用例都要有 purpose（这条是干什么的）与可执行的 code。');
+          current.cases.push(item);
+          added.push(`用例 ${item.id}`);
+        }
+        // 显式淘汰：按 id 标记（写清理由是调用方的事，回执里会把淘汰清单列出来）。
+        for (const id of args.drop ?? []) {
+          const item = current.cases.find((entry) => entry.id === id);
+          if (!item || item.status === 'dropped') continue;
+          item.status = 'dropped';
+          item.at = Date.now();
+          dropped.push(id);
         }
         let measured: { e2e: number; total: number } | undefined;
         if (hasRates) {
@@ -104,16 +181,23 @@ export function coverageTool(deps: ToolDeps) {
           measured = { e2e, total };
         }
         current.updatedAt = Date.now();
-        await saveGovernance(current);
+        const pruned = await saveGovernance(current);
         const stats = scenarioStats(current);
+        const cases = caseStats(current);
         const verdicts = governanceVerdicts(current);
-        deps.log('测试方案治理：记录', { repo, added: added.length, updated: updated.length, ...(measured ? measured : {}) });
+        deps.log('测试方案治理：记录', { repo, added: added.length, updated: updated.length, dropped: dropped.length, pruned: pruned.removed.length, ...(measured ? measured : {}) });
         return JSON.stringify(
           {
             repo,
             scenario: { total: stats.total, confirmed: stats.confirmed, covered: stats.covered, rate: scenarioRateLabel(stats) },
             added,
             updated,
+            ...(removed.length ? { removedScenarios: removed } : {}),
+            cases: { total: cases.total, e2e: cases.e2e, unit: cases.unit, fresh: cases.fresh, dropped: cases.dropped },
+            ...(dropped.length ? { droppedCases: dropped } : {}),
+            // 第 4 条：不在清单里的用例被清掉了——删了什么必须说出来。
+            ...(pruned.removed.length ? { prunedCases: pruned.removed } : {}),
+            ...(pruned.errors.length ? { pruneErrors: pruned.errors } : {}),
             ...(measured ? { coverage: { e2e: `${Math.round(measured.e2e * 100)}%`, total: `${Math.round(measured.total * 100)}%` } } : {}),
             summary: governanceSummary(current),
             verdicts: { scenario: verdicts.scenario.text, e2e: verdicts.e2e.text, total: verdicts.total.text },

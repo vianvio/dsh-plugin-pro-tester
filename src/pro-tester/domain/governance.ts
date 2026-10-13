@@ -1,24 +1,12 @@
 /**
- * **测试方案治理**：当前仓库的端到端场景覆盖度 + 代码覆盖率目标（领域规则）。
+ * **测试方案治理**：当前仓库的场景覆盖度 + 代码覆盖率目标（领域规则；用例清单在 `governance-cases.ts`）。
  *
- * 为什么要有这一层（用户拍的需求，起因是真实痛点）：反复探测会让**用例越来越多**——每次 run 都按
- * "这条发现要有个能跑的用例"生产几条，跑完留在仓库里；老用例的兼容性（还能不能跑）与可用性
- * （断言的是不是正确行为）没人管。要治的是**覆盖度**，而覆盖度的单位是**场景（业务链路）**：
- *
- * 1. **先设计场景，再与用户确认**——模型提的只是候选（`proposed`），人确认过的（`confirmed`）
- *    才算数；确认要做的必须**全覆盖**，这是唯一的硬指标；
- * 2. **代码覆盖率两个下限**：端到端场景全跑过之后 **≥70%**，加上单测 **≥85%**
- *    （`COVERAGE_TARGETS`；数字必须来自真跑过的命令）。
- *
- * **作用域是仓库，不是某一次 run**（用户拍的："他是针对当前仓库的检测"）：场景与覆盖率是这份仓库的
- * 测试资产，跨 run 累积——所以它有自己的入口（对话区里与「测试专家」并列的视图）与自己的一份存储
- * （`persistence/governance-store.ts`），不挂在 run 上。
- *
- * 判据都在这里（覆盖率怎么算、缺口是哪些、达标没有、治理正文怎么写），面板、工具、报告读同一份——
- * 两处各算一次必然分叉（"面板说还差 2 个场景、工具说齐了"）。
+ * 两条硬指标（用户拍的）：**确认过的场景必须全覆盖**；**代码覆盖率端到端 ≥70%、加单测 ≥85%**。
+ * 作用域是**仓库**（"针对当前仓库的检测"）：跨 run 累积，落在项目目录里（`persistence/governance-store.ts`）。
+ * 判据只有这一份——面板、工具、注入主对话的任务书读的都是它。
  */
 import { isRunnable } from './case.js';
-import type { PlanItem } from './types.js';
+import { managedCases, normalizeCaseItem, type CaseItem } from './governance-cases.js';
 
 /** 覆盖率下限（用户拍的）：端到端场景验证后 70%，加上单测 85%。 */
 export const COVERAGE_TARGETS = { e2e: 0.7, total: 0.85 } as const;
@@ -49,20 +37,33 @@ export interface CoverageMeasurement {
   at: number;
 }
 
-/** 这份仓库的治理状态（一份文件一份，见 `persistence/governance-store.ts`）。 */
+/**
+ * **一条被治理的用例**（端到端或单测）。
+ *
+ * 关键口径（用户拍的）：**探测与治理用的是同一批用例**——探测负责"用"和"新增"，治理负责
+ * 整合、去重、按维护性评估、必要时淘汰。所以清单是**一份**：`governance.json` 里记着谁在清单里，
+ * 治理目录下只留清单里的用例文件（不在清单里的一律清掉，见 `host/governance-cases.ts`）。
+ *
+ * `status` 是它现在的位置：
+ * * `new` —— 探测刚新增、还没被治理过（**允许存在，但不能一直没人管**）；
+ * * `kept` —— 治理评估后保留（有明确目的、不重复、能跑）；
+ * * `dropped` —— 治理判定淘汰（重复 / 失效 / 维护性差）——文件会被删掉，清单里只留一条墓碑记录。
+ */
 export interface GovernanceState {
   /** 这份治理属于哪个仓库（范围根）。 */
   repo: string;
+  /** **只留要做的场景**：候选在确认前存在，被标"不需要"的直接删掉（用户拍的：没必要记录）。 */
   scenarios: Scenario[];
+  /** 用例清单（探测新增 + 治理整合后的结果；见 `CaseItem`）。 */
+  cases: CaseItem[];
   coverage?: CoverageMeasurement;
-  /** 这份仓库现在有多少条用例（单测 + 端到端）——反复探测的"用例堆"有多大，先看得见。 */
-  cases?: PlanItem[];
   updatedAt: number;
 }
 
-export const EMPTY_GOVERNANCE = (repo: string): GovernanceState => ({ repo, scenarios: [], updatedAt: 0 });
+/** 治理目录（在**项目目录**里，可入库、可 review）：场景与用例代码的规范落点。 */
+export const EMPTY_GOVERNANCE = (repo: string): GovernanceState => ({ repo, scenarios: [], cases: [], updatedAt: 0 });
 
-/** 场景的状态名（面板与报告共用一份，别处不许再写一份中文）。 */
+/** 老数据 / 半截对象 → 结构化用例（没目的或缺代码的丢掉：清单里不留说不清的条目）。 */
 export const SCENARIO_STATUS_LABEL: Record<ScenarioStatus, string> = {
   proposed: '待确认',
   confirmed: '已确认',
@@ -122,11 +123,14 @@ export function normalizeGovernance(raw: unknown, repo: string): GovernanceState
     .map((entry, index) => normalizeScenario(entry, `sc_${index}`))
     .filter((entry): entry is Scenario => Boolean(entry));
   const coverage = normalizeMeasurement(item.coverage);
+  const cases = (Array.isArray(item.cases) ? item.cases : [])
+    .map((entry, index) => normalizeCaseItem(entry, `case_${index}`))
+    .filter((entry): entry is CaseItem => Boolean(entry));
   return {
     repo,
     scenarios,
+    cases,
     ...(coverage ? { coverage } : {}),
-    ...(Array.isArray(item.cases) ? { cases: item.cases as PlanItem[] } : {}),
     updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : 0,
   };
 }
@@ -237,7 +241,7 @@ export interface GovernanceSummary {
 export function governanceSummary(state: GovernanceState): GovernanceSummary {
   const stats = scenarioStats(state);
   const measured = normalizeMeasurement(state.coverage);
-  const cases = state.cases ?? [];
+  const cases = managedCases(state);
   return {
     scenarioCount: stats.total,
     confirmed: stats.confirmed,

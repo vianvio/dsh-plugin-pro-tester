@@ -62,6 +62,7 @@ src/pro-tester/
     temp-clean.ts               收尾清理的 IO：删 `<范围根>/.pro-tester/` 与本次探针的会话记录（判据在 domain/temp-files.ts）
   domain/
     types.ts                    Run / Task / Finding / Evidence / Checklist / 上限常量（范围转出 scope.ts、用例转出 case.ts）
+    governance-cases.ts         用例清单：一条用例的形状、规整、规范落点、该不该留在项目目录里
     governance.ts               测试方案治理的判据：场景覆盖、缺口、覆盖率目标（70%/85%）、达标判词
     governance-request.ts       「开始治理」投进主对话的任务书（现状 + 目标 + 顺序 + 纪律 + 缺口逐条点名）
     temp-files.ts               中间文件的判据：什么算临时（`.pro-tester/`）、缩写命令怎么认、清理结果怎么说
@@ -183,6 +184,7 @@ src/pro-tester/
     findings-help.tsx           「发现」页那份解释文案（弹窗正文；数字来自 domain 的统计）
     tabs/process.tsx / tabs/findings.tsx
                                 探测那项能力的两个页签（报告不再是页签：内容与发现重复，交付走表头的「复制报告」）
+    governance-cases.tsx        「单测」页签的用例卡片（第一行就是这条用例干什么用）
     governance.tsx              「测试方案治理」：**与探测同级的能力**（入口仍在测试专家里）——四个数字 + 场景流程 + 开始治理
     scenario-flow.tsx           场景流程展示：一条业务链路的步骤流 + 状态 + 覆盖（缺口用 warn 描边）
 src/utils/                     从 plugin-shared 复制进来的最小集合（vendored；见 src/utils/README.md）

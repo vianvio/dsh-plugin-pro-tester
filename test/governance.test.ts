@@ -18,6 +18,7 @@ import {
   type GovernanceState,
   type Scenario,
 } from '../src/pro-tester/domain/governance.js';
+import { caseCommandOf, caseStats, casesOfScenario, managedCases } from '../src/pro-tester/domain/governance-cases.js';
 
 const scenario = (name: string, status: Scenario['status'], coveredBy?: string[]): Scenario => ({
   id: name,
@@ -28,9 +29,10 @@ const scenario = (name: string, status: Scenario['status'], coveredBy?: string[]
   ...(coveredBy ? { coveredBy } : {}),
 });
 
-const state = (scenarios: Scenario[], coverage?: GovernanceState['coverage']): GovernanceState => ({
+const state = (scenarios: Scenario[], coverage?: GovernanceState['coverage'], cases: GovernanceState['cases'] = []): GovernanceState => ({
   repo: '/work/alpha',
   scenarios,
+  cases,
   updatedAt: 1,
   ...(coverage ? { coverage } : {}),
 });
@@ -100,7 +102,8 @@ test('治理状态规整：没名字的场景丢掉，缺字段用默认值（�
 });
 
 test('抬头数字：场景 / 用例 / 覆盖率一次算齐（面板与工具回执同源）', () => {
-  const summary = governanceSummary({ ...state([scenario('A', 'confirmed', ['x'])]), cases: [{ id: 'p1', title: 't', code: 'assert.ok(1)' }], coverage: { e2e: 0.71, total: 0.82, command: 'c', output: 'o', at: 1 } });
+  const cases = [{ id: 'case_1', kind: 'unit' as const, purpose: '这条测什么', code: 'assert.ok(1)', status: 'kept' as const, at: 1 }];
+  const summary = governanceSummary(state([scenario('A', 'confirmed', ['x'])], { e2e: 0.71, total: 0.82, command: 'c', output: 'o', at: 1 }, cases));
   assert.deepEqual(
     { scenarioCount: summary.scenarioCount, confirmed: summary.confirmed, e2e: summary.e2e, total: summary.total, cases: summary.cases, runnable: summary.runnableCases },
     { scenarioCount: 1, confirmed: 1, e2e: 0.71, total: 0.82, cases: 1, runnable: 1 },
@@ -111,3 +114,35 @@ test('抬头数字：场景 / 用例 / 覆盖率一次算齐（面板与工具�
 function percent0(value: number | undefined): string {
   return value === undefined ? '未测' : `${Math.round(value * 100)}%`;
 }
+
+test('用例清单：目的说不清的丢掉；淘汰的不算"该留在项目目录里"的那些', () => {
+  const normalized = normalizeGovernance(
+    {
+      scenarios: [],
+      cases: [
+        { id: 'c1', kind: 'unit', purpose: '防止 A 回归', code: 'assert.ok(1)', status: 'new' },
+        { id: 'c2', kind: 'e2e', purpose: '', code: 'assert.ok(1)' },
+        { id: 'c3', kind: 'unit', purpose: '没有代码', code: '  ' },
+        { id: 'c4', kind: 'e2e', purpose: '重复覆盖', code: 'assert.ok(1)', status: 'dropped', note: '与 c1 重复' },
+      ],
+    },
+    '/work/alpha',
+  );
+  assert.deepEqual(normalized.cases.map((item) => item.id), ['c1', 'c4'], '没目的 / 没代码的不进清单');
+  assert.equal(normalized.cases[0]!.target, '.pro-tester/cases/unit-c1.test.mjs', '规范落点在治理目录下');
+  assert.equal(normalized.cases[0]!.status, 'new', '新增的默认待整合');
+  const stats = caseStats(normalized);
+  assert.deepEqual({ e2e: stats.e2e, unit: stats.unit, fresh: stats.fresh, dropped: stats.dropped }, { e2e: 0, unit: 1, fresh: 1, dropped: 1 });
+  assert.deepEqual(managedCases(normalized).map((item) => item.id), ['c1'], '淘汰的不再"该留在目录里"→ 会被清理掉');
+  assert.equal(caseCommandOf(normalized.cases[0]!), 'node --test .pro-tester/cases/unit-c1.test.mjs');
+});
+
+test('场景与用例挂得上：casesOfScenario 按场景取（e2e 卡片要能点回场景）', () => {
+  const s = scenario('A', 'confirmed', ['x']);
+  const normalized = normalizeGovernance(
+    { scenarios: [s], cases: [{ id: 'c1', kind: 'e2e', purpose: '走通 A', code: 'assert.ok(1)', scenarioId: 'A', status: 'kept' }] },
+    '/work/alpha',
+  );
+  assert.deepEqual(casesOfScenario(normalized, 'A').map((item) => item.id), ['c1']);
+  assert.deepEqual(casesOfScenario(normalized, 'B'), []);
+});

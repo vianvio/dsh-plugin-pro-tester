@@ -13,7 +13,7 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { existsSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fakeParent } from './helpers/subagents.js';
@@ -21,7 +21,7 @@ import { RunStore } from '../src/pro-tester/persistence/run-store.js';
 import { scratchPath } from './helpers/scratch.js';
 import { goodTesterTools } from '../src/pro-tester/tools/index.js';
 import { handlePanelEndpoint } from '../src/pro-tester/panel-rpc/router.js';
-import { governancePath, repoKey } from '../src/pro-tester/persistence/governance-store.js';
+import { governancePath } from '../src/pro-tester/persistence/governance-store.js';
 import { testWebRecipe } from './helpers/web-recipe.js';
 import type { GovernanceState } from '../src/pro-tester/domain/governance.js';
 
@@ -95,7 +95,7 @@ test('端到端：记场景 → 读回判词 → 逐条确认 → 开始治理�
     const file = governancePath(repo);
     assert.ok(existsSync(file), `治理状态要落在 ${file}`);
     assert.equal(JSON.parse(readFileSync(file, 'utf8')).scenarios.length, 3);
-    assert.deepEqual(readdirSync(join(home, 'governance')), [`${repoKey(repo)}.json`]);
+    assert.ok(file.startsWith(repo), '治理资产落在**项目目录**里（要能跟着仓库走、能 review）');
 
     // 4) 读端点把它读回来（面板看到的与工具写的必须是同一份）。
     const listed = (await call(deps, 'pro-tester/governance', { cwd: repo })) as GovernanceState;

@@ -12,7 +12,16 @@
  * 没有 run 也能用：治理不依赖某一次测试。
  */
 import { useEffect, useState } from 'react';
-import { governanceSummary, governanceVerdicts, percent, scenarioRateLabel, scenarioStats, type GovernanceState } from '../domain/governance.js';
+import {
+  governanceSummary,
+  governanceVerdicts,
+  percent,
+  scenarioRateLabel,
+  scenarioStats,
+  type GovernanceState,
+} from '../domain/governance.js';
+import { caseStats } from '../domain/governance-cases.js';
+import { CaseCard } from './governance-cases.js';
 import { useGovernance } from './hooks.js';
 import { section } from './parts.js';
 import { ScenarioFlow } from './scenario-flow.js';
@@ -53,6 +62,7 @@ export function GovernancePanel(props: GovernancePanelProps) {
   const act = fetched.act;
   const setState = fetched.setState;
   const [note, setNote] = useState('');
+  const [tab, setTab] = useState<'scenarios' | 'cases'>('scenarios');
   const working = Boolean(busy) || Boolean(mainWorking);
 
   useEffect(() => {
@@ -71,6 +81,7 @@ export function GovernancePanel(props: GovernancePanelProps) {
   const stats = scenarioStats(state);
   const summary = governanceSummary(state);
   const verdicts = governanceVerdicts(state);
+  const cases = caseStats(state);
 
   /** 场景确认 / 不要：直接改状态（不必绕模型——"要不要做"是人的判断，点一下就该生效）。 */
   const decide = async (id: string, status: 'confirmed' | 'rejected') => {
@@ -122,6 +133,30 @@ export function GovernancePanel(props: GovernancePanelProps) {
       </div>
       {note && <div style={{ fontSize: 11, color: COLORS.muted, marginTop: 6 }}>{note}</div>}
 
+      {/* 两个页签：场景（业务链路）与用例（单测/端到端一张卡一条，卡上第一行是目的）。 */}
+      <div style={{ display: 'flex', gap: 4, marginTop: 10, flexWrap: 'wrap' }}>
+        {(['scenarios', 'cases'] as const).map((id) => (
+          <button key={id} type="button" onClick={() => setTab(id)} style={{ background: tab === id ? '#ffffff14' : 'transparent', border: `1px solid ${tab === id ? COLORS.accent + '88' : 'transparent'}`, color: tab === id ? COLORS.color : COLORS.muted, borderRadius: 6, padding: '2px 10px', fontSize: 11, cursor: 'pointer' }}>
+            {id === 'scenarios' ? `场景（${stats.total}）` : `单测与用例（${cases.e2e + cases.unit}）`}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'cases' ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
+          {cases.e2e + cases.unit === 0 ? (
+            <div style={{ fontSize: 12, color: COLORS.muted, lineHeight: 1.7 }}>
+              还没有登记用例。探测新增的用例会自动进清单（状态「待整合」）；治理这一步要逐条给它们写清**目的**，
+              再决定保留还是淘汰——**说不清目的的用例就是维护负担**。
+            </div>
+          ) : (
+            [...cases.managed, ...(state.cases ?? []).filter((item) => item.status === 'dropped')].map((item) => (
+              <CaseCard key={item.id} item={item} {...(item.scenarioId && state.scenarios.find((entry) => entry.id === item.scenarioId) ? { scenarioName: state.scenarios.find((entry) => entry.id === item.scenarioId)!.name } : {})} />
+            ))
+          )}
+        </div>
+      ) : (
+        <>
       {section(`场景流程（${stats.total}）`)}
       {stats.total === 0 ? (
         <div style={{ fontSize: 12, color: COLORS.muted, lineHeight: 1.7 }}>
@@ -155,6 +190,8 @@ export function GovernancePanel(props: GovernancePanelProps) {
         <div style={{ fontSize: 11, color: COLORS.warn, marginTop: 8 }}>
           缺口 {stats.gaps.length} 个：{stats.gaps.map((item) => item.name).join('、')}——点「开始治理」让主对话逐条补上（每条都要有能跑的端到端用例）。
         </div>
+      )}
+        </>
       )}
     </>
   );
