@@ -185,3 +185,37 @@ test('探针产出的用例自动进清单（状态"待整合"）：按发现 id
   const again = await registerFindingCases(run, [finding.id]);
   assert.deepEqual(again, { added: [], updated: [], errors: [] }, '清单里没有它了才算新增；这里既没新增也没更新（幂等）');
 });
+
+test('重复候选：只报"窄锚点"与真正的标题撞车，管道模块与夹具里的假 test() 不算', async () => {
+  const { overlapGroups, profileCase, scanCaseOverlaps } = await import('../src/pro-tester/analysis/case-overlaps.js');
+  const { mkdtempSync, writeFileSync, mkdirSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+
+  const repo = mkdtempSync(join(tmpdir(), 'overlaps-'));
+  mkdirSync(join(repo, 'test'), { recursive: true });
+  // 真实形状：12 条用例里 2 条盯窄模块（真重复）、8 条都碰基础设施，其中一条夹具里带假 test('x')。
+  // 两条用例盯**同一小批模块**（≥2 个共有），标题也撞车——这就是"同一件事两份测试"的形状
+  writeFileSync(join(repo, 'test', 'a.test.ts'), "import { x } from '../src/narrow/mod.js';\nimport { w } from '../src/narrow/other.js';\ntest('同一件事', () => {});\n");
+  writeFileSync(join(repo, 'test', 'b.test.ts'), "import { y } from '../src/narrow/mod.js';\nimport { v } from '../src/narrow/other.js';\ntest('同一件事', () => {});\n");
+  const names = ['c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'];
+  names.forEach((name, index) => {
+    const fake = index === 0 ? "const fixture = \"test('x', () => {})\";\n" : '';
+    writeFileSync(join(repo, 'test', `${name}.test.ts`), `import { z } from '../src/plumbing.js';\n${fake}test('第 ${index} 件不同的事', () => {});\n`);
+  });
+  writeFileSync(join(repo, 'test', 'k.test.ts'), "test('孤立的用例', () => {});\n");
+  writeFileSync(join(repo, 'test', 'l.test.ts'), "test('另一条孤立的用例', () => {});\n");
+
+  const cases = ['a', 'b', ...names, 'k', 'l'].map((name) => ({ id: name, kind: 'unit' as const, purpose: name, code: '', target: `test/${name}.test.ts`, status: 'new' as const, at: 1 }));
+  const groups = scanCaseOverlaps(repo, cases);
+  const whys = groups.map((g) => `${g.why}|${g.anchor}`);
+  assert.ok(whys.some((w) => w.includes('标题完全撞车') && w.includes('同一件事')), `标题撞车要报：${whys.join(' / ')}`);
+  assert.ok(whys.some((w) => w.includes('narrow/mod')), '窄模块（只有这两条盯）要报');
+  assert.ok(!whys.some((w) => w.includes('plumbing')), `基础设施模块（8/12 条都碰）不许报：${whys.join(' / ')}`);
+  assert.ok(!whys.some((w) => w.includes('|x')), "夹具里的假 test('x') 不算撞车");
+  assert.equal(profileCase({ id: 'c', target: 'test/c.test.ts', code: '' }, repo).titles.length, 1, '只认顶格的 test()');
+
+  // 同一个落点被登记两次 = 清单自己的重复，单独报一类。
+  const dup = overlapGroups([{ id: 'p1', target: 'test/x.test.ts', modules: [], titles: [] }, { id: 'p2', target: 'test/x.test.ts', modules: [], titles: [] }]);
+  assert.ok(dup.some((g) => g.why.includes('登记了两次')), '同一份文件登记两次要单独报');
+});

@@ -100,6 +100,7 @@ src/pro-tester/
     entries.ts                  运行期入口的发现（package.json / 构建 entryPoints / 惯例目录）：测试面与可删减事实共用一份
     deletion.ts                 可删减的形状判据：导出符号、引用索引、可达性、自成一圈的簇、单实现者的抽象
     residue.ts                  残留痕迹：标记、被注释掉的代码、纯转发文件、只剩注释的空壳
+    case-overlaps.ts            重复用例候选：同模块 / 标题撞车（治理要解决的"同一件事两份测试"）
     facts/size.ts               wc -l + 顶层声明数
     facts/deps.ts               import 边、目录边、环、外部包
     facts/duplicates.ts         相同文件、同键映射块、重名导出

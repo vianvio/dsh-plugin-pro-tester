@@ -13,6 +13,7 @@ import { renderStatus } from '../reporting/status.js';
 import { detailOf } from '../reporting/detail.js';
 import { parallelism } from '../dispatch/provider.js';
 import { scanRepos } from '../git/scan.js';
+import { scanCaseOverlaps } from '../analysis/case-overlaps.js';
 import { loadGovernance } from '../persistence/governance-store.js';
 
 /** 宿主半的端点实现：纯数据进、纯数据出，异常由 router 收成一条 ok:false（面板据此显示原话）。 */
@@ -62,7 +63,9 @@ export const readHandlers = {
     const { cwd, source } = cwdForPanel(deps, body);
     const { state, bad } = await loadGovernance(cwd);
     if (bad) deps.logWarn?.('治理状态读不出来，按空白返回', { cwd });
-    return { ...state, cwdSource: source, ...(bad ? { note: '治理状态文件读不出来（已按空白处理，下次记录会覆盖它）。' } : {}) };
+    // 重复候选**每次读的时候现算**（测试文件随时在变，缓存反而会说谎）：治理要解决的就是"同一件事两份测试"。
+    const overlaps = scanCaseOverlaps(cwd, state.cases);
+    return { ...state, overlaps, cwdSource: source, ...(bad ? { note: '治理状态文件读不出来（已按空白处理，下次记录会覆盖它）。' } : {}) };
   },
 
   'pro-tester/repos': async (body: PanelBody, deps: HandlerDeps) => {

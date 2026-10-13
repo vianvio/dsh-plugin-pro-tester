@@ -5,8 +5,9 @@
  * 判据仍在 `domain/governance.ts`，这里只负责把它说成给模型看的中文。
  */
 import { COVERAGE_TARGETS, governanceSummary, governanceVerdicts, percent, scenarioRateLabel, scenarioStats, type GovernanceState } from './governance.js';
+import type { OverlapGroup } from '../analysis/case-overlaps.js';
 
-export function governanceRequestText(state: GovernanceState): string {
+export function governanceRequestText(state: GovernanceState, overlaps: readonly OverlapGroup[] = []): string {
   const stats = scenarioStats(state);
   const verdicts = governanceVerdicts(state);
   const summary = governanceSummary(state);
@@ -27,6 +28,17 @@ export function governanceRequestText(state: GovernanceState): string {
   lines.push('3. **量覆盖率**：真跑一次覆盖率（端到端一套、加上单测一套），把命令与输出交给 `tester_coverage`；');
   lines.push('4. **反复探测留下的用例堆要一起治**：重复的合并、失效的淘汰、老用例的兼容性（还能不能跑）与可用性（断言的是不是正确行为）逐条过一遍——');
   lines.push('   目标不是"用例更多"，是"确认过的场景全覆盖 + 覆盖率达到下限"。');
+  lines.push('');
+  lines.push('## 重复用例（探测必然产物：**同一件事被两份测试**）');
+  if (overlaps.length) {
+    lines.push(`机械扫出 ${overlaps.length} 组候选（同模块 / 标题撞车）。逐组处置，**合并优先于新增**：`);
+    for (const group of overlaps.slice(0, 12)) {
+      lines.push(`* ${group.why}：\`${group.anchor}\` → ${group.caseIds.join('、')}`);
+    }
+    lines.push('处置口径：重复的**并成一份**（并完复跑，覆盖不许掉）；一份走主路径、一份补分支的，把"为什么两份都要"写进 note；说不清目的的淘汰。');
+  } else {
+    lines.push('机械扫描没发现明显重复（同模块 / 标题撞车）——但"看着不像"不等于"真的不重复"，逐条读目的仍然要做。');
+  }
   lines.push('');
   lines.push('## 现在的缺口');
   if (stats.pending.length) lines.push(`* 待你与我确认的候选场景（${stats.pending.length}）：${stats.pending.map((item) => item.name).join('、')}`);

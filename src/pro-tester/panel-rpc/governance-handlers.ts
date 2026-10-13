@@ -2,6 +2,7 @@
  * 「测试方案治理」的两个动作端点（放在单独文件里：`handlers.ts` 贴着 260 行预算，而这两件事
  * 与"探测那条流水线"没有关系——它们读写的是**按仓库**的治理状态）。
  */
+import { scanCaseOverlaps } from '../analysis/case-overlaps.js';
 import { governanceRequestText } from '../domain/governance-request.js';
 import {
   scenarioStats,
@@ -52,7 +53,8 @@ export const governanceHandlers: Record<'pro-tester/scenario' | 'pro-tester/gove
     if (!deps.notifyMainSession) throw new Error('这台宿主没接上主对话通道（agents 服务），无法把治理目标投进去。');
     const { state } = await loadGovernance(cwd);
     const sessionId = textOf(body, 'sessionId');
-    const injected = deps.notifyMainSession(sessionId, governanceRequestText(state));
+    // 重复候选现扫一遍再写进任务书：治理要解决的核心就是"同一件事被两份测试"。
+    const injected = deps.notifyMainSession(sessionId, governanceRequestText(state, scanCaseOverlaps(cwd, state.cases)));
     if (!injected.ok) throw new Error(injected.reason ?? '投递失败。');
     const stats = scenarioStats(state);
     deps.log('把治理目标投进主对话', { repo: cwd, pending: stats.pending.length, gaps: stats.gaps.length, woke: injected.woke ?? true });
