@@ -102,12 +102,9 @@ export function ProTesterPanel(props: PanelProps) {
   const phaseIndex = run ? Math.max(0, PHASE_ORDER.indexOf(run.phase)) : 0;
   const checkStats = run ? checklistStats(run) : { total: 0, dismissed: 0, open: 0, fixed: 0, unfixed: 0, unclear: 0, obsolete: 0, checking: 0 };
 
-  /** 能力级按钮：比页签重一档（"换一件事做"，不是"换个角度看"）。 */
-  const capabilityButton = (id: 'probe' | 'governance', label: string, badge?: number) => (
-    <button key={id} type="button" onClick={() => setCapability(id)} style={{ background: capability === id ? COLORS.accent : 'transparent', border: `1px solid ${capability === id ? COLORS.accent : '#ffffff2a'}`, color: capability === id ? '#0b0f14' : COLORS.muted, borderRadius: 6, padding: '3px 12px', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>
-      {label}
-      {badge ? ` ${badge}` : ''}
-    </button>
+  /** 能力级按钮（比页签重一档）。**不带徽标**：入口是"去哪一项能力"，数字属于那一项能力自己的抬头。 */
+  const capabilityButton = (id: 'probe' | 'governance', label: string) => (
+    <button key={id} type="button" onClick={() => setCapability(id)} style={{ background: capability === id ? COLORS.accent : 'transparent', border: `1px solid ${capability === id ? COLORS.accent : '#ffffff2a'}`, color: capability === id ? '#0b0f14' : COLORS.muted, borderRadius: 6, padding: '3px 12px', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>{label}</button>
   );
 
   const tabButton = (id: Tab, label: string, badge?: number) => (
@@ -176,7 +173,7 @@ export function ProTesterPanel(props: PanelProps) {
       {/* 两项能力（同级，入口只有测试专家这一个）：切换在最外层——治理按仓库存，没有 run 也要能进。 */}
       <div style={{ display: 'flex', gap: 6, marginTop: 10, flexWrap: 'wrap' }}>
         {capabilityButton('probe', '探测')}
-        {capabilityButton('governance', '测试方案治理', checkStats.open + checkStats.unfixed)}
+        {capabilityButton('governance', '测试方案治理')}
       </div>
 
       {capability === 'governance' ? (
