@@ -102,7 +102,7 @@ export function ProTesterPanel(props: PanelProps) {
   const phaseIndex = run ? Math.max(0, PHASE_ORDER.indexOf(run.phase)) : 0;
   const checkStats = run ? checklistStats(run) : { total: 0, dismissed: 0, open: 0, fixed: 0, unfixed: 0, unclear: 0, obsolete: 0, checking: 0 };
 
-  /** 能力级按钮：比页签重一档（它是"换一件事做"，不是"换个角度看"）。入口只有「测试专家」这一个。 */
+  /** 能力级按钮：比页签重一档（"换一件事做"，不是"换个角度看"）。 */
   const capabilityButton = (id: 'probe' | 'governance', label: string, badge?: number) => (
     <button key={id} type="button" onClick={() => setCapability(id)} style={{ background: capability === id ? COLORS.accent : 'transparent', border: `1px solid ${capability === id ? COLORS.accent : '#ffffff2a'}`, color: capability === id ? '#0b0f14' : COLORS.muted, borderRadius: 6, padding: '3px 12px', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>
       {label}
@@ -173,8 +173,17 @@ export function ProTesterPanel(props: PanelProps) {
       </div>
 
       {error && <div style={{ marginTop: 8, padding: 8, border: `1px solid ${COLORS.bad}66`, borderRadius: 6, color: COLORS.bad, fontSize: 12 }}>{error}</div>}
+      {/* 两项能力（同级，入口只有测试专家这一个）：切换在最外层——治理按仓库存，没有 run 也要能进。 */}
+      <div style={{ display: 'flex', gap: 6, marginTop: 10, flexWrap: 'wrap' }}>
+        {capabilityButton('probe', '探测')}
+        {capabilityButton('governance', '测试方案治理', checkStats.open + checkStats.unfixed)}
+      </div>
 
-      {!run ? (
+      {capability === 'governance' ? (
+        <div style={{ marginTop: 8 }}>
+          <GovernancePanel call={props.call} cwd={props.cwd} sessionId={sessionId} busy={busy} mainWorking={agentWorking(state?.main?.status)} onError={setError} />
+        </div>
+      ) : !run ? (
         <NewRunForm
           mode={newMode}
           onMode={setNewMode}
@@ -197,7 +206,6 @@ export function ProTesterPanel(props: PanelProps) {
         <>
           <div style={{ marginTop: 10 }}>
             <div style={{ fontWeight: 600 }}>{run.title}</div>
-            {/* 范围走 describeScope：提交记录那条路（targets）也说得出来，否则会显示"范围未指定"。 */}
             <div style={{ color: COLORS.muted, fontSize: 11, marginTop: 2 }}>
               {describeScope(run.scope)}
               {run.scope.claim ? ` · 要验：${run.scope.claim}` : ''}
@@ -224,12 +232,6 @@ export function ProTesterPanel(props: PanelProps) {
 
           <DirectionBar run={run} busy={busy} sessionId={sessionId} act={act} />
 
-          {/* **两项能力**（同级；入口只有测试专家这一个）：探测（过程 / 发现）+ 测试方案治理（按仓库存）。 */}
-          <div style={{ display: 'flex', gap: 6, marginTop: 10, flexWrap: 'wrap' }}>
-            {capabilityButton('probe', '探测')}
-            {capabilityButton('governance', '测试方案治理', checkStats.open + checkStats.unfixed)}
-          </div>
-
           {capability === 'probe' && (
             <div style={{ display: 'flex', gap: 4, marginTop: 8, flexWrap: 'wrap' }}>{tabButton('process', '过程')}{tabButton('findings', '发现', checkStats.open + checkStats.unfixed)}</div>
           )}
@@ -249,7 +251,6 @@ export function ProTesterPanel(props: PanelProps) {
                 onToggle={(id) => setOpenFinding((current) => (current === id ? '' : id))}
               />
             )}
-            {capability === 'governance' && <GovernancePanel call={props.call} cwd={props.cwd} sessionId={sessionId} busy={busy} mainWorking={agentWorking(state?.main?.status)} onError={setError} />}
           </div>
         </>
       )}

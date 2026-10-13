@@ -16,6 +16,7 @@ import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { GovernancePanel } from '../src/pro-tester/panel/governance.js';
+import { ProTesterPanel } from '../src/pro-tester/panel/index.js';
 import { EMPTY_RUN } from '../src/pro-tester/domain/run.js';
 import { recordEvidence, recordFinding, settleTask, startTask } from '../src/pro-tester/persistence/mutations.js';
 import { renderFindings, runWithFindings } from './helpers/panel-fixture.js';
@@ -209,4 +210,13 @@ test('测试方案治理是**能力级**入口（与探测同级，仍在测试�
   assert.match(html, /这条要做/);
   assert.match(html, /不需要/);
   assert.match(html, /62% &lt; 70%（还差 8%）/, '没达标要把差多少说出来（HTML 里 `<` 是转义的）');
+});
+
+test('**没有 run 也要能进测试方案治理**（真 bug：它原来在"已经有 run"那一支里，于是看不到）', () => {
+  const state = { run: null, parallelism: { available: false, providers: [], reason: '没有子代理' } };
+  const html = renderToStaticMarkup(createElement(ProTesterPanel, { call: async () => state, state, cwd: '/work/alpha' } as never));
+  // 能力切换在最外层：空会话（面板显示的是新建表单）也看得到它。
+  assert.match(html, /探测/, '能力切换要在（哪怕还没有 run）');
+  assert.match(html, /测试方案治理/);
+  assert.match(html, /新建并开跑|开始执行/, '默认仍然是探测那一侧的入口（新建表单）');
 });

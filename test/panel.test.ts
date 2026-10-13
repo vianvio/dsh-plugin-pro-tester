@@ -252,3 +252,4 @@ test('历史提交默认只展开 5 条：其余收在「展开全部（还有 N
   assert.equal(visibleCommits(commits, true).length, 8);
   assert.equal(visibleCommits(commits.slice(0, 3), false).length, 3, '不足 5 条时不该补空');
 });
+
