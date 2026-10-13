@@ -220,3 +220,11 @@ test('**没有 run 也要能进测试方案治理**（真 bug：它原来在"已
   assert.match(html, /测试方案治理/);
   assert.match(html, /新建并开跑|开始执行/, '默认仍然是探测那一侧的入口（新建表单）');
 });
+
+test('治理刚打开时不撒谎：场景 0 个 → 场景覆盖率是「未开始」，不是 100%', () => {
+  const state = { repo: '/work/alpha', scenarios: [], updatedAt: 0 };
+  const html = renderToStaticMarkup(createElement(GovernancePanel, { call: async () => state, cwd: '/work/alpha', state } as never));
+  assert.match(html, /未开始/, '还没谈覆盖就说"未开始"');
+  assert.doesNotMatch(html, /100%/, '一个场景都没确认时不许显示 100%（会被读成已达标）');
+  assert.match(html, /还没有场景/, '说清下一步：先设计业务链路再与用户确认');
+});

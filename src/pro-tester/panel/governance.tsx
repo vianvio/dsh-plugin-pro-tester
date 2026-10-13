@@ -12,7 +12,7 @@
  * 没有 run 也能用：治理不依赖某一次测试。
  */
 import { useEffect, useState } from 'react';
-import { governanceSummary, governanceVerdicts, percent, scenarioStats, type GovernanceState } from '../domain/governance.js';
+import { governanceSummary, governanceVerdicts, percent, scenarioRateLabel, scenarioStats, type GovernanceState } from '../domain/governance.js';
 import { useGovernance } from './hooks.js';
 import { section } from './parts.js';
 import { ScenarioFlow } from './scenario-flow.js';
@@ -99,7 +99,7 @@ export function GovernancePanel(props: GovernancePanelProps) {
       {section(`测试方案治理 · ${state.repo.split('/').slice(-1)[0] || state.repo}`)}
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
         {metric('场景数量', `${summary.scenarioCount}（已确认 ${summary.confirmed}）`, verdicts.scenario)}
-        {metric('场景覆盖率', percent(summary.scenarioRate), verdicts.scenario)}
+        {metric('场景覆盖率', scenarioRateLabel(stats), verdicts.scenario)}
         {metric('端到端覆盖率', percent(summary.e2e), verdicts.e2e)}
         {metric('总覆盖率', percent(summary.total), verdicts.total)}
       </div>

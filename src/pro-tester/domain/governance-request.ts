@@ -4,7 +4,7 @@
  * 单独成文件是因为它是**一段话**（任务书），与"覆盖率怎么算、缺口是哪些"那套判据不是一回事；
  * 判据仍在 `domain/governance.ts`，这里只负责把它说成给模型看的中文。
  */
-import { COVERAGE_TARGETS, governanceSummary, governanceVerdicts, percent, scenarioStats, type GovernanceState } from './governance.js';
+import { COVERAGE_TARGETS, governanceSummary, governanceVerdicts, percent, scenarioRateLabel, scenarioStats, type GovernanceState } from './governance.js';
 
 export function governanceRequestText(state: GovernanceState): string {
   const stats = scenarioStats(state);
@@ -13,7 +13,7 @@ export function governanceRequestText(state: GovernanceState): string {
   const lines: string[] = [];
   lines.push(`# 测试方案治理：${state.repo}`);
   lines.push('');
-  lines.push(`现状：场景 ${summary.scenarioCount} 个（已确认 ${summary.confirmed}）· 场景覆盖率 ${percent(summary.scenarioRate)} · 端到端覆盖率 ${percent(summary.e2e)} · 总覆盖率 ${percent(summary.total)}`);
+  lines.push(`现状：场景 ${summary.scenarioCount} 个（已确认 ${summary.confirmed}）· 场景覆盖率 ${scenarioRateLabel(stats)} · 端到端覆盖率 ${percent(summary.e2e)} · 总覆盖率 ${percent(summary.total)}`);
   lines.push(`用例：${summary.cases} 条（可运行 ${summary.runnableCases} 条）`);
   lines.push('');
   lines.push('## 目标（做完之前不要停）');

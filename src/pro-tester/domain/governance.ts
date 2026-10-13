@@ -77,6 +77,11 @@ export function percent(value: number | undefined | null): string {
   return `${Math.round(value * 100)}%`;
 }
 
+/** 场景覆盖率的说法：**没开始谈覆盖时说"未开始"**（说 100% 会被读成"已经达标"）。 */
+export function scenarioRateLabel(stats: { rate?: number }): string {
+  return stats.rate === undefined ? '未开始' : percent(stats.rate);
+}
+
 /**
  * 覆盖率的写法归一：0.72 与 72 都见过（模型两种都写过）——**超过 1 就当百分数**（除以 100）。
  *
@@ -149,8 +154,13 @@ export interface ScenarioStats {
   rejected: number;
   /** 已确认且**有用例覆盖**的场景数。 */
   covered: number;
-  /** 场景覆盖率 = covered / confirmed（还没有已确认场景时算 1：还没开始谈覆盖）。 */
-  rate: number;
+  /**
+   * 场景覆盖率 = covered / confirmed。
+   *
+   * **还没有已确认场景时是 `undefined`（未开始），不是 1**：显示成 100% 会让人以为"已经达标了"
+   * （真事故：治理刚打开时四个数里躺着"场景覆盖率 100%"，而场景 0 个）。
+   */
+  rate?: number;
   /** **缺口**：已确认但没有覆盖的场景（治理要补的就是这些）。 */
   gaps: Scenario[];
   /** 候选：还没与用户确认的（治理第一步是把它们问清楚）。 */
@@ -168,7 +178,7 @@ export function scenarioStats(state: GovernanceState): ScenarioStats {
     confirmed: confirmed.length,
     rejected: scenarios.filter((item) => item.status === 'rejected').length,
     covered: covered.length,
-    rate: confirmed.length ? covered.length / confirmed.length : 1,
+    ...(confirmed.length ? { rate: covered.length / confirmed.length } : {}),
     gaps: confirmed.filter((item) => !(item.coveredBy?.length ?? 0)),
     pending: scenarios.filter((item) => item.status === 'proposed'),
   };
@@ -213,7 +223,7 @@ export function governanceVerdicts(state: GovernanceState): { scenario: TargetVe
 export interface GovernanceSummary {
   scenarioCount: number;
   confirmed: number;
-  scenarioRate: number;
+  scenarioRate?: number;
   e2e?: number;
   total?: number;
   cases: number;
@@ -227,7 +237,7 @@ export function governanceSummary(state: GovernanceState): GovernanceSummary {
   return {
     scenarioCount: stats.total,
     confirmed: stats.confirmed,
-    scenarioRate: stats.rate,
+    ...(stats.rate === undefined ? {} : { scenarioRate: stats.rate }),
     cases: cases.length,
     runnableCases: cases.filter(isRunnable).length,
     ...(measured ? { e2e: measured.e2e, total: measured.total } : {}),

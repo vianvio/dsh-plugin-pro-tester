@@ -15,7 +15,7 @@
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { clipOutput } from '../domain/evidence.js';
 import { redactSecrets } from '../domain/redact.js';
-import { governanceSummary, governanceVerdicts, normalizeRate, normalizeScenario, scenarioStats, type Scenario } from '../domain/governance.js';
+import { governanceSummary, governanceVerdicts, normalizeRate, normalizeScenario, scenarioRateLabel, scenarioStats, type Scenario } from '../domain/governance.js';
 import { loadGovernance, saveGovernance } from '../persistence/governance-store.js';
 import { cwdOf, sessionOf, text, type ToolDeps, type ToolExec } from './shared.js';
 
@@ -101,7 +101,7 @@ export function coverageTool(deps: ToolDeps) {
         return JSON.stringify(
           {
             repo,
-            scenario: { total: stats.total, confirmed: stats.confirmed, covered: stats.covered, rate: `${Math.round(stats.rate * 100)}%` },
+            scenario: { total: stats.total, confirmed: stats.confirmed, covered: stats.covered, rate: scenarioRateLabel(stats) },
             added,
             updated,
             ...(measured ? { coverage: { e2e: `${Math.round(measured.e2e * 100)}%`, total: `${Math.round(measured.total * 100)}%` } } : {}),
