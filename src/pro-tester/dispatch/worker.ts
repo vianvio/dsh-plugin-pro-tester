@@ -102,6 +102,13 @@ export async function runOne(deps: DispatchDeps, task: Task, provider: string): 
       if (structured) {
         const absorbed = live.checkOf ? absorbCheckResult(run, live, structured) : absorbChildResult(run, live, structured);
         settleTask(run, live, { state: 'ok', ...absorbed });
+        // 探针产出的用例**自动进治理清单**（探测只用/新增，整合与淘汰归治理）——见 host/finding-cases.ts。
+        // 这一步失败不影响这次回收的结论（回收已经成功），只如实留一行。
+        if (deps.registerCases && absorbed.findingIds.length) {
+          void deps.registerCases(run, absorbed.findingIds).then((report) => {
+            if (report.errors.length) (deps.logWarn ?? deps.log)?.('探针用例没能进治理清单（回收本身已完成）', { taskId: live.id, errors: report.errors });
+          });
+        }
         if (salvaged) {
           pushEvent(run, 'note', `任务「${live.label}」的契约 JSON 是从它的文本输出里捞回来的（驱动没按契约交回：stopReason=${result.stopReason ?? 'unknown'}）——按捞到的结果回收，结论照旧由证据推。`, {
             task: live.id,

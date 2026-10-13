@@ -31,6 +31,8 @@ export interface ProbeStartDeps {
   contractRecipe?: (input: { resultPath: string; kind: ContractKind }) => string;
   /** 收尾清理（宿主注入；见 `seam.ts` 的 `DispatchDeps.cleanup`）。 */
   cleanup?: (request: CleanupRequest) => Promise<CleanupReport>;
+  /** 探针用例进治理清单（宿主注入；见 `seam.ts` 的 `DispatchDeps.registerCases`）。 */
+  registerCases?: (run: Run, findingIds: readonly string[]) => Promise<{ added: string[]; updated: string[]; errors: string[] }>;
   log?: (message: string, data?: Record<string, unknown>) => void;
   /** 失败路径的留痕口（见 `dispatch/seam.ts` 的 `DispatchDeps.logWarn`）。 */
   logWarn?: (message: string, data?: Record<string, unknown>) => void;
@@ -65,7 +67,7 @@ export async function startProbes(
   input: { strategies?: string[]; tasks?: DispatchTaskInput[]; checks?: string[]; wait?: boolean },
 ): Promise<ProbeStartOutcome> {
   return dispatch(
-    { run, subagents: deps.subagents, parent: deps.parent, signal: deps.signal, webRecipe: deps.webRecipe, contractRecipe: deps.contractRecipe, cleanup: deps.cleanup, mutate: (change) => deps.store.mutate(change), log: deps.log, logWarn: deps.logWarn },
+    { run, subagents: deps.subagents, parent: deps.parent, signal: deps.signal, webRecipe: deps.webRecipe, contractRecipe: deps.contractRecipe, cleanup: deps.cleanup, registerCases: deps.registerCases, mutate: (change) => deps.store.mutate(change), log: deps.log, logWarn: deps.logWarn },
     input,
   );
 }

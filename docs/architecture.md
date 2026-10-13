@@ -59,6 +59,7 @@ src/pro-tester/
     diagnostics.ts              构建标记、版本、产物 mtime、日志
     notify.ts                   把待检查清单投进主对话（agents 服务 + agent.inject）
     case-io.ts                  「跑用例」的 IO 边缘适配器（落盘 + 子进程），由 install 注入 dispatch/run-case
+    finding-cases.ts            探针产出的用例自动进治理清单（状态"待整合"；只登记不复制代码）
     temp-clean.ts               收尾清理的 IO：删 `<范围根>/.pro-tester/` 与本次探针的会话记录（判据在 domain/temp-files.ts）
   domain/
     types.ts                    Run / Task / Finding / Evidence / Checklist / 上限常量（范围转出 scope.ts、用例转出 case.ts）

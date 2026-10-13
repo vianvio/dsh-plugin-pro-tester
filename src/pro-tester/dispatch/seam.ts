@@ -82,6 +82,12 @@ export interface DispatchDeps {
    */
   cleanup?: (request: CleanupRequest) => Promise<CleanupReport>;
   /**
+   * 把这次回收进来、带用例的发现登记进**治理清单**（状态"待整合"；实现在 `host/finding-cases.ts`）。
+   *
+   * 宿主注入的理由同上：要读写磁盘（项目目录里的 `governance.json`），dispatch 层不许 import `node:`。
+   */
+  registerCases?: (run: Run, findingIds: readonly string[]) => Promise<{ added: string[]; updated: string[]; errors: string[] }>;
+  /**
    * 「交回之前先自校」那段正文（宿主注入；见 `analysis/json-contract.ts`）。
    *
    * 传的是**函数**：这次结果写哪个文件、对着哪份 schema 校，都由这一层算好了再交给它渲染

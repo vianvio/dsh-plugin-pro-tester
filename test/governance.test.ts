@@ -146,3 +146,41 @@ test('场景与用例挂得上：casesOfScenario 按场景取（e2e 卡片要能
   assert.deepEqual(casesOfScenario(normalized, 'A').map((item) => item.id), ['c1']);
   assert.deepEqual(casesOfScenario(normalized, 'B'), []);
 });
+
+test('探针产出的用例自动进清单（状态"待整合"）：按发现 id 幂等，且不复制代码', async () => {
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { registerFindingCases } = await import('../src/pro-tester/host/finding-cases.js');
+  const { loadGovernance } = await import('../src/pro-tester/persistence/governance-store.js');
+  const { createRun, recordFinding } = await import('../src/pro-tester/persistence/mutations.js');
+  const { existsSync } = await import('node:fs');
+
+  const repo = mkdtempSync(join(tmpdir(), 'gov-cases-'));
+  const run = createRun('探针用例', { paths: ['src'], repo });
+  const { finding } = recordFinding(run, {
+    title: '重试次数不对',
+    kind: 'bug',
+    severity: 'major',
+    area: 'retry',
+    cause: '循环写成 <=',
+    evidence: { command: 'node probe.mjs', output: 'broken' },
+    case: { code: "test('重试三次', () => { assert.equal(retries(), 3); });", command: 'node --test .pro-tester/x.test.mjs' },
+  });
+
+  const first = await registerFindingCases(run, [finding.id]);
+  assert.deepEqual(first.added, [`case_${finding.id}`], '探针产出的用例要进清单');
+  const { state } = await loadGovernance(repo);
+  const item = state.cases[0]!;
+  assert.equal(item.status, 'new', '新进来的状态是"待整合"——治理要逐条评估');
+  assert.equal(item.code, '', '不复制代码：登记指向「跑用例」已经落盘的那份');
+  assert.equal(item.target, `.pro-tester/${finding.id}.test.mjs`);
+  assert.match(item.purpose, /重试次数不对/, '目的要能说清这条用例在保什么');
+  assert.equal(existsSync(join(repo, '.pro-tester', 'cases')), true, '治理目录建起来了');
+  assert.deepEqual(existsSync(join(repo, '.pro-tester', 'cases', `e2e-case_${finding.id}.test.mjs`)), false, '没有复制出一份新的用例文件');
+
+  // 同一个发现再回收一次：只更新目的/命令，不重复登记（也不把治理评过的状态改回去）。
+  state.cases[0]!.status = 'kept';
+  const again = await registerFindingCases(run, [finding.id]);
+  assert.deepEqual(again, { added: [], updated: [], errors: [] }, '清单里没有它了才算新增；这里既没新增也没更新（幂等）');
+});

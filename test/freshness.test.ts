@@ -15,12 +15,12 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { webCheckRecipe, type WebScripts } from '../src/pro-tester/method/freshness.js';
 import { fileURLToPath } from 'node:url';
 
 import { childPrompt } from '../src/pro-tester/dispatch/prompt.js';
 import { contractCheckRecipe } from '../src/pro-tester/method/contract-check.js';
 import { resolveWebScripts, WEB_READ_ENV, WEB_SEARCH_ENV } from '../src/pro-tester/analysis/web-scripts.js';
-import { webCheckRecipe, type WebScripts } from '../src/pro-tester/method/freshness.js';
 import { EVIDENCE_DISCIPLINE, FRESHNESS_DISCIPLINE, QUESTION_CLASSES, SKILL_BODY } from '../src/pro-tester/method/skill.js';
 import { STRATEGY_SKILLS } from '../src/pro-tester/method/strategies.js';
 import { STRATEGY_IDS } from '../src/pro-tester/domain/strategy.js';
@@ -203,4 +203,14 @@ test('自带的检索脚本真能检索（没配密钥/没网就如实跳过，�
   assert.match(output, /https?:\/\//, '检索结果里要有可引用的链接（发现要靠它写来源）');
   assert.ok(output.length <= 8000, `默认条数下输出要留在单条证据上限内（实际 ${output.length} 字符）`);
   t.diagnostic(output.split('\n').slice(0, 4).join('\n'));
+});
+
+test('只找到检索脚本 / 只找到读页脚本：提示词要点名缺的那一步', () => {
+  const onlySearch = webCheckRecipe({ search: { path: '/opt/iqs/search.sh', source: 'env' } });
+  assert.match(onlySearch, /宿主在这台机器上没有找到：读页脚本/, '缺读页脚本要写明');
+  assert.match(onlySearch, /bash "\/opt\/iqs\/search.sh"/, '有的那一条照旧给出来');
+
+  const onlyRead = webCheckRecipe({ read: { path: '/opt/iqs/read.sh', source: 'env' } });
+  assert.match(onlyRead, /宿主在这台机器上没有找到：检索脚本/, '缺检索脚本要写明');
+  assert.match(onlyRead, /bash "\/opt\/iqs\/read.sh"/);
 });

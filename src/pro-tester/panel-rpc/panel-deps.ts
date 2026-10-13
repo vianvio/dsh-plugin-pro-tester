@@ -18,6 +18,7 @@ import type { ProbeStartDeps } from '../dispatch/start.js';
 import type { SubagentSeam } from '../dispatch/seam.js';
 import type { ContractKind } from '../method/contract-check.js';
 import type { CleanupReport, CleanupRequest } from '../domain/temp-files.js';
+import type { Run } from '../domain/types.js';
 
 export interface HandlerDeps {
   /**
@@ -39,6 +40,8 @@ export interface HandlerDeps {
   contractRecipe?: (input: { resultPath: string; kind: ContractKind }) => string;
   /** 收尾清理（宿主注入；见 `dispatch/seam.ts` 的 `DispatchDeps.cleanup`）。 */
   cleanup?: (request: CleanupRequest) => Promise<CleanupReport>;
+  /** 探针用例进治理清单（宿主注入；见 `DispatchDeps.registerCases`）。 */
+  registerCases?: (run: Run, findingIds: readonly string[]) => Promise<{ added: string[]; updated: string[]; errors: string[] }>;
   /**
    * 「开始修复」的投递口（宿主装配时注入；没有 agents 服务时为 undefined，面板会如实报错）。
    * `woke`: 投进去之后主对话会不会**立刻开始**（见 `host/notify.ts`：`inject` 不唤醒，`followup` 会）。
@@ -95,6 +98,8 @@ export interface PanelSeams {
   contractRecipe?: (input: { resultPath: string; kind: ContractKind }) => string;
   /** 收尾清理（宿主注入；见 `dispatch/seam.ts` 的 `DispatchDeps.cleanup`）。 */
   cleanup?: (request: CleanupRequest) => Promise<CleanupReport>;
+  /** 探针用例进治理清单（宿主注入；见 `DispatchDeps.registerCases`）。 */
+  registerCases?: (run: Run, findingIds: readonly string[]) => Promise<{ added: string[]; updated: string[]; errors: string[] }>;
   log: (message: string, data?: Record<string, unknown>) => void;
   /** 失败路径的留痕口（见 `dispatch/seam.ts` 的 `DispatchDeps.logWarn`）。 */
   logWarn?: (message: string, data?: Record<string, unknown>) => void;
@@ -152,6 +157,7 @@ export const probeDeps = (deps: PanelSeams, body: PanelBody): ProbeStartDeps => 
   webRecipe: deps.webRecipe,
   contractRecipe: deps.contractRecipe,
   cleanup: deps.cleanup,
+  registerCases: deps.registerCases,
   log: deps.log,
   logWarn: deps.logWarn,
 });

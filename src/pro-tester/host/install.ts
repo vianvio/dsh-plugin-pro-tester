@@ -29,6 +29,7 @@ import { caseIo } from './case-io.js';
 import { readService, subagentsOf } from './services.js';
 import { webRecipeNow } from '../analysis/web-scripts.js';
 import { contractRecipeNow } from '../analysis/json-contract.js';
+import { registerFindingCases } from './finding-cases.js';
 import { cleanupProbeArtifacts } from './temp-clean.js';
 import type { SubagentSeam } from '../dispatch/seam.js';
 
@@ -60,7 +61,6 @@ export function install(ctx: Context) {
     if (cleanedTotal) diag.warn('load', '清理了上一进程遗留的探针', { orphans: cleanedTotal });
   })();
 
-  // 1) skill：方法论，`whenToUse` 是路由用的。
   // **必须用 `ctx.get('skills')` 而不是 `ctx.skills`**：cordis 对没声明 inject 的服务，属性读取会
   // 抛 `cannot get property "skills" without inject`，而这一句抛出去会让**后面两步全都不执行**
   // （工具没注册、面板通道没挂），症状是"插件装了但什么都没有"。`get` 才是注入无关的安全读法
@@ -109,7 +109,7 @@ export function install(ctx: Context) {
         storeFor: (sessionId) => stores.for(sessionId),
         subagents: subagents(),
         webRecipe: webRecipeNow,
-        contractRecipe: contractRecipeNow, cleanup: cleanupProbeArtifacts,
+        contractRecipe: contractRecipeNow, cleanup: cleanupProbeArtifacts, registerCases: registerFindingCases,
         log: (message, data) => diag.info('panel', message, data),
         logWarn: (message, data) => diag.warn('panel', message, data),
         // 「开始修复」的投递口；没有 agents 服务时如实报错。
