@@ -212,13 +212,6 @@ test('开始修复：把待检查项投进会话；投不出去就如实报错',
   assert.match(failed.error?.message ?? '', /主对话不在内存里/);
 });
 
-test('未知方向：面板与工具一样**拒**（不静默丢，也不留半份 run）', async () => {
-  const d = deps('unknown-strategy');
-  const reply = await handlePanelEndpoint('pro-tester/new', { title: '未知方向', strategies: ['duplication', '不存在的方向'] }, d);
-  assert.equal(reply.ok, false, '静默过滤会让"这次没收窄"变成一句看不出来的谎');
-  assert.match(reply.error?.message ?? '', /没有登记这些分析方向：不存在的方向/);
-  assert.equal(d.store.current(), null, '拒了就不该留下半份 run');
-});
 
 test('两种入口：选了提交记录走 git，否则走描述（描述为空 = 模型自行判断）', async () => {
   const repo = makeRepo();

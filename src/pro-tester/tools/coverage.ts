@@ -101,7 +101,12 @@ export function coverageTool(deps: ToolDeps) {
       if (bad) deps.logWarn?.('治理状态读不出来，这次按空白开始（写完会覆盖）', { repo });
       const wanted = args.scenarios ?? [];
       const hasRates = args.e2e !== undefined || args.total !== undefined;
-      if (!wanted.length && !hasRates) throw new Error('这次没记任何东西：要么给 scenarios（场景），要么给 e2e/total（覆盖率）。');
+      // 四条记录口都算"记了东西"：场景、用例（探测新增/整合）、淘汰、覆盖率。
+      // （真 bug：一开始只数了场景与覆盖率，于是"只整理用例清单"的调用会被自己挡掉。）
+      const hasCases = Boolean(args.cases?.length) || Boolean(args.drop?.length);
+      if (!wanted.length && !hasRates && !hasCases) {
+        throw new Error('这次没记任何东西：给 scenarios（场景）/ cases（用例）/ drop（淘汰）/ e2e+total（覆盖率）中的至少一项。');
+      }
       if (hasRates && !String(args.command ?? '').trim()) {
         throw new Error('覆盖率必须带 command：跑的是哪条命令？没有命令的覆盖率不是证据（报告里也没法复现）。');
       }
