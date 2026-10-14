@@ -54,8 +54,11 @@ export function installFixLoop(ctx: Context, deps: FixLoopDeps): { registered: b
     const attempt = (found.run.fixLoop?.nudges ?? 0) + 1;
     await found.store.mutate((current) => {
       current.fixLoop = {
-        ...(current.fixLoop ?? { state: 'watching', watchingSince: Date.now(), nudges: 0 }),
+        ...(current.fixLoop ?? { state: 'watching', watchingSince: Date.now(), nudges: 0, stalled: 0 }),
         nudges: attempt,
+        // 这一轮的推进情况：`lastPending` 是**这次的**待办数，下一次判定拿它比就知道有没有推进。
+        stalled: decision.stalled,
+        lastPending: decision.pending,
         lastNudgeAt: Date.now(),
       };
       pushEvent(current, 'note', `修复监督第 ${attempt} 次拦截：还有 ${decision.pending} 条没有归宿`, { pending: decision.pending, attempt });

@@ -1,17 +1,17 @@
 /**
- * **状态栏上的修复监督芯片**（`conversation.input.dock`，与「Codex 未选择」同一条）。
+ * **状态栏上的修复进度芯片**（`conversation.input.dock`，与「Codex 未选择」同一条）。
  *
- * 用户口径（2026-10-14）：把监督状态**结构化**，交互放到状态栏那个插件里。
+ * 用户口径（2026-10-14）：状态要**结构化**、放到状态栏；而且"**用户只需要知道开始修复了**，
+ * 不需要理解在不在监督"——所以这里说的是"修复中 / 修复完成 / 修复已停"，**没有任何"停止监督"按钮**
+ * （想让它停：在会话里说句话，或按停止——那两条本来就是解除路径）。
  *
  * 三条设计：
  *
- * 1. **不占地方**：没有监督时**什么都不渲染**（`null`）——状态栏是常驻的，别在用户不看它的时候占位；
- * 2. **一眼看懂**：`● 修复监督 剩 2/9 · 拦 3`——颜色即状态（盯着=橙、收尾=绿、停掉=灰）；
- * 3. **点开有细节与动作**：展开后逐条列出"还没归宿的是哪几条"（id + 标题 + 位置），并给一颗
- *    「停止监督」——用户随时能把它关掉，不必回会话里发一句话（那也是一种关法，但不该是唯一一种）。
+ * 1. **不占地方**：没有修复时**什么都不渲染**（`null`）——状态栏常驻，不在用户不看它的时候占位；
+ * 2. **一眼看懂**：`● 修复中 剩 2/9`——颜色即状态（进行中=橙、完成=绿、停了=灰）；
+ * 3. **点开是"还剩什么活"**：逐条列出还没归宿的条目（id + 标题 + 位置）——这是用户真正要看的东西。
  *
- * 状态从 `pro-tester/watch` 来（结构化摘要，几百字节），5 秒问一次；动作之后立刻用回执刷新，
- * 不用等下一次轮询。
+ * 状态从 `pro-tester/watch` 来（结构化摘要，几百字节），5 秒问一次。
  */
 import React, { useCallback, useEffect, useState } from 'react';
 import { STOP_REASON_LABEL, type FixLoopStopReason } from '../domain/fix-loop.js';
@@ -22,7 +22,8 @@ interface WatchSummary {
   state: 'watching' | 'finished' | 'stopped';
   since: number;
   nudges: number;
-  limit: number;
+  stalled: number;
+  noProgressLimit: number;
   pending: number;
   total: number;
   items: { id: string; title: string; where?: string }[];
@@ -32,7 +33,8 @@ interface WatchSummary {
 
 const POLL_MS = 5000;
 const COLOR: Record<WatchSummary['state'], string> = { watching: '#e8a33d', finished: '#4caf7d', stopped: '#9aa0a6' };
-const STATE_TEXT: Record<WatchSummary['state'], string> = { watching: '修复监督', finished: '修复监督已收尾', stopped: '修复监督已停止' };
+// 口径统一成"修复"：用户只需要知道修复开始了 / 结束了，不需要理解背后有个监督在盯。
+const STATE_TEXT: Record<WatchSummary['state'], string> = { watching: '修复中', finished: '修复完成', stopped: '修复已停' };
 
 /**
  * `initial` 只给**测试与预取**用：SSR 不跑 effect，没它就只能渲染出"还没有状态"那一帧（与设置表单同一种做法）。
@@ -40,13 +42,10 @@ const STATE_TEXT: Record<WatchSummary['state'], string> = { watching: '修复监
 export function FixWatchItem({ call, initial }: { call: Call; initial?: WatchSummary | null }) {
   const [summary, setSummary] = useState<WatchSummary | null>(initial ?? null);
   const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
 
   const refresh = useCallback(async () => {
     try {
       setSummary((await call('pro-tester/watch')) as WatchSummary | null);
-      setError('');
     } catch {
       // 状态栏的东西不该因为一次 RPC 失败就报错刷屏：保持上一次的样子，静默重试。
     }
@@ -57,17 +56,6 @@ export function FixWatchItem({ call, initial }: { call: Call; initial?: WatchSum
     const timer = setInterval(() => void refresh(), POLL_MS);
     return () => clearInterval(timer);
   }, [refresh]);
-
-  const stop = useCallback(async () => {
-    setBusy(true);
-    try {
-      setSummary((await call('pro-tester/watch-stop')) as WatchSummary | null);
-      setError('');
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure));
-    }
-    setBusy(false);
-  }, [call]);
 
   // 没有监督：不占状态栏。
   if (!summary) return null;
@@ -120,21 +108,11 @@ export function FixWatchItem({ call, initial }: { call: Call; initial?: WatchSum
                 </div>
               ))}
               <div style={{ marginTop: 8, color: '#9aa0a6' }}>
-                已经拦了 {summary.nudges}/{summary.limit} 次（每次拦 = 一轮模型调用）；你在会话里再发消息、或按停止，也会关掉它。
+                催了 {summary.nudges} 次；连着 {summary.noProgressLimit} 次没有推进会自动停手。你在会话里说句话、或按停止，它也会停下。
               </div>
             </>
           ) : null}
-          {error ? <div style={{ color: '#e5534b', marginTop: 6 }}>{error}</div> : null}
-          {summary.state === 'watching' ? (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void stop()}
-              style={{ marginTop: 8, background: 'none', border: '1px solid #ffffff33', borderRadius: 6, color: '#e5534b', padding: '3px 8px', cursor: 'pointer' }}
-            >
-              {busy ? '正在停…' : '停止监督'}
-            </button>
-          ) : null}
+          {/* 没有"停止"按钮（用户口径：他只需要知道修复开始了）。想让它停：在会话里说句话，或按停止。 */}
         </div>
       ) : null}
     </div>

@@ -9,7 +9,8 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { startFixWatch, MAX_FIX_NUDGES, nudgeText, onTurnStopping, onUserMessage, pendingFixItems } from '../src/pro-tester/domain/fix-loop.js';
+import { startFixWatch, NO_PROGRESS_LIMIT, onTurnStopping, onUserMessage, pendingFixItems } from '../src/pro-tester/domain/fix-loop.js';
+import { nudgeText } from '../src/pro-tester/domain/nudge-text.js';
 import { installFixLoop } from '../src/pro-tester/host/fix-loop.js';
 import { createRun, pushEvent, settleTask, startTask } from '../src/pro-tester/persistence/mutations.js';
 import { RunStore } from '../src/pro-tester/persistence/run-store.js';
@@ -48,7 +49,7 @@ test('判据：武装之前一律不拦；武装之后"还剩几条"按清单算
   assert.equal(decision.kind, 'steer');
   if (decision.kind !== 'steer') throw new Error('unreachable');
   assert.equal(decision.pending, 2);
-  assert.match(decision.text, /还有 2 条没有归宿/);
+  assert.match(decision.text, /清单里还有 2 条没归宿/);
   assert.match(decision.text, /tester_resolve/, '要告诉它写回用哪个工具');
   assert.match(decision.text, /wontfix/, '不修是合法出路（带理由）');
   assert.match(decision.text, /manual/, '需人工确认也是合法出路');
@@ -84,22 +85,37 @@ test('解除：用户中断（abort）只解除不催；用户又发消息解除
   assert.equal(user.kind === 'stop' ? user.reason : '', 'user-message', '这是解除的主要路径，原因要机器可读');
 });
 
-test('上限：拦到第 N 次就关掉（每次催办都是一轮模型调用，不许无限顶着）', () => {
-  const run = runWithChecklist();
-  run.fixLoop = { ...startFixWatch({ at: 1 }), nudges: MAX_FIX_NUDGES };
-  const decision = onTurnStopping(run, { aborted: false, at: 2 });
+test('没进展才停：连着几次催完清单一条没少 → 停手；只要在往下走就一直催', () => {
+  // 连着没推进（lastPending 与这次一样）→ 到 NO_PROGRESS_LIMIT 就停
+  const stalled = runWithChecklist();
+  stalled.fixLoop = { ...startFixWatch({ at: 1 }), stalled: NO_PROGRESS_LIMIT - 1, lastPending: 2 };
+  const decision = onTurnStopping(stalled, { aborted: false, at: 2 });
   assert.equal(decision.kind, 'stop');
   if (decision.kind === 'stop') {
-    assert.equal(decision.reason, 'nudge-limit');
-    assert.match(decision.note, /留在清单里等你手动处理/, '到上限要如实说剩下的怎么办');
+    assert.equal(decision.reason, 'no-progress');
+    assert.match(decision.note, /一条都没减少/, '要如实说清为什么停（不是"到次数了"）');
+    assert.match(decision.note, /剩 2 条|还剩 2 条/, '还要说清剩几条');
+  }
+
+  // 有推进（这次比上次少）→ 继续催，且把 stalled 清零
+  const progressed = runWithChecklist();
+  progressed.checklist!.results = { ...progressed.checklist!.results, f_b: { status: 'wontfix', at: 5, note: '不修' } };
+  progressed.fixLoop = { ...startFixWatch({ at: 1 }), stalled: NO_PROGRESS_LIMIT - 1, lastPending: 2 };
+  const keepGoing = onTurnStopping(progressed, { aborted: false, at: 6 });
+  assert.equal(keepGoing.kind, 'steer', '清单在减少：没有次数上限，继续催');
+  if (keepGoing.kind === 'steer') {
+    assert.equal(keepGoing.stalled, 0, '有推进就把"没进展"计数清零');
+    assert.equal(keepGoing.pending, 1);
   }
 });
 
-test('催办正文：逐条点名（含位置与 id），超过 20 条不铺满', () => {
-  const many = Array.from({ length: 25 }, (_, index) => ({ id: `f_${index}`, title: `问题 ${index}`, where: `src/${index}.ts:1` }));
-  const text = nudgeText(many, 1);
-  assert.match(text, /- 问题 0（src\/0\.ts:1） · f_0/);
-  assert.match(text, /还有 5 条没列/, '列不下的要如实说还有几条，而不是假装只有 20 条');
+test('催办正文：**一次只推一条**（清单是一条一条走的，不是一次摊一堆）', () => {
+  const next = { id: 'f_7', title: '第七条问题', where: 'src/7.ts:1' };
+  const text = nudgeText(next, 12);
+  assert.match(text, /清单里还有 12 条没归宿，\*\*先把这一条做完\*\*/);
+  assert.match(text, /- 第七条问题（src\/7\.ts:1） · f_7/);
+  assert.match(text, /写回之后接着做下一条/, '做完这条再往下，别把它丢下去干别的');
+  assert.doesNotMatch(text, /f_0/, '只推这一条：不把整张清单摊进来');
 });
 
 test('宿主侧：只对**武装过的那一个会话**动手；别的会话、没武装的会话一律放行', async () => {
@@ -134,7 +150,7 @@ test('宿主侧：只对**武装过的那一个会话**动手；别的会话、�
   // ① 武装过的会话：结束这一轮时被拦下来催办
   await handlers.get('agent/turn-stopping')!({ agent: agentFor('s-watching'), signal: new AbortController().signal });
   assert.equal(steered.length, 1, '武装过的会话要被拦');
-  assert.match(steered[0]!.text, /还有 2 条没有归宿/);
+  assert.match(steered[0]!.text, /清单里还有 2 条没归宿/);
   assert.equal(watchingStore.current()!.fixLoop?.nudges, 1, '拦了几次要记在 run 上（面板看得见）');
   assert.ok(watchingStore.current()!.events.some((event) => event.message.includes('修复监督第 1 次拦截')));
 
@@ -188,24 +204,26 @@ test('面板那一行：进行中显示拦了几次/还剩几条；结束与关�
 
   run.fixLoop = { ...startFixWatch({ at: 1 }), nudges: 3 };
   const label = fixLoopLabel(run) ?? '';
-  assert.match(label, /进行中/);
-  assert.match(label, /已拦 3 次/);
-  assert.match(label, /还剩 2 条没归宿/);
-  assert.match(label, /再发消息、或按停止，监督立刻关闭/, '要让用户知道怎么关掉它');
+  assert.match(label, /修复进行中/);
+  assert.match(label, /还剩 2 条没结论/);
+  assert.match(label, /一条做完再做下一条/, '口径是"一条条做"，不是"我拦了几次"');
+
 
   run.fixLoop = { ...run.fixLoop, state: 'finished', stopReason: 'all-resolved', note: '所有条目都有归宿了：监督关闭' };
-  assert.match(fixLoopLabel(run) ?? '', /已收尾：修复完成/, '界面显示人话标签，不显示代码');
+  // 界面显示的是**人话标签**（`all-resolved` → "修复完成"），代码只在逻辑里用。
+  assert.match(fixLoopLabel(run) ?? '', /修复完成/, '界面显示人话标签，不显示代码');
 
   run.fixLoop = { ...run.fixLoop, state: 'stopped', stopReason: 'user-message', note: '用户又在同一个会话里发了消息：监督关闭（不再拦截）' };
-  assert.match(fixLoopLabel(run) ?? '', /已停止：会话收到新消息/);
+  assert.match(fixLoopLabel(run) ?? '', /修复已停：修复已暂停（你在会话里发了消息）/);
 });
 
 test('读盘正常化：只认 watching / finished / stopped，旧名字与坏形状一律当"没开监督"', async () => {
   const { normalizeFixLoop } = await import('../src/pro-tester/domain/fix-loop.js');
-  assert.deepEqual(normalizeFixLoop({ state: 'watching', watchingSince: 9, nudges: 1, note: 'y', ignoreMessageId: 'm', stopReason: 'user-message' }), {
+  assert.deepEqual(normalizeFixLoop({ state: 'watching', watchingSince: 9, nudges: 1, stalled: 0, note: 'y', ignoreMessageId: 'm', stopReason: 'user-message' }), {
     state: 'watching',
     watchingSince: 9,
     nudges: 1,
+    stalled: 0,
     stopReason: 'user-message',
     note: 'y',
     ignoreMessageId: 'm',

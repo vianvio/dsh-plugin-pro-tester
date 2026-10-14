@@ -120,7 +120,6 @@ test('端点清单只有一份：列出来的每一个都能路由到（且面�
     'pro-tester/stop',
     'pro-tester/verify',
     'pro-tester/watch',
-    'pro-tester/watch-stop',
   ]);
 });
 

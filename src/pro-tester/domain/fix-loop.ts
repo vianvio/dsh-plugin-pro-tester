@@ -25,6 +25,7 @@
  * 这里只放**判断**（纯函数，好在测试里把每条边界钉死）；事件注册与 steer 在 `host/fix-loop.ts`。
  */
 import { checklistOf, fixTargets } from './checklist.js';
+import { nudgeText } from './nudge-text.js';
 import type { Run } from './types.js';
 
 /** 修复监督的状态（判据见 `domain/fix-loop.ts`）。 */
@@ -34,7 +35,7 @@ import type { Run } from './types.js';
  * 界面按它选措辞与颜色、测试按它断言——"解析一句话"是最脆的那种接口（改一个字，读的人全错）。
  * 人话留给 `note`。
  */
-export const FIX_LOOP_STOP_REASONS = ['user-message', 'interrupted', 'all-resolved', 'nudge-limit', 'manual'] as const;
+export const FIX_LOOP_STOP_REASONS = ['user-message', 'interrupted', 'all-resolved', 'no-progress'] as const;
 export type FixLoopStopReason = (typeof FIX_LOOP_STOP_REASONS)[number];
 
 /**
@@ -44,18 +45,16 @@ export type FixLoopStopReason = (typeof FIX_LOOP_STOP_REASONS)[number];
  *
  * | 原因 | 什么时候写进去 |
  * | --- | --- |
- * | `user-message` | 你在同一个会话里又发了消息（解除的主要路径）→ 监督关闭，**这一轮照常跑** |
- * | `interrupted` | 你按了停止/中断了那一轮（`signal` 被 abort）→ **这一轮也停了** |
+ * | `user-message` | 你在同一个会话里又发了消息 → 不再催，**这一轮照常跑** |
+ * | `interrupted` | 你按了停止（`signal` 被 abort）→ **这一轮也停了** |
  * | `all-resolved` | 清单里每条都有归宿了（正常收尾）|
- * | `nudge-limit` | 反复催到 20 次上限、清单还是没清空 → 宿主停手，剩下的留给你手动处理 |
- * | `manual` | 你在状态栏芯片上点了「停止监督」→ 只是**不再催**，**这一轮照常跑** |
+ * | `no-progress` | 连着几次催完，清单**一条都没减少** → 停手（安全阀，不是常态） |
  */
 export const STOP_REASON_LABEL: Record<FixLoopStopReason, string> = {
-  'user-message': '会话收到新消息',
+  'user-message': '修复已暂停（你在会话里发了消息）',
   interrupted: '修复被中断',
   'all-resolved': '修复完成',
-  'nudge-limit': '催到上限仍没进展',
-  manual: '你手动停止了监督',
+  'no-progress': '修复停住了（连着几次没有推进）',
 };
 
 /**
@@ -71,8 +70,18 @@ export interface FixLoopState {
   state: 'watching' | 'finished' | 'stopped';
   /** 从什么时候开始盯的（用户点「开始修复」的时刻）。 */
   watchingSince: number;
-  /** 已经拦了几次（每次 steer 算一次；到上限就关，避免顶着用户一直跑）。 */
+  /** 一共催了几次（面板细节里显示；判据不靠它）。 */
   nudges: number;
+  /**
+   * **连着几次催完，清单一条都没减少**。
+   *
+   * 判据是"有没有推进"，不是"催了几次"：只要每条都在往下走（`wontfix`/`manual`/`fixed` 都算推进），
+   * 就让它一直做下去——30 条的清单本来就该催 30 次以上。反过来，连着 3 次一条都没少，就说明它
+   * 停在那儿不动了，早点停手比硬催省钱（也不会假装成功）。
+   */
+  stalled: number;
+  /** 上一次判定时还剩几条（用来判断"有没有推进"）。 */
+  lastPending?: number;
   /** 停下来的结构化原因（还在盯着时没有它）。 */
   stopReason?: FixLoopStopReason;
   /** 人话补充（日志、tooltip、面板那一行用；可以为空）。 */
@@ -95,7 +104,14 @@ export interface FixLoopState {
  * 硬要求，不是可选项：每次 steer = 一轮新的模型调用（真金白银 + 上下文）。20 次足够把几十条条目
  * 逐条逼出结论；到顶就关掉并**在面板上写清"到上限了"**——绝不静默地一直顶下去。
  */
-export const MAX_FIX_NUDGES = 20;
+/**
+ * 连着几次没有推进就停手。
+ *
+ * 为什么是这个判据而不是"最多催 20 次"（用户的口径）：清单本来就是**一条一条**走的——只要每条都在
+ * 往下走（修掉 / 写回"不修""需人工确认"），催多少次都合理；真正该停的是"催了没动"。
+ * 3 次是权衡：给出足够的机会（一次没懂、一次被打断），又不会白烧太多轮。
+ */
+export const NO_PROGRESS_LIMIT = 3;
 
 /** 武装（用户点了「开始修复」，且那条消息已经投出去）。`ignoreMessageId` 是刚投的那条。 */
 export function startFixWatch(input: { at: number; ignoreMessageId?: string }): FixLoopState {
@@ -103,6 +119,7 @@ export function startFixWatch(input: { at: number; ignoreMessageId?: string }): 
     state: 'watching',
     watchingSince: input.at,
     nudges: 0,
+    stalled: 0,
     note: '用户点了「开始修复」：这一轮每条问题都要有归宿（修掉 / 写回结论）',
     ...(input.ignoreMessageId ? { ignoreMessageId: input.ignoreMessageId } : {}),
   };
@@ -115,7 +132,7 @@ export function stopFixWatch(
   state: 'finished' | 'stopped' = 'stopped',
 ): FixLoopState {
   if (!current || current.state !== 'watching') {
-    return current ?? { state: 'stopped', watchingSince: 0, nudges: 0, stopReason: input.reason, note: input.note };
+    return current ?? { state: 'stopped', watchingSince: 0, nudges: 0, stalled: 0, stopReason: input.reason, note: input.note };
   }
   return { ...current, state, stopReason: input.reason, note: input.note };
 }
@@ -131,8 +148,8 @@ export function pendingFixItems(run: Run): { id: string; title: string; where?: 
 }
 
 export type FixLoopDecision =
-  /** 该拦：把 `text` 交给 agent.steer，然后 nudges + 1。 */
-  | { kind: 'steer'; text: string; pending: number }
+  /** 该催：把 `text` 交给 agent.steer（一次只推**一条**），并记下推进情况。 */
+  | { kind: 'steer'; text: string; pending: number; stalled: number }
   /** 全部有归宿：放行，并且关掉监督（可以顺带让它收尾/汇总）。 */
   | { kind: 'finish'; text: string; reason: Extract<FixLoopStopReason, 'all-resolved'>; note: string }
   /** 要停：写状态、不再拦（中断 / 到上限）。 */
@@ -159,40 +176,20 @@ export function onTurnStopping(run: Run, input: { aborted: boolean; at: number }
       text: '【测试专家】清单里每一条都已经有归宿（修好 / 不修 / 需人工确认），可以收尾了：把这次怎么处理的逐条说清，并说明有没有牵连到别的条目。',
     };
   }
-  const nudges = run.fixLoop?.nudges ?? 0;
-  if (nudges >= MAX_FIX_NUDGES) {
-    return { kind: 'stop', reason: 'nudge-limit', note: `已经拦了 ${MAX_FIX_NUDGES} 次（到上限）：监督关闭，剩下的条目留在清单里等你手动处理` };
+  // 判据是**有没有推进**，不是催了几次：清单一条一条往下走就继续，连着几次一条都没少就停手。
+  const before = run.fixLoop?.lastPending;
+  const stalled = before !== undefined && pending.length >= before ? (run.fixLoop?.stalled ?? 0) + 1 : 0;
+  if (stalled >= NO_PROGRESS_LIMIT) {
+    return {
+      kind: 'stop',
+      reason: 'no-progress',
+      note: `连着 ${NO_PROGRESS_LIMIT} 次催完清单一条都没减少（还剩 ${pending.length} 条）：不再催了，这 ${pending.length} 条留在清单里等你手动处理`,
+    };
   }
 
-  return { kind: 'steer', pending: pending.length, text: nudgeText(pending, nudges + 1) };
+  return { kind: 'steer', pending: pending.length, stalled, text: nudgeText(pending[0]!, pending.length) };
 }
 
-/**
- * 该拦的时候说什么。
- *
- * 三条都必须写在正文里（缺一条这个机制就会变成"顶着用户跑"）：**逐条点名**（还剩哪几条）、
- * **两条出路都合法**（修不掉就写回"不修（理由）"/"需人工确认（要人做什么）"，不许硬编）、
- * **明确说这是自动催办**（否则模型以为自己被用户催了，会去猜用户意图）。
- */
-export function nudgeText(pending: { id: string; title: string; where?: string }[], attempt: number): string {
-  const listed = pending
-    .slice(0, 20)
-    .map((item) => `- ${item.title}${item.where ? `（${item.where}）` : ''} · ${item.id}`)
-    .join('\n');
-  return [
-    `【测试专家】这一轮还不能结束：清单里还有 ${pending.length} 条没有归宿（自动催办第 ${attempt} 次，不是用户发的消息）。`,
-    '',
-    listed,
-    ...(pending.length > 20 ? [`（还有 ${pending.length - 20} 条没列，完整清单在报告里）`] : []),
-    '',
-    '每条都必须落到下面三种之一，**不许留在"待检查/仍未修复/场景已变"上就结束**：',
-    '1. **修掉**：改代码，并说清改的是哪一处、为什么这样改；',
-    '2. **不修**：用 `tester_resolve` 写回 `wontfix`，理由必须具体（为什么这条不值得修 / 代价在哪）；',
-    '3. **需人工确认**：用 `tester_resolve` 写回 `manual`，写清"要人做什么决定、看哪个文件/哪一行"。',
-    '',
-    '改完继续做下一条，直到清单里没有未归宿的条目为止。',
-  ].join('\n');
-}
 
 /**
  * 「用户又发了一条消息」时的判断——这是解除监督的**主要**路径。
@@ -220,10 +217,10 @@ export function fixLoopLabel(run: Run): string | undefined {
   const loop = run.fixLoop;
   if (!loop) return undefined;
   if (loop.state === 'watching') {
-    return `修复监督进行中：已拦 ${loop.nudges} 次，还剩 ${pendingFixItems(run).length} 条没归宿（每条要么修掉，要么用 tester_resolve 写回"不修 / 需人工确认"）。你在本会话里再发消息、或按停止，监督立刻关闭。`;
+    return `修复进行中：还剩 ${pendingFixItems(run).length} 条没结论（每条要么修掉，要么用 tester_resolve 写回"不修 / 需人工确认"；一条做完再做下一条）。`;
   }
   const why = loop.stopReason ? STOP_REASON_LABEL[loop.stopReason] : (loop.note ?? '');
-  return `修复监督${loop.state === 'finished' ? '已收尾' : '已停止'}：${why}`;
+  return `${loop.state === 'finished' ? '修复完成' : '修复已停'}：${why}`;
 }
 
 /**
@@ -242,6 +239,8 @@ export function normalizeFixLoop(raw: unknown): FixLoopState | undefined {
     state,
     watchingSince: typeof value.watchingSince === 'number' ? value.watchingSince : 0,
     nudges: typeof value.nudges === 'number' ? value.nudges : 0,
+    stalled: typeof value.stalled === 'number' ? value.stalled : 0,
+    ...(typeof value.lastPending === 'number' ? { lastPending: value.lastPending } : {}),
     ...(typeof value.stopReason === 'string' ? { stopReason: value.stopReason as FixLoopStopReason } : {}),
     ...(typeof value.note === 'string' ? { note: value.note } : {}),
     ...(typeof value.ignoreMessageId === 'string' ? { ignoreMessageId: value.ignoreMessageId } : {}),

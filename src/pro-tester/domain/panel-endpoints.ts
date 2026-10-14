@@ -33,7 +33,6 @@ export const PANEL_ENDPOINTS = [
   'pro-tester/stop',
   'pro-tester/verify',
   'pro-tester/watch',
-  'pro-tester/watch-stop',
 ] as const;
 
 export type PanelEndpoint = (typeof PANEL_ENDPOINTS)[number];

@@ -10,7 +10,7 @@
 ```
 入口      src/index.ts（宿主）              src/client.tsx（浏览器）
 装配      host/            skill + 工具 + RPC 通道
-接口      tools/ 十个工具   panel-rpc/ 19 个端点        panel/ 浏览器界面
+接口      tools/ 十个工具   panel-rpc/ 18 个端点        panel/ 浏览器界面
 执行      dispatch/ 并行分派    git/ 只读提交记录
 事实      analysis/ 按策略采集客观事实（规模 / 依赖 / 重复 / 测试面 / 可删减）
 持久化    persistence/ run 的落盘与变更
@@ -74,6 +74,7 @@ src/pro-tester/
   domain/
     types.ts                    Run / Task / Finding / Evidence / Checklist / 上限常量（范围转出 scope.ts、用例转出 case.ts）
     governance-cases.ts         用例清单：一条用例的形状、规整、规范落点、该不该留在项目目录里
+    nudge-text.ts               「该催它继续了」那条正文（一次只推一条）
     fix-watch.ts                结构化监督状态（还剩几条/都在哪/拦了几次；芯片与面板读同一份）
     fix-loop.ts                 修复监督的判据（武装 / 解除 / 催办正文；纯函数，好测）
     reuse.ts                    什么时候复用同一个子代理（key 即规则）+ 追问正文（逼它面对变化）
