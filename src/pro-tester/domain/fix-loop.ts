@@ -44,18 +44,18 @@ export type FixLoopStopReason = (typeof FIX_LOOP_STOP_REASONS)[number];
  *
  * | 原因 | 什么时候写进去 |
  * | --- | --- |
- * | `user-message` | 你在同一个会话里又发了消息（解除的主要路径） |
- * | `interrupted` | 你按了停止/中断了那一轮 |
- * | `all-resolved` | 清单里每条都有归宿了（正常收尾） |
- * | `nudge-limit` | 拦到上限（20 次）还在拖，宿主停手并如实说剩下的等你自己处理 |
- * | `manual` | 你在状态栏芯片上点了「停止监督」 |
+ * | `user-message` | 你在同一个会话里又发了消息（解除的主要路径）→ 监督关闭，**这一轮照常跑** |
+ * | `interrupted` | 你按了停止/中断了那一轮（`signal` 被 abort）→ **这一轮也停了** |
+ * | `all-resolved` | 清单里每条都有归宿了（正常收尾）|
+ * | `nudge-limit` | 反复催到 20 次上限、清单还是没清空 → 宿主停手，剩下的留给你手动处理 |
+ * | `manual` | 你在状态栏芯片上点了「停止监督」→ 只是**不再催**，**这一轮照常跑** |
  */
 export const STOP_REASON_LABEL: Record<FixLoopStopReason, string> = {
-  'user-message': '你在会话里又发了消息',
-  interrupted: '你中断了那一轮',
-  'all-resolved': '每条都有归宿了',
-  'nudge-limit': '到了拦截上限',
-  manual: '你在状态栏手动停的',
+  'user-message': '会话收到新消息',
+  interrupted: '修复被中断',
+  'all-resolved': '修复完成',
+  'nudge-limit': '催到上限仍没进展',
+  manual: '你手动停止了监督',
 };
 
 /**

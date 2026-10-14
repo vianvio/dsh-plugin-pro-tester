@@ -194,10 +194,10 @@ test('面板那一行：进行中显示拦了几次/还剩几条；结束与关�
   assert.match(label, /再发消息、或按停止，监督立刻关闭/, '要让用户知道怎么关掉它');
 
   run.fixLoop = { ...run.fixLoop, state: 'finished', stopReason: 'all-resolved', note: '所有条目都有归宿了：监督关闭' };
-  assert.match(fixLoopLabel(run) ?? '', /已收尾：每条都有归宿了/, '界面显示人话标签，不显示代码');
+  assert.match(fixLoopLabel(run) ?? '', /已收尾：修复完成/, '界面显示人话标签，不显示代码');
 
   run.fixLoop = { ...run.fixLoop, state: 'stopped', stopReason: 'user-message', note: '用户又在同一个会话里发了消息：监督关闭（不再拦截）' };
-  assert.match(fixLoopLabel(run) ?? '', /已停止：你在会话里又发了消息/);
+  assert.match(fixLoopLabel(run) ?? '', /已停止：会话收到新消息/);
 });
 
 test('读盘正常化：只认 watching / finished / stopped，旧名字与坏形状一律当"没开监督"', async () => {
