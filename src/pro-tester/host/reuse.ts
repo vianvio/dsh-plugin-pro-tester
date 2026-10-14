@@ -21,6 +21,7 @@
  * 3. **失败不抛**：追问投不出去、结果文件等不到，都如实返回 `undefined`/`error`，让调用方回落"新起一个"。
  */
 import { existsSync, readFileSync, statSync } from 'node:fs';
+import { configFlag } from '../persistence/config.js';
 import { drainResident, followup, startResident } from './resident.js';
 
 /** 名册里的一条：谁、什么时候留的、用哪个父代理起的（drain 要它）。TTL 20 分钟、每会话最多 6 个。 */
@@ -42,9 +43,13 @@ export const REUSE_TTL_MS = 20 * 60 * 1000;
  */
 export const REUSE_MAX = 6;
 
-/** 这次要不要走续话（默认关：`DSH_PRO_TESTER_REUSE_CHILDREN=1` 才开）。 */
+/**
+ * 这次要不要走续话。**默认关**，两个入口（见 `persistence/config.ts`）：
+ * 开关文件 `~/.agent-mesh/pro-tester/config.json` 里的 `{"reuseChildren": true}`，
+ * 或环境变量 `DSH_PRO_TESTER_REUSE_CHILDREN=1`（`=0` 可临时否掉文件里的开）。
+ */
 export function reuseEnabled(): boolean {
-  return process.env.DSH_PRO_TESTER_REUSE_CHILDREN === '1';
+  return configFlag('DSH_PRO_TESTER_REUSE_CHILDREN', 'reuseChildren');
 }
 
 const rosterOf = (sessionId: string | undefined): Map<string, Kept> => {

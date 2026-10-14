@@ -128,6 +128,7 @@ src/pro-tester/
     report.ts                   事实输出的两条共用格式：截断要如实说、读不了的文件要列出来
     web-scripts.ts              探针能用哪条检索命令（环境变量 → 自带 skills/，**没有第三个来源**）+ webRecipeNow：宿主递给 dispatch 的检索配方
   persistence/
+    config.ts                   插件自己的开关文件（~/.agent-mesh/pro-tester/config.json；环境变量是覆盖）
     home.ts                     状态落在哪：**按会话隔离**（runs/<会话 id>.json；MESH_PRO_TESTER_HOME 可覆盖）
     stores.ts                   会话 → RunStore 的唯一取用口（工具按 exec.agent、面板按 sessionId）
     mutations.ts                所有对 run 的写入：事件/任务/证据/发现/阶段（转出 events/evict）    mutations.ts                所有对 run 的写入：事件/任务/证据/发现/阶段（转出 events/evict）
