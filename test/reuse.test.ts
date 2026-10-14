@@ -145,7 +145,7 @@ test('分派侧：第二次派同一方向时**复用**那个子代理（不再�
         return childId ? { childId } : undefined;
       },
       keep: (key: string, childId: string) => void kept.set(key, childId),
-      followup: async (childId, text) => {
+      followup: async (childId: string, text: string) => {
         sent.push(`${childId}:${text.includes('自你上次分析以来变了什么') ? 'delta' : 'first'}`);
         return { ok: true };
       },
