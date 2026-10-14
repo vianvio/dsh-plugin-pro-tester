@@ -140,11 +140,11 @@ test('分派侧：第二次派同一方向时**复用**那个子代理（不再�
     strategy: undefined,
     reuse: {
       enabled: true,
-      take: (key) => {
+      take: (key: string) => {
         const childId = kept.get(key);
         return childId ? { childId } : undefined;
       },
-      keep: (key, childId) => void kept.set(key, childId),
+      keep: (key: string, childId: string) => void kept.set(key, childId),
       followup: async (childId, text) => {
         sent.push(`${childId}:${text.includes('自你上次分析以来变了什么') ? 'delta' : 'first'}`);
         return { ok: true };

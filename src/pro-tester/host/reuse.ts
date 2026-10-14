@@ -23,7 +23,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { drainResident, followup, startResident } from './resident.js';
 
-/** 名册里的一条：谁、什么时候留的、用哪个父代理起的（drain 要它）。TTL 20 分钟、每会话最多 12 个。 */
+/** 名册里的一条：谁、什么时候留的、用哪个父代理起的（drain 要它）。TTL 20 分钟、每会话最多 6 个。 */
 interface Kept {
   childId: string;
   at: number;
@@ -33,7 +33,14 @@ interface Kept {
 const rosters = new Map<string, Map<string, Kept>>();
 
 export const REUSE_TTL_MS = 20 * 60 * 1000;
-export const REUSE_MAX = 12;
+/**
+ * 每会话最多留几个常驻孩子。
+ *
+ * **6 是跟着平台的上限定的**：`dsh-subagent` 的 `maxActiveSubagents` 默认 8，留超过它只会让后面的
+ * 追问撞上 `ACTIVATION_LIMIT_REACHED`（在平台的错误映射里等于"投不出去"，我们只能回落新起——
+ * 白留一场）。留 6 给新派发的探针留出名额。
+ */
+export const REUSE_MAX = 6;
 
 /** 这次要不要走续话（默认关：`DSH_PRO_TESTER_REUSE_CHILDREN=1` 才开）。 */
 export function reuseEnabled(): boolean {
