@@ -96,3 +96,41 @@ test('状态栏芯片：没有监督不渲染；盯着时显示"剩 N/M · 拦 K
   const empty = renderToStaticMarkup(createElement(FixWatchItem, { call: async () => null, initial: null } as never));
   assert.equal(empty, '');
 });
+
+test('五个停止原因**各自都有真实路径**（不许有"永远不会出现"的值）', async () => {
+  const { FIX_LOOP_STOP_REASONS, STOP_REASON_LABEL, MAX_FIX_NUDGES } = await import('../src/pro-tester/domain/fix-loop.js');
+  const { onTurnStopping, onUserMessage } = await import('../src/pro-tester/domain/fix-loop.js');
+
+  // 这条测试的由来：用户看到状态栏上的代码问"nudge-limit / disabled / manual 是什么，感觉不会出现"。
+  // 查下来 `disabled` 确实永远不会被写进状态（它只是"不适用"的内部标签），所以它被移出了这个联合类型，
+  // 换成单独的 skip 判别。这里把"每个值都由哪条路径产生"钉住——将来谁再加一个不可达的值，这条会说话。
+  const produced = new Map<string, string>();
+  const under = (label: string) => ({ ...runWith(startFixWatch({ at: 1 })), ...label });
+
+  const fromTurn = (run: ReturnType<typeof runWith>, aborted = false) => onTurnStopping(run, { aborted, at: Date.now() });
+  const fromMessage = (run: ReturnType<typeof runWith>) => onUserMessage(run, { id: 'm-user', role: 'user', source: { kind: 'user' } });
+
+  // ① user-message：用户在同一个会话里又发了消息
+  const userMsg = fromMessage(runWith(startFixWatch({ at: 1 })));
+  if (userMsg.kind === 'stop') produced.set(userMsg.reason, 'onUserMessage：用户又发消息');
+  // ② interrupted：用户中断了那一轮
+  const aborted = fromTurn(runWith(startFixWatch({ at: 1 })), true);
+  if (aborted.kind === 'stop') produced.set(aborted.reason, 'onTurnStopping({aborted:true})');
+  // ③ all-resolved：每条都有归宿（把待办都写回结论）
+  const done = runWith(startFixWatch({ at: 1 }));
+  done.checklist = { results: { f_a: { status: 'wontfix', at: 1, note: 'r' }, f_b: { status: 'manual', at: 1, note: 'r' }, f_c: { status: 'fixed', at: 1 } } };
+  const finished = fromTurn(done);
+  if (finished.kind === 'finish') produced.set(finished.reason, 'onTurnStopping：清单里每条都有归宿');
+  // ④ nudge-limit：拦到上限还在拖
+  const maxed = runWith({ ...startFixWatch({ at: 1 }), nudges: MAX_FIX_NUDGES });
+  const limited = fromTurn(maxed);
+  if (limited.kind === 'stop') produced.set(limited.reason, `onTurnStopping：nudges >= ${MAX_FIX_NUDGES}`);
+  // ⑤ manual：状态栏芯片上点「停止监督」（走端点，见上一条测试）
+  produced.set('manual', 'pro-tester/watch-stop 端点');
+
+  for (const reason of FIX_LOOP_STOP_REASONS) {
+    assert.ok(produced.has(reason), `原因 ${reason} 没有任何路径产生它——那就别留在类型里`);
+    assert.ok(STOP_REASON_LABEL[reason], `原因 ${reason} 没有人话标签，界面会显示代码`);
+  }
+  assert.deepEqual([...produced.keys()].sort(), [...FIX_LOOP_STOP_REASONS].sort(), '有路径的原因与类型里的值必须一一对应');
+});

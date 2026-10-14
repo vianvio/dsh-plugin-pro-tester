@@ -37,7 +37,9 @@ function fakeCtx() {
 
 test('判据：武装之前一律不拦；武装之后"还剩几条"按清单算（不修/需人工确认都算有归宿）', () => {
   const run = runWithChecklist();
-  assert.equal(onTurnStopping(run, { aborted: false, at: 1 }).kind, 'stop', '没武装过：不拦');
+  const notWatching = onTurnStopping(run, { aborted: false, at: 1 });
+  assert.equal(notWatching.kind, 'skip', '没开始盯：不该动手（不写状态、也不拦）');
+  if (notWatching.kind === 'skip') assert.equal(notWatching.skip, 'not-watching');
 
   run.fixLoop = startFixWatch({ at: 2 });
   const pending = pendingFixItems(run);
@@ -70,12 +72,12 @@ test('解除：用户中断（abort）只解除不催；用户又发消息解除
 
   // 「开始修复」自己投的那条（source.kind 是 user，但 id 是我们记下的那条）→ 不算用户又说话
   const own = onUserMessage(run, { id: 'msg-fix', role: 'user', source: { kind: 'user' } });
-  assert.equal(own.kind, 'stop');
-  if (own.kind === 'stop') assert.match(own.note, /「开始修复」自己投进去的那条/);
+  assert.equal(own.kind, 'skip');
+  if (own.kind === 'skip') assert.equal(own.skip, 'own-message', '"开始修复"自己那条：不该动手');
   // 我们自己的催办（自定义 kind）→ 也不算
   const nudge = onUserMessage(run, { id: 'msg-nudge', role: 'user', source: { kind: 'pro-tester-fix-loop' } });
-  assert.equal(nudge.kind, 'stop');
-  if (nudge.kind === 'stop') assert.match(nudge.note, /不是用户消息/);
+  assert.equal(nudge.kind, 'skip');
+  if (nudge.kind === 'skip') assert.equal(nudge.skip, 'not-user-message');
   // 用户真的又说话了 → 解除
   const user = onUserMessage(run, { id: 'msg-user', role: 'user', source: { kind: 'user' } });
   assert.equal(user.kind, 'stop');
@@ -192,10 +194,10 @@ test('面板那一行：进行中显示拦了几次/还剩几条；结束与关�
   assert.match(label, /再发消息、或按停止，监督立刻关闭/, '要让用户知道怎么关掉它');
 
   run.fixLoop = { ...run.fixLoop, state: 'finished', stopReason: 'all-resolved', note: '所有条目都有归宿了：监督关闭' };
-  assert.match(fixLoopLabel(run) ?? '', /已收尾：所有条目都有归宿了/);
+  assert.match(fixLoopLabel(run) ?? '', /已收尾：每条都有归宿了/, '界面显示人话标签，不显示代码');
 
   run.fixLoop = { ...run.fixLoop, state: 'stopped', stopReason: 'user-message', note: '用户又在同一个会话里发了消息：监督关闭（不再拦截）' };
-  assert.match(fixLoopLabel(run) ?? '', /已停止：用户又在同一个会话里发了消息/);
+  assert.match(fixLoopLabel(run) ?? '', /已停止：你在会话里又发了消息/);
 });
 
 test('读盘正常化：只认 watching / finished / stopped，旧名字与坏形状一律当"没开监督"', async () => {

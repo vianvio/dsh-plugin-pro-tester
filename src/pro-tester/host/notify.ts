@@ -33,6 +33,8 @@
 import type { Context } from '@deepseek-ai/cordis';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { agentsOf, liveAgentFor } from './agents.js';
+import type { Run } from '../domain/types.js';
+import type { RunStore } from '../persistence/run-store.js';
 
 /** 本插件用到的那一小块投递面：三个投递口按上面的优先级择一。 */
 interface DeliverySeam {

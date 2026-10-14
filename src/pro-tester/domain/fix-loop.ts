@@ -34,7 +34,38 @@ import type { Run } from './types.js';
  * 界面按它选措辞与颜色、测试按它断言——"解析一句话"是最脆的那种接口（改一个字，读的人全错）。
  * 人话留给 `note`。
  */
-export type FixLoopStopReason = 'user-message' | 'interrupted' | 'all-resolved' | 'nudge-limit' | 'disabled' | 'manual';
+export const FIX_LOOP_STOP_REASONS = ['user-message', 'interrupted', 'all-resolved', 'nudge-limit', 'manual'] as const;
+export type FixLoopStopReason = (typeof FIX_LOOP_STOP_REASONS)[number];
+
+/**
+ * 人话标签：界面显示这个，**不显示代码**（`user-message` 这种东西不该出现在状态栏上）。
+ *
+ * 就这五条，对应五条真实路径：
+ *
+ * | 原因 | 什么时候写进去 |
+ * | --- | --- |
+ * | `user-message` | 你在同一个会话里又发了消息（解除的主要路径） |
+ * | `interrupted` | 你按了停止/中断了那一轮 |
+ * | `all-resolved` | 清单里每条都有归宿了（正常收尾） |
+ * | `nudge-limit` | 拦到上限（20 次）还在拖，宿主停手并如实说剩下的等你自己处理 |
+ * | `manual` | 你在状态栏芯片上点了「停止监督」 |
+ */
+export const STOP_REASON_LABEL: Record<FixLoopStopReason, string> = {
+  'user-message': '你在会话里又发了消息',
+  interrupted: '你中断了那一轮',
+  'all-resolved': '每条都有归宿了',
+  'nudge-limit': '到了拦截上限',
+  manual: '你在状态栏手动停的',
+};
+
+/**
+ * "不适用"的原因——**不是**停止原因，两者别混。
+ *
+ * 用户真问过："`disabled` 是什么？我感觉不会出现"——确实不会：宿主只在"正在盯"时才来问，
+ * 而开关关掉时它压根不调用这里，所以这个值从来没被写进过状态。它只是"这次不该动手"的内部理由，
+ * 现在单独一套词、单独的判别分支，界面上永远看不到它。
+ */
+export type FixLoopSkipReason = 'not-watching' | 'not-user-message' | 'own-message';
 
 export interface FixLoopState {
   state: 'watching' | 'finished' | 'stopped';
@@ -104,8 +135,10 @@ export type FixLoopDecision =
   | { kind: 'steer'; text: string; pending: number }
   /** 全部有归宿：放行，并且关掉监督（可以顺带让它收尾/汇总）。 */
   | { kind: 'finish'; text: string; reason: Extract<FixLoopStopReason, 'all-resolved'>; note: string }
-  /** 不拦（没开始盯 / 被中断 / 到上限 / 开关关着）。 */
-  | { kind: 'stop'; reason: FixLoopStopReason; note: string };
+  /** 要停：写状态、不再拦（中断 / 到上限）。 */
+  | { kind: 'stop'; reason: FixLoopStopReason; note: string }
+  /** 不该动手：什么都不做，也不写状态（没在盯 / 这条消息不是用户说的）。 */
+  | { kind: 'skip'; skip: FixLoopSkipReason; note: string };
 
 /**
  * 「这一轮要结束了」时的判断。
@@ -114,7 +147,7 @@ export type FixLoopDecision =
  * 再看上限。反过来写就会出现"用户停了、我们还在催"这种事。
  */
 export function onTurnStopping(run: Run, input: { aborted: boolean; at: number }): FixLoopDecision {
-  if (!watchingFixLoop(run)) return { kind: 'stop', reason: 'disabled', note: '这次修复没有开监督（没点过「开始修复」）' };
+  if (!watchingFixLoop(run)) return { kind: 'skip', skip: 'not-watching', note: '这次修复没有开监督（没点过「开始修复」）' };
   if (input.aborted) return { kind: 'stop', reason: 'interrupted', note: '用户中断了这一轮：监督关闭' };
 
   const pending = pendingFixItems(run);
@@ -169,10 +202,10 @@ export function nudgeText(pending: { id: string; title: string; where?: string }
  * `source.kind: 'pro-tester-fix-loop'`，天然不在此列。
  */
 export function onUserMessage(run: Run, message: { id?: string; role?: string; source?: { kind?: string } }): FixLoopDecision {
-  if (!watchingFixLoop(run)) return { kind: 'stop', reason: 'disabled', note: '这次修复没有开监督' };
-  if (message.source?.kind !== 'user') return { kind: 'stop', reason: 'disabled', note: '不是用户消息（我们自己的催办/系统注入）' };
+  if (!watchingFixLoop(run)) return { kind: 'skip', skip: 'not-watching', note: '这次修复没有开监督' };
+  if (message.source?.kind !== 'user') return { kind: 'skip', skip: 'not-user-message', note: '不是用户消息（我们自己的催办/系统注入）' };
   if (run.fixLoop?.ignoreMessageId && message.id === run.fixLoop.ignoreMessageId) {
-    return { kind: 'stop', reason: 'disabled', note: '这是「开始修复」自己投进去的那条，不算用户又说话' };
+    return { kind: 'skip', skip: 'own-message', note: '这是「开始修复」自己投进去的那条，不算用户又说话' };
   }
   return { kind: 'stop', reason: 'user-message', note: '用户又在同一个会话里发了消息：监督关闭（不再拦截）' };
 }
@@ -189,7 +222,8 @@ export function fixLoopLabel(run: Run): string | undefined {
   if (loop.state === 'watching') {
     return `修复监督进行中：已拦 ${loop.nudges} 次，还剩 ${pendingFixItems(run).length} 条没归宿（每条要么修掉，要么用 tester_resolve 写回"不修 / 需人工确认"）。你在本会话里再发消息、或按停止，监督立刻关闭。`;
   }
-  return `修复监督${loop.state === 'finished' ? '已收尾' : '已停止'}：${loop.note ?? loop.stopReason ?? ''}`;
+  const why = loop.stopReason ? STOP_REASON_LABEL[loop.stopReason] : (loop.note ?? '');
+  return `修复监督${loop.state === 'finished' ? '已收尾' : '已停止'}：${why}`;
 }
 
 /**

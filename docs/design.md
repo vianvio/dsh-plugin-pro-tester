@@ -45,7 +45,11 @@ pending / total / items[] / stopReason / note`。三处读同一份——面板�
 （`conversation.input.dock`，与「Codex 未选择」同一条）、端点回执。
 
 * 停下来的原因也是结构化的（`stopReason`：`user-message / interrupted / all-resolved / nudge-limit /
-  disabled / manual`）——界面按它选措辞与颜色，测试按它断言；"解析一句话"是最脆的接口，人话只留在 `note`；
+  manual`，每个都有真实路径，见 `test/fix-watch.test.ts` 那条"不许有永远不会出现的值"）；界面上显示的是
+  **人话标签**（`STOP_REASON_LABEL`），代码只在逻辑里用；
+* **"不适用"与"停止原因"是两套词**：`skip`（`not-watching / not-user-message / own-message`）表示
+  "这次不该动手"，**不写状态、界面永远看不到**（曾经它们被混进 `stopReason` 里叫 `disabled`，
+  而那个值永远不可能被写进状态——用户一眼就问出来了）；
 * "还剩几条"只有一处算法：各处各算一遍就会出现"面板说剩 2、状态栏说剩 3"；
 * 状态栏芯片**没有监督时什么都不渲染**（状态栏常驻，不在用户不看它的时候占位），点开列出没归宿的条目，
   并给一颗「停止监督」（与你发消息、按停止是同一种结果，原因记 `manual`）。

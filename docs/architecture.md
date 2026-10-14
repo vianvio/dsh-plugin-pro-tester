@@ -62,6 +62,7 @@ src/pro-tester/
     diagnostics.ts              构建标记、版本、产物 mtime、日志
     notify.ts                   把待检查清单投进主对话（agents 服务 + agent.inject）
     case-io.ts                  「跑用例」的 IO 边缘适配器（落盘 + 子进程），由 install 注入 dispatch/run-case
+    agent-run.ts                按会话找到那份 run（与那个活 agent）；读不出来一律当没有
     fix-loop.ts                 修复监督：拦住这一轮草草结束，直到每条问题都有归宿（只针对点过开始修复的会话）
     finding-cases.ts            探针产出的用例自动进治理清单（状态"待整合"；只登记不复制代码）
     resident.ts                 平台侧：起常驻子代理 / 追问 / 收干净（唯一跟平台形状绑在一起的地方）

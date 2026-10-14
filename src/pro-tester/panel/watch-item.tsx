@@ -14,6 +14,7 @@
  * 不用等下一次轮询。
  */
 import React, { useCallback, useEffect, useState } from 'react';
+import { STOP_REASON_LABEL, type FixLoopStopReason } from '../domain/fix-loop.js';
 import type { Call } from './types.js';
 
 /** 与宿主 `domain/fix-loop.ts` 的 `FixWatchSummary` 同形（结构化的，不解析人话）。 */
@@ -25,7 +26,7 @@ interface WatchSummary {
   pending: number;
   total: number;
   items: { id: string; title: string; where?: string }[];
-  stopReason?: string;
+  stopReason?: FixLoopStopReason;
   note?: string;
 }
 
@@ -71,10 +72,11 @@ export function FixWatchItem({ call, initial }: { call: Call; initial?: WatchSum
   // 没有监督：不占状态栏。
   if (!summary) return null;
 
+  // 停下来时显示**人话**（`user-message` 这种代码不该出现在状态栏上；标签表只有一份，在 domain 里）。
   const head =
     summary.state === 'watching'
       ? `剩 ${summary.pending}/${summary.total} · 拦 ${summary.nudges}`
-      : `${summary.stopReason ?? ''}${summary.note ? ` · ${summary.note.slice(0, 40)}` : ''}`;
+      : STOP_REASON_LABEL[summary.stopReason as FixLoopStopReason] ?? summary.note ?? '';
 
   return (
     <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', fontSize: 12 }}>

@@ -8,41 +8,11 @@
 import type { Context } from '@deepseek-ai/cordis';
 import { stopFixWatch, watchingFixLoop, onTurnStopping, onUserMessage } from '../domain/fix-loop.js';
 import { configFlag } from '../persistence/config.js';
+import { agentRunOf, type AgentLike, type FixLoopDeps } from './agent-run.js';
 import { steerAgent } from './notify.js';
-import { readService } from './services.js';
-import type { Run } from '../domain/types.js';
 import type { RunStore } from '../persistence/run-store.js';
+import { readService } from './services.js';
 import { pushEvent } from '../persistence/mutations.js';
-
-interface AgentLike {
-  id?: string;
-  steer?(message: unknown): void;
-  followup?(message: unknown): void;
-}
-
-export interface FixLoopDeps {
-  /** 按会话取那份 run（与面板、工具同一条路）。 */
-  storeFor: (sessionId?: string) => RunStore;
-  /** 现取 agents 服务（可能没有）。 */
-  agents: () => { get(id: string): unknown } | undefined;
-  log: (message: string, data?: Record<string, unknown>) => void;
-  logWarn: (message: string, data?: Record<string, unknown>) => void;
-  /** 这个开关整体关掉时，什么都不做（默认开；见 `persistence/config.ts` 的 `fixLoop`）。 */
-  enabled: () => boolean;
-}
-
-async function runOf(deps: FixLoopDeps, sessionId: string | undefined): Promise<{ store: RunStore; run: Run } | undefined> {
-  if (!sessionId) return undefined;
-  try {
-    const store = deps.storeFor(sessionId);
-    await store.load();
-    const run = store.current();
-    return run ? { store, run } : undefined;
-  } catch (error) {
-    deps.logWarn('修复监督读不到那份 run（这次不拦）', { sessionId, error: error instanceof Error ? error.message : String(error) });
-    return undefined;
-  }
-}
 
 export function installFixLoop(ctx: Context, deps: FixLoopDeps): { registered: boolean; reason: string } {
   const on = (ctx as unknown as { on?: (event: string, handler: (payload: never, next?: never) => unknown) => void }).on;
@@ -53,10 +23,15 @@ export function installFixLoop(ctx: Context, deps: FixLoopDeps): { registered: b
     if (!deps.enabled()) return;
     const agent = payload?.agent;
     const sessionId = agent?.id;
-    const found = await runOf(deps, sessionId);
+    const found = await agentRunOf(deps, sessionId);
     if (!found || !watchingFixLoop(found.run)) return;
 
     const decision = onTurnStopping(found.run, { aborted: payload.signal?.aborted === true, at: Date.now() });
+    // skip：不该动手（前提没了、或这条消息不是用户说的）——什么都不做，也不写状态。
+    if (decision.kind === 'skip') {
+      deps.log('修复监督：这次不动手', { sessionId, skip: decision.skip });
+      return;
+    }
     if (decision.kind === 'stop') {
       await found.store.mutate((current) => {
         current.fixLoop = stopFixWatch(current.fixLoop, { reason: decision.reason, note: decision.note });
@@ -92,7 +67,7 @@ export function installFixLoop(ctx: Context, deps: FixLoopDeps): { registered: b
   on.call(ctx, 'agent/pre-step', async (payload: { agent?: AgentLike; messages?: unknown[] }) => {
     if (!deps.enabled()) return;
     const sessionId = payload?.agent?.id;
-    const found = await runOf(deps, sessionId);
+    const found = await agentRunOf(deps, sessionId);
     if (!found || !watchingFixLoop(found.run)) return;
 
     const messages = Array.isArray(payload?.messages) ? payload.messages : [];
@@ -100,7 +75,7 @@ export function installFixLoop(ctx: Context, deps: FixLoopDeps): { registered: b
       const shaped = message as { id?: string; role?: string; source?: { kind?: string } };
       const decision = onUserMessage(found.run, shaped);
       // 只有"这确实是用户又说话了"才解除；我们自己的催办/系统注入不解除。
-      // 只认"用户又说话了"这一条原因：别的 stop（我们自己的消息、跟自己无关）不该解除。
+      // 只认"用户又说话了"这一条原因；skip（我们自己的消息、跟自己无关）一律不动。
       if (decision.kind === 'stop' && decision.reason === 'user-message') {
         await found.store.mutate((current) => {
           current.fixLoop = stopFixWatch(current.fixLoop, { reason: decision.reason, note: decision.note });
