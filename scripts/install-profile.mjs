@@ -111,6 +111,33 @@ if (previous && previous !== manifest.dependencies[NAME]) console.log(`5/5 依�
 else console.log(`5/5 依赖声明：${manifest.dependencies[NAME]}`);
 
 /**
+ * 6) **同伴插件也要在**（`package.json` 的 `dependencies` 里声明了它们）。
+ *
+ * 为什么这一段必须存在：我们打的是 tgz，profile 那边是"解包 + 声明 file: 依赖"，
+ * **npm 的依赖不会被自动装上**——同伴插件（状态条容器 `dsh-plugin-status-bar`）如果只写在我们的
+ * package.json 里，装完就会出现"段注册了但没有容器"（插件本身不报错，界面少一块，最难查的那种）。
+ *
+ * 只**核对与提醒**，不替用户装：装什么、从哪装（本机 link / tgz / 仓库）是使用方的选择，
+ * 一个安装脚本不该偷偷往 profile 里塞第三个包。缺了就打印该做什么，让"少一块"这件事在装的时候
+ * 就看得见，而不是等用户在界面上找不到。
+ */
+const companions = Object.keys(pkg.dependencies ?? {});
+const missing = companions.filter((name) => {
+  const declared = manifest.dependencies?.[name];
+  const bundled = (manifest.dsh?.profile?.bundles ?? []).includes(name);
+  const unpacked = existsSync(join(PROFILE, 'node_modules', name));
+  return !(declared && bundled && unpacked);
+});
+if (missing.length) {
+  console.log(`6/6 同伴插件：**缺 ${missing.join('、')}**——我们的段会注册不上去（界面少一块，不报错）。`);
+  console.log(`     装法（与安装说明里那条一致）：在 profile 目录里加依赖并 pnpm install，例如`);
+  console.log(`       "dependencies": { "${missing[0]}": "file:./_plugins/${missing[0]}-<版本>.tgz" },`);
+  console.log(`       "dsh": { "profile": { "bundles": [ …, "${missing[0]}" ] } }`);
+} else {
+  console.log(`6/6 同伴插件：${companions.join('、') || '（无）'} 都在 profile 里`);
+}
+
+/**
  * 陈旧包提醒：`_plugins/` 里同名的旧版本文件留着，下一次"按文件名猜"就会解错包——本机踩过
  * （声明 `0.1.0.tgz`，而那份的字节其实是 0.1.1 的构建，sha256 与 dist 里那份一致）。
  * 只提醒不动手：删别人的文件不是这个脚本该干的事。

@@ -67,7 +67,10 @@ test('「在跑」的判据形状无关化：queued/running 字面量做判断�
     /Record<|TaskState\[\]|readonly TaskState/.test(line) || // 状态类型与合法状态清单
     /^\s*(?:queued|running)\s*:/.test(line) || // 文案/颜色表的键
     /taskColor\(\s*['"](?:queued|running)['"]/.test(line) || // 颜色映射
-    /:\s*['"](?:queued|running)['"]/.test(line); // 显示映射的值位（结局 → 展示状态）
+    /:\s*['"](?:queued|running)['"]/.test(line) || // 显示映射的值位（结局 → 展示状态）
+    // **状态条容器的色调词汇**（`SegmentTone`）：那里的 `'running'` 是界面色调，不是"任务在跑"。
+    // 按类型名精确放行——放宽成"任何 tone 行"就等于这道守卫没用了。
+    /SegmentTone/.test(line);
   const offenders: string[] = [];
   const domainDir = `${join('pro-tester', 'domain')}/`;
   for (const file of sourceFiles()) {

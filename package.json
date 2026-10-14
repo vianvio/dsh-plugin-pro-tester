@@ -79,5 +79,8 @@
     "@deepseek-ai/dsh-subagent": {
       "optional": true
     }
+  },
+  "dependencies": {
+    "dsh-plugin-status-bar": "github:vianvio/dsh-plugin-status-bar"
   }
 }

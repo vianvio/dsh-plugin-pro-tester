@@ -219,6 +219,9 @@ src/pro-tester/
     tabs/process.tsx / tabs/findings.tsx
                                 探测那项能力的两个页签（报告不再是页签：内容与发现重复，交付走表头的「复制报告」）
     governance-cases.tsx        「单测」页签的用例卡片（第一行就是这条用例干什么用）
+    watch-segment.ts            摘要 → 状态条容器的一个「段」（纯映射：文案 / 色调）
+    watch-menu.tsx              段点开后的面板：还剩哪几条没结论
+    watch-wire.tsx              接容器的线：容器在 → 注册段并撤掉兜底；不在 → 用自己的芯片
     watch-item.tsx              状态栏上的修复监督芯片（结构化状态 + 展开细节 + 手动停）
     settings-form.tsx           插件设置表单（开关 + 只读信息；干活的界面在对话区那个 tab）
     governance.tsx              「测试方案治理」：**与探测同级的能力**（入口仍在测试专家里）——四个数字 + 场景流程 + 开始治理
