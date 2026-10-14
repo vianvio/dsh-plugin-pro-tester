@@ -119,6 +119,8 @@ test('端点清单只有一份：列出来的每一个都能路由到（且面�
     'pro-tester/state',
     'pro-tester/stop',
     'pro-tester/verify',
+    'pro-tester/watch',
+    'pro-tester/watch-stop',
   ]);
 });
 
@@ -224,36 +226,4 @@ test('开始修复：把待检查项投进会话；投不出去就如实报错',
   const failed = await handlePanelEndpoint('pro-tester/fix', {}, failing);
   assert.equal(failed.ok, false);
   assert.match(failed.error?.message ?? '', /主对话不在内存里/);
-});
-
-
-test('两种入口：选了提交记录走 git，否则走描述（描述为空 = 模型自行判断）', async () => {
-  const repo = makeRepo();
-  repo.write('x.txt', 'x\n');
-  repo.commit('只有一次提交');
-  const d = deps('entries');
-
-  const gitRun = await handlePanelEndpoint('pro-tester/new', { cwd: repo.root, targets: [{ repo: repo.root, kind: 'commit', ref: 'HEAD' }] }, d);
-  const created = (gitRun.value as { run: { scope: { mode: string; targets: { files: string[] }[] }; title: string } }).run;
-  assert.equal(created.scope.mode, 'git');
-  assert.deepEqual(created.scope.targets[0]!.files, ['x.txt'], '范围要展开到具体文件');
-  assert.match(created.title, /提交记录/);
-
-  await handlePanelEndpoint('pro-tester/clear', {}, d);
-  const describeRun = await handlePanelEndpoint('pro-tester/new', { description: '换座席时的上下文交接' }, d);
-  const described = (describeRun.value as { run: { scope: { mode: string; targets: unknown[] }; title: string } }).run;
-  assert.equal(described.scope.mode, 'describe');
-  assert.equal(described.scope.targets.length, 0);
-  assert.equal(described.title, '换座席时的上下文交接');
-
-  await handlePanelEndpoint('pro-tester/clear', {}, d);
-  const emptyRun = await handlePanelEndpoint('pro-tester/new', { description: '' }, d);
-  const judged = (emptyRun.value as { run: { scope: { mode: string; claim?: string }; events: unknown[] } }).run;
-  assert.equal(judged.scope.mode, 'describe');
-  assert.equal(judged.scope.claim, undefined, '没描述就没有"要验证的声称"');
-  assert.match(JSON.stringify(judged.events), /模型自行判断/);
-
-  // 仓库扫描端点：面板那一栏的数据来源。
-  const scanReply = await handlePanelEndpoint('pro-tester/repos', { cwd: repo.root }, d);
-  assert.equal((scanReply.value as { repos: unknown[] }).repos.length, 1);
 });

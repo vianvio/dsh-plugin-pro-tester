@@ -17,6 +17,7 @@
 import React from 'react';
 import { ProTesterPanel } from './pro-tester/panel/index.js';
 import { SettingsForm } from './pro-tester/panel/settings-form.js';
+import { FixWatchItem } from './pro-tester/panel/watch-item.js';
 import { currentSessionId, sessionCwdOf, type SessionListLike } from './pro-tester/panel/current-session.js';
 import { describeRpcFailure } from './utils/rpc-error.js';
 import { logRpc, sharedLog } from './utils/diag.js';
@@ -102,6 +103,26 @@ export function apply(ctx: any) {
         inject: () => ({ call, session: currentSession }),
       },
       ProTesterView,
+    ),
+  );
+
+  /**
+   * **状态栏上的修复监督芯片**（`conversation.input.dock`，与「Codex 未选择」同一条）。
+   *
+   * 用户口径：把监督状态结构化之后放到状态栏那个插件里。它自己每 5 秒问一次宿主（只回一个几百字节的
+   * 结构化摘要），没有监督时**什么都不渲染**——状态栏是常驻的，不在用户不看它的时候占位。
+   */
+  ctx.slots.inject('conversation.input.dock', () =>
+    ctx.slots.register(
+      {
+        name: 'conversation.input.dock',
+        id: 'pro-tester-watch',
+        order: 20,
+        inject: () => ({ call }),
+      },
+      function ProTesterWatch({ call: watchCall }: { call: Call }) {
+        return <FixWatchItem call={watchCall} />;
+      },
     ),
   );
 

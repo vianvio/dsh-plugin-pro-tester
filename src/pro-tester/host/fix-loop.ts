@@ -1,12 +1,9 @@
 /**
  * **修复监督的宿主侧**：拦住"这一轮就这么结束"，催它把每条问题的归宿写完。
  *
- * 判据在 `domain/fix-loop.ts`（武装 / 解除 / 催办正文，纯函数），平台机制在它的文件头：
- * `agent/turn-stopping` 里 `agent.steer(...)` → 消息进 `inbox.next-step` → 这一轮不会 break，
- * 紧接着的 `signal.throwIfAborted()` 又保证**中断永远优先**。
- *
- * 用户口径（2026-10-14）：只有点过「开始修复」的**那个会话**会被拦；中途中断、或继续发消息立刻关闭。
- * 没武装的 run（用户正常聊天、别的会话）一律放行。
+ * 判据在 `domain/fix-loop.ts`（什么时候拦/停、催办正文），平台机制在它的文件头
+ * （`agent/turn-stopping` 里 steer 一下，这一轮就不会 break；中断永远优先）。
+ * 用户口径：只有点过「开始修复」的**那个会话**会被拦；中途中断或继续发消息立刻关闭；别的会话不受影响。
  */
 import type { Context } from '@deepseek-ai/cordis';
 import { stopFixWatch, watchingFixLoop, onTurnStopping, onUserMessage } from '../domain/fix-loop.js';
@@ -62,17 +59,17 @@ export function installFixLoop(ctx: Context, deps: FixLoopDeps): { registered: b
     const decision = onTurnStopping(found.run, { aborted: payload.signal?.aborted === true, at: Date.now() });
     if (decision.kind === 'stop') {
       await found.store.mutate((current) => {
-        current.fixLoop = stopFixWatch(current.fixLoop, decision.why);
-        pushEvent(current, 'note', `修复监督关闭：${decision.why}`);
+        current.fixLoop = stopFixWatch(current.fixLoop, { reason: decision.reason, note: decision.note });
+        pushEvent(current, 'note', `修复监督关闭：${decision.note}`, { reason: decision.reason });
       });
-      deps.log('修复监督关闭', { sessionId, why: decision.why });
+      deps.log('修复监督关闭', { sessionId, reason: decision.reason, note: decision.note });
       return;
     }
 
     if (decision.kind === 'finish') {
       await found.store.mutate((current) => {
-        current.fixLoop = stopFixWatch(current.fixLoop, decision.why, 'finished');
-        pushEvent(current, 'note', `修复监督：${decision.why}`);
+        current.fixLoop = stopFixWatch(current.fixLoop, { reason: decision.reason, note: decision.note }, 'finished');
+        pushEvent(current, 'note', `修复监督：${decision.note}`, { reason: decision.reason });
       });
       steerAgent(agent, decision.text, NUDGE_SOURCE, deps.logWarn);
       return;
@@ -81,7 +78,11 @@ export function installFixLoop(ctx: Context, deps: FixLoopDeps): { registered: b
     // steer：把"还剩哪些、两条出路"直接摆到它面前，然后记一笔（面板上看得到拦了几次）。
     const attempt = (found.run.fixLoop?.nudges ?? 0) + 1;
     await found.store.mutate((current) => {
-      current.fixLoop = { ...(current.fixLoop ?? { state: 'watching', watchingSince: Date.now(), nudges: 0, why: '' }), nudges: attempt, lastNudgeAt: Date.now() };
+      current.fixLoop = {
+        ...(current.fixLoop ?? { state: 'watching', watchingSince: Date.now(), nudges: 0 }),
+        nudges: attempt,
+        lastNudgeAt: Date.now(),
+      };
       pushEvent(current, 'note', `修复监督第 ${attempt} 次拦截：还有 ${decision.pending} 条没有归宿`, { pending: decision.pending, attempt });
     });
     steerAgent(agent, decision.text, NUDGE_SOURCE, deps.logWarn);
@@ -99,10 +100,11 @@ export function installFixLoop(ctx: Context, deps: FixLoopDeps): { registered: b
       const shaped = message as { id?: string; role?: string; source?: { kind?: string } };
       const decision = onUserMessage(found.run, shaped);
       // 只有"这确实是用户又说话了"才解除；我们自己的催办/系统注入不解除。
-      if (decision.kind === 'stop' && decision.why.startsWith('用户又在同一个会话里发了消息')) {
+      // 只认"用户又说话了"这一条原因：别的 stop（我们自己的消息、跟自己无关）不该解除。
+      if (decision.kind === 'stop' && decision.reason === 'user-message') {
         await found.store.mutate((current) => {
-          current.fixLoop = stopFixWatch(current.fixLoop, decision.why);
-          pushEvent(current, 'note', `修复监督关闭：${decision.why}`);
+          current.fixLoop = stopFixWatch(current.fixLoop, { reason: decision.reason, note: decision.note });
+          pushEvent(current, 'note', `修复监督关闭：${decision.note}`, { reason: decision.reason });
         });
         deps.log('修复监督关闭（用户在同一个会话里继续发消息）', { sessionId, messageId: shaped.id });
         return;

@@ -10,7 +10,7 @@
 ```
 入口      src/index.ts（宿主）              src/client.tsx（浏览器）
 装配      host/            skill + 工具 + RPC 通道
-接口      tools/ 十个工具   panel-rpc/ 17 个端点        panel/ 浏览器界面
+接口      tools/ 十个工具   panel-rpc/ 19 个端点        panel/ 浏览器界面
 执行      dispatch/ 并行分派    git/ 只读提交记录
 事实      analysis/ 按策略采集客观事实（规模 / 依赖 / 重复 / 测试面 / 可删减）
 持久化    persistence/ run 的落盘与变更
@@ -73,6 +73,7 @@ src/pro-tester/
   domain/
     types.ts                    Run / Task / Finding / Evidence / Checklist / 上限常量（范围转出 scope.ts、用例转出 case.ts）
     governance-cases.ts         用例清单：一条用例的形状、规整、规范落点、该不该留在项目目录里
+    fix-watch.ts                结构化监督状态（还剩几条/都在哪/拦了几次；芯片与面板读同一份）
     fix-loop.ts                 修复监督的判据（武装 / 解除 / 催办正文；纯函数，好测）
     reuse.ts                    什么时候复用同一个子代理（key 即规则）+ 追问正文（逼它面对变化）
     task-name.ts                派出去的子代理叫什么：范围 + 这件事（占位标题"未命名的一次测试"不进名字）
@@ -187,6 +188,7 @@ src/pro-tester/
     router.ts                   端点分发与错误封装（未知端点被拒）；端点清单转出 domain/panel-endpoints
     handlers.ts                 端点注册表（按 PanelEndpoint 打字，少一个/多一个都通不过类型检查）+ 会改动 run 的那些实现
     run-control-handlers.ts     「停止」端点（探测与校验共用）
+    watch-handlers.ts           状态栏芯片的两条端点（读结构化监督状态 / 手动停）
     settings-handlers.ts        插件设置表单的两条端点（读开关 + 保存；设置页不再挂面板本体）
     fix-handlers.ts             「开始修复」（投工单 + 武装修复监督）与「清空」
     governance-handlers.ts      治理的两个动作端点（场景确认/否决、开始治理）
@@ -210,6 +212,7 @@ src/pro-tester/
     tabs/process.tsx / tabs/findings.tsx
                                 探测那项能力的两个页签（报告不再是页签：内容与发现重复，交付走表头的「复制报告」）
     governance-cases.tsx        「单测」页签的用例卡片（第一行就是这条用例干什么用）
+    watch-item.tsx              状态栏上的修复监督芯片（结构化状态 + 展开细节 + 手动停）
     settings-form.tsx           插件设置表单（开关 + 只读信息；干活的界面在对话区那个 tab）
     governance.tsx              「测试方案治理」：**与探测同级的能力**（入口仍在测试专家里）——四个数字 + 场景流程 + 开始治理
     scenario-flow.tsx           场景流程展示：一条业务链路的步骤流 + 状态 + 覆盖（缺口用 warn 描边）

@@ -70,16 +70,17 @@ function fakeCtx(snapshot: unknown = { current: 'session-1', byId: { 'session-1'
 }
 
 /**
- * 挂载点清单（**入口 = 面板的家**）：
+ * 挂载点清单（**三个，各有各的职责**）：
  *
- * * `conversation.view` —— 对话区「对话 / 轨迹」那一行多出来的「测试专家」tab，注册进去的组件就是视图本体；
- * * `settings.section` —— 设置页里的同一份面板。
+ * * `conversation.view` —— 对话区「对话 / 轨迹」那一行多出来的「测试专家」tab，注册进去的组件就是视图本体（干活的界面）；
+ * * `settings.section` —— 设置页里的**插件设置表单**（开关 + 只读信息；不是面板本体）；
+ * * `conversation.input.dock` —— 输入框那条状态栏上的**修复监督芯片**（结构化状态 + 展开细节 + 手动停止）。
  *
- * 右侧那根共享栏（`shell.overlay`）与输入框旁的兜底挂载、以及头部右上角那颗开关，都已经删掉：
- * 面板不再住在窄栏里（见 `src/client.tsx` 的文件头）。
+ * 右侧那根共享栏（`shell.overlay`）与头部右上角那颗开关，都已经删掉：面板不再住在窄栏里
+ * （见 `src/client.tsx` 的文件头）。
  */
-const MOUNTS = ['conversation.view', 'settings.section'];
-const IDS = ['pro-tester', 'pro-tester'];
+const MOUNTS = ['conversation.view', 'conversation.input.dock', 'settings.section'];
+const IDS = ['pro-tester', 'pro-tester-watch', 'pro-tester'];
 
 test('客户端半入口：两个挂载点与组件 id 一个不许少（加载真产物 lib/client.js）', async (t) => {
   const client = loadClient();

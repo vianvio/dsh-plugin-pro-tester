@@ -15,23 +15,25 @@ import { caseOutcomeLabel, caseOutcomeNote } from './case.js';
 import type { CaseOutcome } from './types.js';
 
 export const PANEL_ENDPOINTS = [
-  'pro-tester/state',
+  'pro-tester/clear',
   'pro-tester/detail',
+  'pro-tester/dismiss',
+  'pro-tester/dispatch',
+  'pro-tester/fix',
+  'pro-tester/govern',
+  'pro-tester/governance',
+  'pro-tester/new',
   'pro-tester/report',
   'pro-tester/repos',
-  'pro-tester/new',
-  'pro-tester/dispatch',
   'pro-tester/run-case',
-  'pro-tester/dismiss',
-  'pro-tester/verify',
-  'pro-tester/fix',
-  'pro-tester/stop',
-  'pro-tester/clear',
-  'pro-tester/governance',
+  'pro-tester/scenario',
   'pro-tester/settings',
   'pro-tester/settings-save',
-  'pro-tester/scenario',
-  'pro-tester/govern',
+  'pro-tester/state',
+  'pro-tester/stop',
+  'pro-tester/verify',
+  'pro-tester/watch',
+  'pro-tester/watch-stop',
 ] as const;
 
 export type PanelEndpoint = (typeof PANEL_ENDPOINTS)[number];

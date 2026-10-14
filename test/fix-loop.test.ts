@@ -66,20 +66,20 @@ test('解除：用户中断（abort）只解除不催；用户又发消息解除
   const aborted = onTurnStopping(run, { aborted: true, at: 3 });
   assert.equal(aborted.kind, 'stop');
   assert.equal(aborted.kind, 'stop');
-  if (aborted.kind === 'stop') assert.match(aborted.why, /用户中断/);
+  if (aborted.kind === 'stop') assert.equal(aborted.reason, 'interrupted', '中断是结构化的原因，不靠解析一句话');
 
   // 「开始修复」自己投的那条（source.kind 是 user，但 id 是我们记下的那条）→ 不算用户又说话
   const own = onUserMessage(run, { id: 'msg-fix', role: 'user', source: { kind: 'user' } });
   assert.equal(own.kind, 'stop');
-  if (own.kind === 'stop') assert.match(own.why, /「开始修复」自己投进去的那条/);
+  if (own.kind === 'stop') assert.match(own.note, /「开始修复」自己投进去的那条/);
   // 我们自己的催办（自定义 kind）→ 也不算
   const nudge = onUserMessage(run, { id: 'msg-nudge', role: 'user', source: { kind: 'pro-tester-fix-loop' } });
   assert.equal(nudge.kind, 'stop');
-  if (nudge.kind === 'stop') assert.match(nudge.why, /不是用户消息/);
+  if (nudge.kind === 'stop') assert.match(nudge.note, /不是用户消息/);
   // 用户真的又说话了 → 解除
   const user = onUserMessage(run, { id: 'msg-user', role: 'user', source: { kind: 'user' } });
   assert.equal(user.kind, 'stop');
-  if (user.kind === 'stop') assert.match(user.why, /用户又在同一个会话里发了消息/);
+  assert.equal(user.kind === 'stop' ? user.reason : '', 'user-message', '这是解除的主要路径，原因要机器可读');
 });
 
 test('上限：拦到第 N 次就关掉（每次催办都是一轮模型调用，不许无限顶着）', () => {
@@ -87,8 +87,10 @@ test('上限：拦到第 N 次就关掉（每次催办都是一轮模型调用�
   run.fixLoop = { ...startFixWatch({ at: 1 }), nudges: MAX_FIX_NUDGES };
   const decision = onTurnStopping(run, { aborted: false, at: 2 });
   assert.equal(decision.kind, 'stop');
-  assert.match(decision.why, /到上限/);
-  assert.match(decision.why, /留在清单里等你手动处理/, '到上限要如实说剩下的怎么办');
+  if (decision.kind === 'stop') {
+    assert.equal(decision.reason, 'nudge-limit');
+    assert.match(decision.note, /留在清单里等你手动处理/, '到上限要如实说剩下的怎么办');
+  }
 });
 
 test('催办正文：逐条点名（含位置与 id），超过 20 条不铺满', () => {
@@ -141,7 +143,7 @@ test('宿主侧：只对**武装过的那一个会话**动手；别的会话、�
   // ③ 用户在武装过的会话里又发消息 → 解除，之后再结束这一轮就不拦了
   await handlers.get('agent/pre-step')!({ agent: agentFor('s-watching'), messages: [{ id: 'm2', role: 'user', source: { kind: 'user' } }] });
   assert.equal(watchingStore.current()!.fixLoop?.state, 'stopped');
-  assert.match(watchingStore.current()!.fixLoop?.why ?? '', /用户又在同一个会话里发了消息/);
+  assert.equal(watchingStore.current()!.fixLoop?.stopReason, 'user-message');
   await handlers.get('agent/turn-stopping')!({ agent: agentFor('s-watching'), signal: new AbortController().signal });
   assert.equal(steered.length, 1, '解除之后不许再拦');
 
@@ -155,7 +157,7 @@ test('宿主侧：只对**武装过的那一个会话**动手；别的会话、�
   // ⑤ 用户中断：只解除，不催
   await handlers.get('agent/turn-stopping')!({ agent: agentFor('s-watching'), signal: { aborted: true } as AbortSignal });
   assert.equal(watchingStore.current()!.fixLoop?.state, 'stopped');
-  assert.match(watchingStore.current()!.fixLoop?.why ?? '', /用户中断/);
+  assert.equal(watchingStore.current()!.fixLoop?.stopReason, 'interrupted');
   assert.equal(steered.length, 1, '中断的那一轮绝不再催');
 });
 
@@ -189,26 +191,27 @@ test('面板那一行：进行中显示拦了几次/还剩几条；结束与关�
   assert.match(label, /还剩 2 条没归宿/);
   assert.match(label, /再发消息、或按停止，监督立刻关闭/, '要让用户知道怎么关掉它');
 
-  run.fixLoop = { ...run.fixLoop, state: 'finished', why: '所有条目都有归宿了：监督关闭' };
+  run.fixLoop = { ...run.fixLoop, state: 'finished', stopReason: 'all-resolved', note: '所有条目都有归宿了：监督关闭' };
   assert.match(fixLoopLabel(run) ?? '', /已收尾：所有条目都有归宿了/);
 
-  run.fixLoop = { ...run.fixLoop, state: 'stopped', why: '用户又在同一个会话里发了消息：监督关闭（不再拦截）' };
+  run.fixLoop = { ...run.fixLoop, state: 'stopped', stopReason: 'user-message', note: '用户又在同一个会话里发了消息：监督关闭（不再拦截）' };
   assert.match(fixLoopLabel(run) ?? '', /已停止：用户又在同一个会话里发了消息/);
 });
 
 test('读盘正常化：只认 watching / finished / stopped，旧名字与坏形状一律当"没开监督"', async () => {
   const { normalizeFixLoop } = await import('../src/pro-tester/domain/fix-loop.js');
-  assert.deepEqual(normalizeFixLoop({ state: 'watching', watchingSince: 9, nudges: 1, why: 'y', ignoreMessageId: 'm' }), {
+  assert.deepEqual(normalizeFixLoop({ state: 'watching', watchingSince: 9, nudges: 1, note: 'y', ignoreMessageId: 'm', stopReason: 'user-message' }), {
     state: 'watching',
     watchingSince: 9,
     nudges: 1,
-    why: 'y',
+    stopReason: 'user-message',
+    note: 'y',
     ignoreMessageId: 'm',
   });
-  assert.equal(normalizeFixLoop({ state: 'finished', watchingSince: 1, nudges: 0, why: 'x' })?.state, 'finished');
-  assert.equal(normalizeFixLoop({ state: 'stopped', watchingSince: 1, nudges: 0, why: 'x' })?.state, 'stopped');
+  assert.equal(normalizeFixLoop({ state: 'finished', watchingSince: 1, nudges: 0, note: 'x' })?.state, 'finished');
+  assert.equal(normalizeFixLoop({ state: 'stopped', watchingSince: 1, nudges: 0, note: 'x' })?.state, 'stopped');
   // 改名前的旧值不兼容（用户口径：不用兼容）——直接当没开监督，面板不显示那一行，也不会拦人。
-  assert.equal(normalizeFixLoop({ state: 'armed', watchingSince: 1, nudges: 0, why: 'x' }), undefined);
+  assert.equal(normalizeFixLoop({ state: 'armed', watchingSince: 1, nudges: 0, note: 'x' }), undefined);
   assert.equal(normalizeFixLoop({ state: 'done' }), undefined);
   assert.equal(normalizeFixLoop({ state: 'off' }), undefined);
   assert.equal(normalizeFixLoop({ state: '乱七八糟' }), undefined);

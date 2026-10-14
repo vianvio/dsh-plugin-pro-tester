@@ -24,18 +24,28 @@
  *
  * 这里只放**判断**（纯函数，好在测试里把每条边界钉死）；事件注册与 steer 在 `host/fix-loop.ts`。
  */
-import { fixTargets } from './checklist.js';
+import { checklistOf, fixTargets } from './checklist.js';
 import type { Run } from './types.js';
 
 /** 修复监督的状态（判据见 `domain/fix-loop.ts`）。 */
+/**
+ * 为什么会停（**结构化**，不是一句人话）。
+ *
+ * 界面按它选措辞与颜色、测试按它断言——"解析一句话"是最脆的那种接口（改一个字，读的人全错）。
+ * 人话留给 `note`。
+ */
+export type FixLoopStopReason = 'user-message' | 'interrupted' | 'all-resolved' | 'nudge-limit' | 'disabled' | 'manual';
+
 export interface FixLoopState {
   state: 'watching' | 'finished' | 'stopped';
-  /** 武装时刻（用户点「开始修复」的时刻）。 */
+  /** 从什么时候开始盯的（用户点「开始修复」的时刻）。 */
   watchingSince: number;
   /** 已经拦了几次（每次 steer 算一次；到上限就关，避免顶着用户一直跑）。 */
   nudges: number;
-  /** 为什么关的/现在什么状态（面板上直接显示这句话）。 */
-  why: string;
+  /** 停下来的结构化原因（还在盯着时没有它）。 */
+  stopReason?: FixLoopStopReason;
+  /** 人话补充（日志、tooltip、面板那一行用；可以为空）。 */
+  note?: string;
   /**
    * 「开始修复」投进去的那条消息 id——**它自己不算"用户又发了一条"**。
    *
@@ -62,15 +72,21 @@ export function startFixWatch(input: { at: number; ignoreMessageId?: string }): 
     state: 'watching',
     watchingSince: input.at,
     nudges: 0,
-    why: '用户点了「开始修复」：这一轮每条问题都要有归宿（修掉 / 写回结论）',
+    note: '用户点了「开始修复」：这一轮每条问题都要有归宿（修掉 / 写回结论）',
     ...(input.ignoreMessageId ? { ignoreMessageId: input.ignoreMessageId } : {}),
   };
 }
 
 /** 关掉（并说清为什么）。已经关掉的保持原文案，不被后来的事件覆盖。 */
-export function stopFixWatch(current: FixLoopState | undefined, why: string, state: 'finished' | 'stopped' = 'stopped'): FixLoopState {
-  if (!current || current.state !== 'watching') return current ?? { state: 'stopped', watchingSince: 0, nudges: 0, why };
-  return { ...current, state, why };
+export function stopFixWatch(
+  current: FixLoopState | undefined,
+  input: { reason: FixLoopStopReason; note: string },
+  state: 'finished' | 'stopped' = 'stopped',
+): FixLoopState {
+  if (!current || current.state !== 'watching') {
+    return current ?? { state: 'stopped', watchingSince: 0, nudges: 0, stopReason: input.reason, note: input.note };
+  }
+  return { ...current, state, stopReason: input.reason, note: input.note };
 }
 
 /** 这份 run 现在该不该被拦（没武装过一律不拦）。 */
@@ -87,9 +103,9 @@ export type FixLoopDecision =
   /** 该拦：把 `text` 交给 agent.steer，然后 nudges + 1。 */
   | { kind: 'steer'; text: string; pending: number }
   /** 全部有归宿：放行，并且关掉监督（可以顺带让它收尾/汇总）。 */
-  | { kind: 'finish'; text: string; why: string }
-  /** 不拦（没武装 / 被中断 / 到上限 / 开关关着）。 */
-  | { kind: 'stop'; why: string };
+  | { kind: 'finish'; text: string; reason: Extract<FixLoopStopReason, 'all-resolved'>; note: string }
+  /** 不拦（没开始盯 / 被中断 / 到上限 / 开关关着）。 */
+  | { kind: 'stop'; reason: FixLoopStopReason; note: string };
 
 /**
  * 「这一轮要结束了」时的判断。
@@ -98,19 +114,22 @@ export type FixLoopDecision =
  * 再看上限。反过来写就会出现"用户停了、我们还在催"这种事。
  */
 export function onTurnStopping(run: Run, input: { aborted: boolean; at: number }): FixLoopDecision {
-  if (!watchingFixLoop(run)) return { kind: 'stop', why: '这次修复没有开监督（没点过「开始修复」）' };
-  if (input.aborted) return { kind: 'stop', why: '用户中断了这一轮：监督关闭' };
+  if (!watchingFixLoop(run)) return { kind: 'stop', reason: 'disabled', note: '这次修复没有开监督（没点过「开始修复」）' };
+  if (input.aborted) return { kind: 'stop', reason: 'interrupted', note: '用户中断了这一轮：监督关闭' };
 
   const pending = pendingFixItems(run);
   if (!pending.length) {
     return {
       kind: 'finish',
-      why: '所有条目都有归宿了：监督关闭',
+      reason: 'all-resolved',
+      note: '所有条目都有归宿了：监督关闭',
       text: '【测试专家】清单里每一条都已经有归宿（修好 / 不修 / 需人工确认），可以收尾了：把这次怎么处理的逐条说清，并说明有没有牵连到别的条目。',
     };
   }
   const nudges = run.fixLoop?.nudges ?? 0;
-  if (nudges >= MAX_FIX_NUDGES) return { kind: 'stop', why: `已经拦了 ${MAX_FIX_NUDGES} 次（到上限）：监督关闭，剩下的条目留在清单里等你手动处理` };
+  if (nudges >= MAX_FIX_NUDGES) {
+    return { kind: 'stop', reason: 'nudge-limit', note: `已经拦了 ${MAX_FIX_NUDGES} 次（到上限）：监督关闭，剩下的条目留在清单里等你手动处理` };
+  }
 
   return { kind: 'steer', pending: pending.length, text: nudgeText(pending, nudges + 1) };
 }
@@ -150,12 +169,12 @@ export function nudgeText(pending: { id: string; title: string; where?: string }
  * `source.kind: 'pro-tester-fix-loop'`，天然不在此列。
  */
 export function onUserMessage(run: Run, message: { id?: string; role?: string; source?: { kind?: string } }): FixLoopDecision {
-  if (!watchingFixLoop(run)) return { kind: 'stop', why: '这次修复没有开监督' };
-  if (message.source?.kind !== 'user') return { kind: 'stop', why: '不是用户消息（我们自己的催办/系统注入）' };
+  if (!watchingFixLoop(run)) return { kind: 'stop', reason: 'disabled', note: '这次修复没有开监督' };
+  if (message.source?.kind !== 'user') return { kind: 'stop', reason: 'disabled', note: '不是用户消息（我们自己的催办/系统注入）' };
   if (run.fixLoop?.ignoreMessageId && message.id === run.fixLoop.ignoreMessageId) {
-    return { kind: 'stop', why: '这是「开始修复」自己投进去的那条，不算用户又说话' };
+    return { kind: 'stop', reason: 'disabled', note: '这是「开始修复」自己投进去的那条，不算用户又说话' };
   }
-  return { kind: 'stop', why: '用户又在同一个会话里发了消息：监督关闭（不再拦截）' };
+  return { kind: 'stop', reason: 'user-message', note: '用户又在同一个会话里发了消息：监督关闭（不再拦截）' };
 }
 
 /**
@@ -170,7 +189,7 @@ export function fixLoopLabel(run: Run): string | undefined {
   if (loop.state === 'watching') {
     return `修复监督进行中：已拦 ${loop.nudges} 次，还剩 ${pendingFixItems(run).length} 条没归宿（每条要么修掉，要么用 tester_resolve 写回"不修 / 需人工确认"）。你在本会话里再发消息、或按停止，监督立刻关闭。`;
   }
-  return `修复监督${loop.state === 'finished' ? '已收尾' : '已停止'}：${loop.why}`;
+  return `修复监督${loop.state === 'finished' ? '已收尾' : '已停止'}：${loop.note ?? loop.stopReason ?? ''}`;
 }
 
 /**
@@ -189,7 +208,8 @@ export function normalizeFixLoop(raw: unknown): FixLoopState | undefined {
     state,
     watchingSince: typeof value.watchingSince === 'number' ? value.watchingSince : 0,
     nudges: typeof value.nudges === 'number' ? value.nudges : 0,
-    why: typeof value.why === 'string' ? value.why : '',
+    ...(typeof value.stopReason === 'string' ? { stopReason: value.stopReason as FixLoopStopReason } : {}),
+    ...(typeof value.note === 'string' ? { note: value.note } : {}),
     ...(typeof value.ignoreMessageId === 'string' ? { ignoreMessageId: value.ignoreMessageId } : {}),
     ...(typeof value.lastNudgeAt === 'number' ? { lastNudgeAt: value.lastNudgeAt } : {}),
   };
