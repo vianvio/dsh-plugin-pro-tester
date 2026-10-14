@@ -28,6 +28,8 @@ export const PANEL_ENDPOINTS = [
   'pro-tester/stop',
   'pro-tester/clear',
   'pro-tester/governance',
+  'pro-tester/settings',
+  'pro-tester/settings-save',
   'pro-tester/scenario',
   'pro-tester/govern',
 ] as const;

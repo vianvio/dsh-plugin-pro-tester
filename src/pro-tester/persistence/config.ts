@@ -16,8 +16,8 @@
  * 读的是文件、不是缓存：面板那条路每次调用都会重新读，所以**改完不用重启 DSH**（工具那条路的装配
  * 时机在 apply，仍要重启）。
  */
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { goodTesterHome } from './home.js';
 
 /** 开关文件在哪（面板要说清"你去改哪个文件"时用它）。 */
@@ -43,4 +43,59 @@ export function configFlag(env: string, key: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** 全部已知的布尔开关（设置表单按这张表渲染；键名就是 config.json 里的键）。 */
+export const CONFIG_FLAGS: { key: string; env: string; label: string; hint: string }[] = [
+  {
+    key: 'reuseChildren',
+    env: 'DSH_PRO_TESTER_REUSE_CHILDREN',
+    label: '重跑与复核复用同一个子代理',
+    hint: '同一次测试里，同方向重跑 / 同一条发现再次复核会接着上次那个子代理说（带 delta 追问），吃缓存省 token；跨测试、发现被改写过一律新起。',
+  },
+  {
+    key: 'keepTemp',
+    env: 'DSH_PRO_TESTER_KEEP_TEMP',
+    label: '保留中间文件（排查用）',
+    hint: '一批跑完后的收尾清理会跳过 .pro-tester/results/ 下的草稿，留着排查。',
+  },
+  {
+    key: 'keepProbeSessions',
+    env: 'DSH_PRO_TESTER_KEEP_PROBE_SESSIONS',
+    label: '保留探针会话记录（排查用）',
+    hint: '收尾时不删探针的子会话记录——想看"它当时到底怎么跑的"才需要，平时会占空间。',
+  },
+];
+
+/** 读整份配置（坏文件当空对象：读不出来不该让面板报错）。 */
+export function readConfig(): Record<string, unknown> {
+  try {
+    const path = configPath();
+    if (!existsSync(path)) return {};
+    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return { ...(parsed as Record<string, unknown>) };
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * 写一个布尔开关（**合并**，不覆盖别的键）：设置表单点一下就走这里。
+ *
+ * 目录按 0700、文件按 0600 建（它在本机 home 下，没有别人要读）。写失败**抛**——这是用户按了保存，
+ * 悄悄失败等于骗人（调用方把原因带回面板）。
+ */
+export function writeConfigFlag(key: string, value: boolean): void {
+  const path = configPath();
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const next = { ...readConfig(), [key]: value };
+  writeFileSync(path, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+}
+
+/** 这个开关的值是从哪来的（面板要如实显示：文件里设的，还是环境变量压着的）。 */
+export function flagSource(env: string, key: string): 'env' | 'file' | 'default' {
+  if (process.env[env] === '1' || process.env[env] === '0') return 'env';
+  if (typeof readConfig()[key] === 'boolean') return 'file';
+  return 'default';
 }

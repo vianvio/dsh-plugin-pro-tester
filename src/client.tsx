@@ -5,7 +5,7 @@
  *
  * * **对话区的视图**（`conversation.view`，id `pro-tester`）——与「对话 / 轨迹」同一行的一个 tab，
  *   点它就把对话主区切成测试专家面板。**它既是入口，也是面板的家**；
- * * 设置里的「测试专家」（`settings.section`）——面板的同一份，在设置页也能用。
+ * * 设置里的「测试专家」（`settings.section`）——**只放插件设置表单**（开关 + 只读信息），不放面板本体。
  *
  * 为什么从"右上角按钮 + 右侧共享栏"搬到这里：右侧那根栏是**窄栏**（面板里的表格、证据块、方向行
  * 在那里都要横着挤），而对话主区本来就是给"一整块内容"用的；搬过来之后入口与内容在同一个地方，
@@ -16,6 +16,7 @@
  */
 import React from 'react';
 import { ProTesterPanel } from './pro-tester/panel/index.js';
+import { SettingsForm } from './pro-tester/panel/settings-form.js';
 import { currentSessionId, sessionCwdOf, type SessionListLike } from './pro-tester/panel/current-session.js';
 import { describeRpcFailure } from './utils/rpc-error.js';
 import { logRpc, sharedLog } from './utils/diag.js';
@@ -104,7 +105,13 @@ export function apply(ctx: any) {
     ),
   );
 
-  // 设置页里的同一份面板（不占对话视图，也不依赖会话——从设置页打开时没有会话）。
+  /**
+   * 设置页：**只放插件设置表单**（不放面板本体）。
+   *
+   * 用户口径（2026-10-14）：设置里该是"配置的地方"——把功能页挂进去会让人在设置里找活干，
+   * 还找不到任何开关。干活的界面在**对话区**那个 tab（表单顶部直接写明），设置页只留开关 +
+   * 只读信息（开关文件路径、状态目录、宿主半版本）。
+   */
   ctx.slots.inject('settings.section', () =>
     ctx.slots.register(
       {
@@ -115,11 +122,7 @@ export function apply(ctx: any) {
         inject: () => ({ call, session: currentSession }),
       },
       function ProTesterSettings({ call: settingsCall }: { call: Call }) {
-        return (
-          <div style={{ height: '60vh', minHeight: 320, border: '1px solid #ffffff1a', borderRadius: 8, overflow: 'hidden' }}>
-            <ProTesterPanel call={settingsCall} />
-          </div>
-        );
+        return <SettingsForm call={settingsCall} />;
       },
     ),
   );

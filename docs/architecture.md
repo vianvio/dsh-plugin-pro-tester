@@ -10,7 +10,7 @@
 ```
 入口      src/index.ts（宿主）              src/client.tsx（浏览器）
 装配      host/            skill + 工具 + RPC 通道
-接口      tools/ 9 个工具   panel-rpc/ 15 个端点        panel/ 浏览器界面
+接口      tools/ 9 个工具   panel-rpc/ 17 个端点        panel/ 浏览器界面
 执行      dispatch/ 并行分派    git/ 只读提交记录
 事实      analysis/ 按策略采集客观事实（规模 / 依赖 / 重复 / 测试面 / 可删减）
 持久化    persistence/ run 的落盘与变更
@@ -185,6 +185,7 @@ src/pro-tester/
     router.ts                   端点分发与错误封装（未知端点被拒）；端点清单转出 domain/panel-endpoints
     handlers.ts                 端点注册表（按 PanelEndpoint 打字，少一个/多一个都通不过类型检查）+ 会改动 run 的那些实现
     run-control-handlers.ts     「停止」端点（探测与校验共用）
+    settings-handlers.ts        插件设置表单的两条端点（读开关 + 保存；设置页不再挂面板本体）
     governance-handlers.ts      治理的两个动作端点（场景确认/否决、开始治理）
     read-handlers.ts            读侧四件（state / detail / report / repos）：只读，不碰 run
     panel-deps.ts              端点共用的三件：HandlerDeps / PanelHandler 形状（读侧与写侧都从这里取，注册表只是用户之一）+ 会话分派依赖 + 「按提交记录」的选择展开
@@ -206,6 +207,7 @@ src/pro-tester/
     tabs/process.tsx / tabs/findings.tsx
                                 探测那项能力的两个页签（报告不再是页签：内容与发现重复，交付走表头的「复制报告」）
     governance-cases.tsx        「单测」页签的用例卡片（第一行就是这条用例干什么用）
+    settings-form.tsx           插件设置表单（开关 + 只读信息；干活的界面在对话区那个 tab）
     governance.tsx              「测试方案治理」：**与探测同级的能力**（入口仍在测试专家里）——四个数字 + 场景流程 + 开始治理
     scenario-flow.tsx           场景流程展示：一条业务链路的步骤流 + 状态 + 覆盖（缺口用 warn 描边）
 src/utils/                     从 plugin-shared 复制进来的最小集合（vendored；见 src/utils/README.md）

@@ -15,6 +15,7 @@ import { recordDispatchFailure, startProbes, type AutoDispatch, type ProbeStartD
 import { verifyChecks } from '../dispatch/verify.js';
 import { deliverReport } from '../dispatch/deliver-report.js';
 import { governanceHandlers } from './governance-handlers.js';
+import { settingsHandlers } from './settings-handlers.js';
 import { runControlHandlers } from './run-control-handlers.js';
 import { splitStrategies, startRun } from '../dispatch/start-run.js';
 import { fixTargets, verifyTargets } from '../domain/checklist.js';
@@ -32,6 +33,7 @@ import type { Run } from '../domain/types.js';
 
 export const panelHandlers: Record<PanelEndpoint, PanelHandler> = {
   ...governanceHandlers,
+  ...settingsHandlers,
   ...runControlHandlers,
   // 读侧四件（state / detail / report / repos）住在 `read-handlers.ts`：这里只把名字挂上。
   ...readHandlers,
