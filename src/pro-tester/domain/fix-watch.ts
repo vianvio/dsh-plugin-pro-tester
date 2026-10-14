@@ -8,7 +8,7 @@
  * `stopReason` + `note`）；而"还剩几条"只能有一处算法——各处各算一遍就会出现
  * "面板说剩 2、状态栏说剩 3"。
  */
-import { NO_PROGRESS_LIMIT, pendingFixItems } from './fix-loop.js';
+import { pendingFixItems } from './fix-loop.js';
 import { checklistOf } from './checklist.js';
 import type { FixLoopState, FixLoopStopReason } from './fix-loop.js';
 import type { Run } from './types.js';
@@ -26,10 +26,6 @@ export interface FixWatchSummary {
   since: number;
   /** 已经拦了几次（每次拦 = 一轮模型调用）。 */
   nudges: number;
-  /** 连着几次催完没有推进（到 `noProgressLimit` 就停手）。 */
-  stalled: number;
-  /** 连着几次没推进就停手（判据的唯一来源在 `fix-loop.ts`）。 */
-  noProgressLimit: number;
   /** 还剩几条没归宿（实时从清单算）。 */
   pending: number;
   /** 清单里一共几条（"剩 2/9"要读得出量级）。 */
@@ -51,8 +47,6 @@ export function fixWatchSummary(run: Run): FixWatchSummary | undefined {
     state: loop.state,
     since: loop.watchingSince,
     nudges: loop.nudges,
-    stalled: loop.stalled,
-    noProgressLimit: NO_PROGRESS_LIMIT,
     pending: items.length,
     total: checklistOf(run).length,
     items,

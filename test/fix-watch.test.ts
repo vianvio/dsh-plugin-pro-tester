@@ -51,8 +51,7 @@ test('结构化摘要：状态 / 拦了几次 / 上限 / 还剩几条 / 都是�
   assert.equal(summary.state, 'watching');
   assert.equal(summary.since, 100);
   assert.equal(summary.nudges, 0);
-  assert.equal(summary.noProgressLimit, 3, '停手判据是"连着没推进"，不是"催满 20 次"');
-  assert.equal(summary.stalled, 0);
+  assert.equal(summary.nudges, 0);
   assert.equal(summary.pending, 2, '已修复的那条不算待办');
   assert.equal(summary.total, 3);
   assert.deepEqual(summary.items.map((item) => item.id), ['f_a', 'f_b']);
@@ -76,7 +75,8 @@ test('端点：读回结构化摘要（没有修复时回 null，芯片据此不
   assert.equal(summary.state, 'watching');
   assert.equal(summary.pending, 2);
   assert.equal(summary.total, 3);
-  assert.equal(summary.noProgressLimit, 3, '停手判据只有一处来源（fix-loop.ts），摘要里带出来给界面显示');
+  // 摘要里不带"上限/进展"这类判据：没有次数上限（用户口径：每条一定会有结论，清单只会越来越短）。
+  assert.equal(summary.nudges, 0, 'nudges 只是显示用的计数');
 });
 
 test('状态栏芯片：没有监督不渲染；盯着时显示"剩 N/M · 拦 K"并把没归宿的条目列出来', () => {
@@ -93,8 +93,8 @@ test('状态栏芯片：没有监督不渲染；盯着时显示"剩 N/M · 拦 K
   assert.equal(empty, '');
 });
 
-test('四个停止原因**各自都有真实路径**（不许有"永远不会出现"的值）', async () => {
-  const { FIX_LOOP_STOP_REASONS, STOP_REASON_LABEL, NO_PROGRESS_LIMIT } = await import('../src/pro-tester/domain/fix-loop.js');
+test('三个终点原因**各自都有真实路径**（不许有"永远不会出现"的值）', async () => {
+  const { FIX_LOOP_STOP_REASONS, STOP_REASON_LABEL } = await import('../src/pro-tester/domain/fix-loop.js');
   const { onTurnStopping, onUserMessage } = await import('../src/pro-tester/domain/fix-loop.js');
 
   // 这条测试的由来：用户看到状态栏上的代码问"nudge-limit / disabled / manual 是什么，感觉不会出现"。
@@ -116,11 +116,6 @@ test('四个停止原因**各自都有真实路径**（不许有"永远不会出
   done.checklist = { results: { f_a: { status: 'wontfix', at: 1, note: 'r' }, f_b: { status: 'manual', at: 1, note: 'r' }, f_c: { status: 'fixed', at: 1 } } };
   const finished = fromTurn(done);
   if (finished.kind === 'finish') produced.set(finished.reason, 'onTurnStopping：清单里每条都有归宿');
-  // ④ no-progress：连着几次催完清单一条没少
-  const stalled = runWith(startFixWatch({ at: 1 }));
-  stalled.fixLoop = { ...stalled.fixLoop!, stalled: NO_PROGRESS_LIMIT - 1, lastPending: 2 };
-  const stuck = fromTurn(stalled);
-  if (stuck.kind === 'stop') produced.set(stuck.reason, `onTurnStopping：连着 ${NO_PROGRESS_LIMIT} 次没推进`);
 
   for (const reason of FIX_LOOP_STOP_REASONS) {
     assert.ok(produced.has(reason), `原因 ${reason} 没有任何路径产生它——那就别留在类型里`);

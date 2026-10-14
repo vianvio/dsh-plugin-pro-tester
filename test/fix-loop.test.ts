@@ -9,7 +9,7 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { startFixWatch, NO_PROGRESS_LIMIT, onTurnStopping, onUserMessage, pendingFixItems } from '../src/pro-tester/domain/fix-loop.js';
+import { startFixWatch, onTurnStopping, onUserMessage, pendingFixItems } from '../src/pro-tester/domain/fix-loop.js';
 import { nudgeText } from '../src/pro-tester/domain/nudge-text.js';
 import { installFixLoop } from '../src/pro-tester/host/fix-loop.js';
 import { createRun, pushEvent, settleTask, startTask } from '../src/pro-tester/persistence/mutations.js';
@@ -85,28 +85,25 @@ test('解除：用户中断（abort）只解除不催；用户又发消息解除
   assert.equal(user.kind === 'stop' ? user.reason : '', 'user-message', '这是解除的主要路径，原因要机器可读');
 });
 
-test('没进展才停：连着几次催完清单一条没少 → 停手；只要在往下走就一直催', () => {
-  // 连着没推进（lastPending 与这次一样）→ 到 NO_PROGRESS_LIMIT 就停
-  const stalled = runWithChecklist();
-  stalled.fixLoop = { ...startFixWatch({ at: 1 }), stalled: NO_PROGRESS_LIMIT - 1, lastPending: 2 };
-  const decision = onTurnStopping(stalled, { aborted: false, at: 2 });
-  assert.equal(decision.kind, 'stop');
-  if (decision.kind === 'stop') {
-    assert.equal(decision.reason, 'no-progress');
-    assert.match(decision.note, /一条都没减少/, '要如实说清为什么停（不是"到次数了"）');
-    assert.match(decision.note, /剩 2 条|还剩 2 条/, '还要说清剩几条');
+test('没清空就一直推下一条（没有次数上限，也不看"进展"）：清单只会越来越短', () => {
+  // 用户口径："清单给出之后一定会给出修复完成或者结论回写，2 选 1，都会更新条目状态，不存在写不回来"。
+  // 所以这里不设"催满 N 次"或"连着几次没推进"之类的闸门：只要还有条目没结论，就接着推下一条。
+  const run = runWithChecklist();
+  run.fixLoop = { ...startFixWatch({ at: 1 }), nudges: 50 };
+  const decision = onTurnStopping(run, { aborted: false, at: 2 });
+  assert.equal(decision.kind, 'steer', '推了 50 次也照样接着推——次数不是判据');
+  if (decision.kind === 'steer') {
+    assert.equal(decision.pending, 2);
+    assert.match(decision.text, /第一条问题/, '推的是清单里**下一条**（按主次排序的第一条）');
   }
 
-  // 有推进（这次比上次少）→ 继续催，且把 stalled 清零
-  const progressed = runWithChecklist();
-  progressed.checklist!.results = { ...progressed.checklist!.results, f_b: { status: 'wontfix', at: 5, note: '不修' } };
-  progressed.fixLoop = { ...startFixWatch({ at: 1 }), stalled: NO_PROGRESS_LIMIT - 1, lastPending: 2 };
-  const keepGoing = onTurnStopping(progressed, { aborted: false, at: 6 });
-  assert.equal(keepGoing.kind, 'steer', '清单在减少：没有次数上限，继续催');
-  if (keepGoing.kind === 'steer') {
-    assert.equal(keepGoing.stalled, 0, '有推进就把"没进展"计数清零');
-    assert.equal(keepGoing.pending, 1);
-  }
+  // 每写回一条，推进到下一条；全部有结论就收尾
+  const half = runWithChecklist();
+  half.fixLoop = startFixWatch({ at: 1 });
+  half.checklist!.results = { ...half.checklist!.results, f_a: { status: 'wontfix', at: 3, note: '不修' } };
+  const next = onTurnStopping(half, { aborted: false, at: 4 });
+  assert.equal(next.kind, 'steer');
+  if (next.kind === 'steer') assert.match(next.text, /第二条问题/, '第一条有结论了，就推第二条');
 });
 
 test('催办正文：**一次只推一条**（清单是一条一条走的，不是一次摊一堆）', () => {
@@ -219,11 +216,10 @@ test('面板那一行：进行中显示拦了几次/还剩几条；结束与关�
 
 test('读盘正常化：只认 watching / finished / stopped，旧名字与坏形状一律当"没开监督"', async () => {
   const { normalizeFixLoop } = await import('../src/pro-tester/domain/fix-loop.js');
-  assert.deepEqual(normalizeFixLoop({ state: 'watching', watchingSince: 9, nudges: 1, stalled: 0, note: 'y', ignoreMessageId: 'm', stopReason: 'user-message' }), {
+  assert.deepEqual(normalizeFixLoop({ state: 'watching', watchingSince: 9, nudges: 1, note: 'y', ignoreMessageId: 'm', stopReason: 'user-message' }), {
     state: 'watching',
     watchingSince: 9,
     nudges: 1,
-    stalled: 0,
     stopReason: 'user-message',
     note: 'y',
     ignoreMessageId: 'm',

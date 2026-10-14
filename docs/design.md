@@ -44,14 +44,15 @@ if (turnEnds && this.inbox.nextStep.length === 0) break;
 pending / total / items[] / stopReason / note`。三处读同一份——面板动作行那一行、**状态栏芯片**
 （`conversation.input.dock`，与「Codex 未选择」同一条）、端点回执。
 
-* 停下来的原因也是结构化的（`stopReason`：`user-message / interrupted / all-resolved / no-progress`，
-  每个都有真实路径，见 `test/fix-watch.test.ts` 那条"不许有永远不会出现的值"）；界面上显示的是
-  **人话标签**（`STOP_REASON_LABEL`：修复已暂停 / 修复被中断 / 修复完成 / 修复停住了），代码只在逻辑里用；
-* **判据是"有没有推进"，不是"催了几次"**：清单本来就是一条一条走的——只要每条都在往下走
-  （`fixed` / `wontfix` / `manual` 都算推进），催多少次都合理；连着 3 次催完一条都没减少才停手
-  （`NO_PROGRESS_LIMIT`），并如实说还剩几条；
+* 停下来的原因也是结构化的，而且**只有三个终点**（`stopReason`：`user-message / interrupted /
+  all-resolved`，每个都有真实路径，见 `test/fix-watch.test.ts` 那条"不许有永远不会出现的值"）：
+  你发了消息（暂停）、你按了停止（中断）、每条都有结论（完成）。界面上显示人话标签（`STOP_REASON_LABEL`）；
+* **没有次数上限、也没有"进展"判据**（用户口径：清单给出之后一定会给出修复完成或者结论回写，2 选 1，
+  都会更新条目状态，"写不回来"不存在）：所以只要清单没清空就一直推下一条，这个循环靠**清单自己收敛**
+  ——`nudges` 只是显示用的计数，不参与判定；
 * **一次只推一条**（`domain/nudge-text.ts`）：把整张清单摊给它，它就容易挑着做、剩下的落在地上——推一条、
-  做完这条再往下一条，与"一条一条走"的模型一致；
+  做完这条再往下一条，与"一条一条走"的模型一致。唯一要处理的失败模式是"这一轮提前结束了"（上下文、
+  回合边界），而那正是"接着推下一条"要解决的；
 * **"不适用"与"停止原因"是两套词**：`skip`（`not-watching / not-user-message / own-message`）表示
   "这次不该动手"，**不写状态、界面永远看不到**（曾经它们被混进 `stopReason` 里叫 `disabled`，
   而那个值永远不可能被写进状态——用户一眼就问出来了）；

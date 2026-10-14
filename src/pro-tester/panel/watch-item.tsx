@@ -22,8 +22,6 @@ interface WatchSummary {
   state: 'watching' | 'finished' | 'stopped';
   since: number;
   nudges: number;
-  stalled: number;
-  noProgressLimit: number;
   pending: number;
   total: number;
   items: { id: string; title: string; where?: string }[];
@@ -108,7 +106,7 @@ export function FixWatchItem({ call, initial }: { call: Call; initial?: WatchSum
                 </div>
               ))}
               <div style={{ marginTop: 8, color: '#9aa0a6' }}>
-                催了 {summary.nudges} 次；连着 {summary.noProgressLimit} 次没有推进会自动停手。你在会话里说句话、或按停止，它也会停下。
+                已推 {summary.nudges} 次下一条。每条都会有结论（修掉，或写回"不修/需人工确认"）；你在会话里说句话、或按停止，就不再推了。
               </div>
             </>
           ) : null}
