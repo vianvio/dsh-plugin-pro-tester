@@ -13,7 +13,19 @@
  */
 import { compareFindings } from './finding.js';
 import { isTaskActive, taskFailed } from './run.js';
-import type { CheckResult, CheckStatus, Finding, Run, Task } from './types.js';
+import type { CheckStatus, Finding, Run, Task } from './types.js';
+
+/** 一次复核的结果。 */
+export interface CheckResult {
+  status: CheckStatus;
+  at: number;
+  /** 复核者的一句话说明（可选）。 */
+  note?: string;
+  /** 支撑这次结论的证据（复核命令与输出）。 */
+  evidenceIds?: string[];
+  /** 哪条复核任务做的。 */
+  taskId?: string;
+}
 
 /** 清单里一条：发现 + 它的复核状态。`open` = 还没复核过。 */
 export interface CheckItem {
@@ -52,6 +64,15 @@ export interface CheckItem {
  * 面板上会出现一个英文 id（或者干脆什么都没写），而没有任何测试会红。穷举 switch 让
  * 新增状态时**编译期就报错**（`CheckStatus` 与 `CHECK_STATUSES` 在 `domain/types.ts`）。
  */
+export interface Checklist {
+  /** 用户手动删除、不再跟踪的发现 id。删除只影响清单，不删发现。 */
+  dismissed?: string[];
+  /** 发现 id → 复核结果。 */
+  results?: Record<string, CheckResult>;
+  /** 最近一次「校验完成情况」的时间。 */
+  checkedAt?: number;
+}
+
 export function checkStatusLabel(status: CheckStatus | 'open'): string {
   switch (status) {
     case 'open':
@@ -65,6 +86,12 @@ export function checkStatusLabel(status: CheckStatus | 'open'): string {
     // 修复之后原判据/位置可能已经不存在（重构、接口换掉、文件删了）——复核要能如实说"场景已变"。
     case 'obsolete':
       return '场景已变';
+    // 下面两个是**修复阶段**的结论（不是复核出来的）：模型自己写回，要求带理由/要求人做什么。
+    // 用户口径：把"不修"与"需人工确认"当成**有归宿**——否则监督会一直催一件本来就没人打算做的事。
+    case 'wontfix':
+      return '不修（已写理由）';
+    case 'manual':
+      return '需人工确认';
   }
 }
 
@@ -133,6 +160,8 @@ export function verifyTargets(run: Run): CheckItem[] {
  * 所以它跟着一起投，代价是必须带上**场景怎么变的**（复核说明 + 当初那几条命令，见 `fixRequestText`）。
  *
  * `unclear`（复核没验成）不在这里：它什么都没证明，投出去等于把"没验成"当成工单发给模型。
+ * `wontfix`（不修）与 `manual`（需人工确认）也不在：它们是**修复阶段的结论**——有归宿了，
+ * 再投一遍就变成"逼模型修一件本来就决定不修的事"（监督会一直催）。
  */
 export function fixTargets(run: Run): CheckItem[] {
   return checklistOf(run).filter((item) => item.status === 'open' || item.status === 'unfixed' || item.status === 'obsolete');
@@ -162,6 +191,10 @@ export interface ChecklistStats {
   unclear: number;
   /** 复核为"场景已变"的条数（原判据已不存在；不是新问题，也不进"要动手"的集合）。 */
   obsolete: number;
+  /** 修复阶段写回「不修」的条数（有理由；不进工单）。 */
+  wontfix: number;
+  /** 修复阶段写回「需人工确认」的条数（要人拍板；不进工单）。 */
+  manual: number;
   /** 正在核验的条数（复核任务在跑）：进度条之外的"逐条在跑"，面板用它在每张卡上显示 loading。 */
   checking: number;
   /** 最近一次复核时间。 */
@@ -178,6 +211,8 @@ export function checklistStats(run: Run): ChecklistStats {
     unfixed: 0,
     unclear: 0,
     obsolete: 0,
+    wontfix: 0,
+    manual: 0,
     checking: 0,
     ...(run.checklist?.checkedAt ? { checkedAt: run.checklist.checkedAt } : {}),
   };
@@ -186,6 +221,8 @@ export function checklistStats(run: Run): ChecklistStats {
     else if (item.status === 'fixed') stats.fixed += 1;
     else if (item.status === 'unfixed') stats.unfixed += 1;
     else if (item.status === 'obsolete') stats.obsolete += 1;
+    else if (item.status === 'wontfix') stats.wontfix += 1;
+    else if (item.status === 'manual') stats.manual += 1;
     else stats.unclear += 1;
     // 正在跑的与"已经有结论"是两件事：重跑一条已修复的，状态仍显示旧结论 + 核验中。
     if (item.checking) stats.checking += 1;

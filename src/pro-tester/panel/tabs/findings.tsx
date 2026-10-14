@@ -190,6 +190,7 @@ export function FindingsTab({ run, sessionId, busy, mainWorking, error, act, ope
         fixIds={fixIds}
         verifyIds={verifyIds}
         fixedIds={fixedIds}
+        run={run}
         sessionId={sessionId}
         act={act}
         error={error}

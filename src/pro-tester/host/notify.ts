@@ -41,7 +41,7 @@ interface DeliverySeam {
   inject?(message: unknown): void;
 }
 
-export type NotifyResult = { ok: true; woke: boolean } | { ok: false; reason: string };
+export type NotifyResult = { ok: true; woke: boolean; messageId?: string } | { ok: false; reason: string };
 
 export function notifyMainSession(ctx: Context, sessionId: string | undefined, text: string): NotifyResult {
   if (!agentsOf(ctx)) return { ok: false, reason: '这台宿主没有 agents 服务：无法把清单投进主对话。' };
@@ -55,21 +55,62 @@ export function notifyMainSession(ctx: Context, sessionId: string | undefined, t
     // **用户消息**：按钮是用户按的，模型要把它当成一条"让我开始干活"的输入（见文件头）。
     source: { kind: 'user' },
   });
+  // 消息 id 要带回去：修复监督靠它把这条（同样是 `kind: 'user'`）与"用户后来又说话"分开，
+  // 否则点完「开始修复」的那一刻就把自己的监督关掉了（见 domain/fix-loop.ts 的 ignoreMessageId）。
+  const messageId = (message as { id?: string }).id;
   try {
     if (target.followup) {
       target.followup(message);
-      return { ok: true, woke: true };
+      return { ok: true, woke: true, ...(messageId ? { messageId } : {}) };
     }
     if (target.send) {
       target.send(message, 'next-turn', true);
-      return { ok: true, woke: true };
+      return { ok: true, woke: true, ...(messageId ? { messageId } : {}) };
     }
     if (target.inject) {
       target.inject(message);
-      return { ok: true, woke: false };
+      return { ok: true, woke: false, ...(messageId ? { messageId } : {}) };
     }
   } catch (error) {
     return { ok: false, reason: `投递失败：${error instanceof Error ? error.message : String(error)}` };
   }
   return { ok: false, reason: '这个会话的 agent 上没有可用的投递口（followup / send / inject）——宿主版本对不上。' };
+}
+
+/**
+ * 往一个 agent **程序化**投一条消息（催办/提醒之类，不是用户在说话）。
+ *
+ * 从 `host/fix-loop.ts` 搬来的：这里本来就是"投递到主对话"的家，而"投哪、怎么投、投不出去怎么报"
+ * 在同一处才不会有第二套说法。区别只在于**优先级**与 **source**：
+ *
+ * * 优先 `steer`（下一步就看得见，修复监督要的就是"这一轮别结束"），退 `followup`，再退 `inject`；
+ * * `source` 必须是**自定义** kind：修复监督的解除规则是"用户又说话就关闭"，催办若伪装成
+ *   `kind: 'user'`，点完「开始修复」的第一条催办就会把监督自己关掉。`MessageSourceMap` 是封闭的、
+ *   没给插件留位置，所以照平台自己的钩子桥（`dsh-hooks-claude-code` 用 `{kind:'hooks-claude-code'}`）
+ *   的先例走；整段 try/catch 兜底（将来严格校验时最坏是投不出去 + 一行日志）。
+ */
+export type SteerSource = { kind: string };
+
+export function steerAgent(
+  agent: { steer?(message: unknown): void; followup?(message: unknown): void } | undefined,
+  text: string,
+  source: SteerSource,
+  logWarn?: (message: string, data?: Record<string, unknown>) => void,
+): boolean {
+  const message = createUserMessage({ content: [{ type: 'text', text }], source: source as never });
+  try {
+    if (agent?.steer) {
+      agent.steer(message);
+      return true;
+    }
+    if (agent?.followup) {
+      agent.followup(message);
+      return true;
+    }
+    logWarn?.('这个 agent 上没有可用的投递口（steer/followup）', { source: source.kind });
+    return false;
+  } catch (error) {
+    logWarn?.('程序化投递失败', { source: source.kind, error: error instanceof Error ? error.message : String(error) });
+    return false;
+  }
 }

@@ -151,30 +151,23 @@ export type Phase = 'scout' | 'dispatch' | 'verify' | 'report' | 'done';
  *
  * `CHECK_STATUSES` 与类型同为**唯一来源**（面板的标签表、复核契约、读盘守卫都读它）。
  */
-export const CHECK_STATUSES = ['fixed', 'unfixed', 'unclear', 'obsolete'] as const;
+export const CHECK_STATUSES = ['fixed', 'unfixed', 'unclear', 'obsolete', 'wontfix', 'manual'] as const;
 export type CheckStatus = (typeof CHECK_STATUSES)[number];
 
-/** 一次复核的结果。 */
-export interface CheckResult {
-  status: CheckStatus;
-  at: number;
-  /** 复核者的一句话说明（可选）。 */
-  note?: string;
-  /** 支撑这次结论的证据（复核命令与输出）。 */
-  evidenceIds?: string[];
-  /** 哪条复核任务做的。 */
-  taskId?: string;
-}
+/**
+ * **复核（校验）**允许的结论：只有这四个。
+ *
+ * 复核回答的是"这条还在不在"，它**不决定"修不修"**——`wontfix` / `manual` 是修复阶段由模型
+ * 回写出来的（`tester_resolve`）。分开写是为了不出现"复核者替人拍板决定不修"这种事。
+ */
+export const CHECK_VERDICTS = ['fixed', 'unfixed', 'unclear', 'obsolete'] as const;
+
+/** **修复阶段**回写允许的结论：修掉 / 不修（带理由）/ 需人工确认（带要人做什么）。 */
+export const FIX_OUTCOMES = ['fixed', 'wontfix', 'manual'] as const;
+
 
 /** 待检查清单的状态（面板按钮维护，见 `domain/checklist.ts`）。 */
-export interface Checklist {
-  /** 用户手动删除、不再跟踪的发现 id。删除只影响清单，不删发现。 */
-  dismissed?: string[];
-  /** 发现 id → 复核结果。 */
-  results?: Record<string, CheckResult>;
-  /** 最近一次「校验完成情况」的时间。 */
-  checkedAt?: number;
-}
+
 
 /** 面板上那条时间线，也是"过程"的留痕。 */
 export interface RunEvent {
@@ -204,6 +197,13 @@ export interface RunPlan {
   e2e: PlanItem[];
 }
 
+import type { Checklist } from './checklist.js';
+import type { FixLoopState } from './fix-loop.js';
+
+// 两个"状态"类型的家已搬到各自的逻辑模块（`types.ts` 只留骨架）；这里转出，读 run 的地方不用多记路径。
+export type { CheckResult, Checklist } from './checklist.js';
+export type { FixLoopState } from './fix-loop.js';
+
 export interface Run {
   id: string;
   /** 一句话说清"测什么、验什么声称"。 */
@@ -219,6 +219,14 @@ export interface Run {
   events: RunEvent[];
   /** 待检查清单的状态：用户删掉了哪些、复核结论是什么（见 `domain/checklist.ts`）。 */
   checklist?: Checklist;
+  /**
+   * **修复监督**的状态（只有点了「开始修复」的那个会话/那份 run 才有它）。
+   *
+   * 它记录"这次修复的拦截开着没有、拦了几次、为什么关的"（见 `domain/fix-loop.ts`）。
+   * 判据挂在 run 上而不是进程里：run 本来就按会话分文件，所以**别的会话碰不到这份状态**——
+   * 用户的要求是"只针对触发开始修复的那个会话"。
+   */
+  fixLoop?: FixLoopState;
   /**
    * 报告生成过的时刻。
    *

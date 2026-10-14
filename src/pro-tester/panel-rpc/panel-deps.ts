@@ -53,7 +53,7 @@ export interface HandlerDeps {
    * 「开始修复」的投递口（宿主装配时注入；没有 agents 服务时为 undefined，面板会如实报错）。
    * `woke`: 投进去之后主对话会不会**立刻开始**（见 `host/notify.ts`：`inject` 不唤醒，`followup` 会）。
    */
-  notifyMainSession?: (sessionId: string | undefined, text: string) => { ok: boolean; woke?: boolean; reason?: string };
+  notifyMainSession?: (sessionId: string | undefined, text: string) => { ok: boolean; woke?: boolean; reason?: string; messageId?: string };
   /**
    * 「派探针」的父代理（宿主装配时注入：会话 id → 活的 Agent）。
    *

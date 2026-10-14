@@ -10,6 +10,8 @@
  * 判据都不在这个文件里：要处理（修复）的集合是 domain 的 `fixTargets`，要复核的是 `verifyTargets`，
  * 已修复的是 `fixedChecks`——两颗主按钮的目标因此可以不一样（场景已变的只投不复核）。
  */
+import { fixLoopLabel } from '../domain/fix-loop.js';
+import type { Run } from '../domain/types.js';
 import { useState, type ReactNode } from 'react';
 import { Spinner } from './parts.js';
 import { HelpTip } from './help-tip.js';
@@ -27,6 +29,8 @@ export interface ChecklistActionsProps {
   /** 「移除已修复」的目标。 */
   fixedIds: string[];
   sessionId?: string;
+  /** 这份 run（只读它的 `fixLoop`：监督状态那一行由 `domain/fix-loop.ts` 的判据给）。 */
+  run?: Run | null;
   act: (endpoint: PanelEndpoint, payload?: unknown) => Promise<any>;
   /** 宿主的报错：动作失败时要把"为什么"说清（这是刚拿到的那句原话）。 */
   error?: string;
@@ -40,7 +44,7 @@ export interface ChecklistActionsProps {
   initialHelp?: boolean;
 }
 
-export function ChecklistActions({ fixIds, verifyIds, fixedIds, sessionId, act, error, working, say, help, initialHelp }: ChecklistActionsProps) {
+export function ChecklistActions({ fixIds, verifyIds, fixedIds, sessionId, run, act, error, working, say, help, initialHelp }: ChecklistActionsProps) {
   /** 只有"移除已修复"自己的请求在飞：它是本地清理，核验中/主对话在干时照样能用。 */
   const [removing, setRemoving] = useState(false);
 
@@ -122,14 +126,22 @@ export function ChecklistActions({ fixIds, verifyIds, fixedIds, sessionId, act, 
     say(`已移除 ${fixedIds.length} 条已修复的（在「已移除」里可以恢复）。`);
   };
 
+  // 修复监督那一行：这套拦截平时看不见（它只在"要结束了"时动手），所以要有一行如实说它现在的状态——
+  // 否则用户分不清"没拦"是因为做完了、还是因为根本没生效（判据在 domain/fix-loop.ts）。
+  const loopLabel = run ? fixLoopLabel(run) : undefined;
   return (
-    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 6 }}>
+    <div style={{ marginBottom: 6 }}>
+    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
       {action('开始修复', () => void startFix(), 'primary', working || fixIds.length === 0, working)}
       {action('校验完成情况', () => void startVerify(), 'secondary', working || verifyIds.length === 0, working)}
       {action('移除已修复', () => void removeFixed(), 'secondary', removing || fixedIds.length === 0, removing)}
       {/* 说明在最右：解释文案都住在这颗 ⓘ 的全局弹窗里，动作行本身只留按钮。 */}
       <span style={{ flex: 1 }} />
       <HelpTip defaultOpen={initialHelp}>{help}</HelpTip>
+    </div>
+    {loopLabel ? (
+      <div style={{ color: run?.fixLoop?.state === 'armed' ? '#e8a33d' : '#9aa0a6', marginTop: 6 }}>{loopLabel}</div>
+    ) : null}
     </div>
   );
 }

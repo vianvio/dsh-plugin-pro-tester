@@ -31,7 +31,8 @@ export function settingsSnapshot(deps: HandlerDeps): SettingsSnapshot {
       key: flag.key,
       label: flag.label,
       hint: flag.hint,
-      value: config[flag.key] === true || process.env[flag.env] === '1',
+      // 默认开的开关（`defaultOn`）在没有显式设置时也算"开"——面板显示的必须与真实行为一致。
+      value: typeof config[flag.key] === 'boolean' ? config[flag.key] === true : process.env[flag.env] === '1' || flag.defaultOn === true,
       source: flagSource(flag.env, flag.key),
     })),
     paths: { home: goodTesterHome(), configFile: configPath(), runs: `${goodTesterHome()}/runs` },

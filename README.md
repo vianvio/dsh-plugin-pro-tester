@@ -311,7 +311,7 @@ src/pro-tester/
   git/          只读提交记录：扫描与目标展开
   dispatch/     并行分派：提示词、并发池、结果回收
   reporting/    报告 / 状态 / 详情 / 跨方向汇总
-  tools/        9 个工具，一个文件一个
+  tools/        十个工具，一个文件一个
   panel-rpc/    面板通道：router + handlers（端点清单一份）
   panel/        浏览器界面：hooks + 各页签 + 小件
   host/         装配：skill + 工具 + RPC 通道

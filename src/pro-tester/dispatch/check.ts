@@ -15,7 +15,7 @@ import { commandBlock } from '../method/text.js';
 import { COMMANDS_SCHEMA, JSON_DELIVERY_DISCIPLINE } from './schema.js';
 import { describeScope } from '../domain/scope.js';
 import type { DispatchTaskInput } from './seam.js';
-import { CHECK_STATUSES, type Evidence, type Finding, type Run } from '../domain/types.js';
+import { CHECK_VERDICTS, type Evidence, type Finding, type Run } from '../domain/types.js';
 
 const MAX_EVIDENCE_CHARS = 900;
 
@@ -90,7 +90,7 @@ export const CHECK_OUTPUT_SCHEMA = {
   properties: {
     findingId: { type: 'string' },
     // 取值清单取 domain 那一份：契约与标签表、读盘守卫是同一份名单（加一个状态不会只改一处）。
-    status: { type: 'string', enum: CHECK_STATUSES },
+    status: { type: 'string', enum: CHECK_VERDICTS },
     note: { type: 'string' },
     commandsRun: COMMANDS_SCHEMA,
   },

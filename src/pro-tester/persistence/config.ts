@@ -30,23 +30,31 @@ export function configPath(): string {
  *
  * `env` 形如 `DSH_PRO_TESTER_REUSE_CHILDREN`；只认 `'1'`（开）与 `'0'`（关），其它值忽略。
  */
-export function configFlag(env: string, key: string): boolean {
+export function configFlag(env: string, key: string, fallback = false): boolean {
   const fromEnv = process.env[env];
   if (fromEnv === '1') return true;
   if (fromEnv === '0') return false;
   try {
     const path = configPath();
-    if (!existsSync(path)) return false;
+    if (!existsSync(path)) return fallback;
     const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
-    return (parsed as Record<string, unknown>)[key] === true;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return fallback;
+    const value = (parsed as Record<string, unknown>)[key];
+    return typeof value === 'boolean' ? value : fallback;
   } catch {
-    return false;
+    return fallback;
   }
 }
 
 /** 全部已知的布尔开关（设置表单按这张表渲染；键名就是 config.json 里的键）。 */
-export const CONFIG_FLAGS: { key: string; env: string; label: string; hint: string }[] = [
+export const CONFIG_FLAGS: { key: string; env: string; label: string; hint: string; defaultOn?: boolean }[] = [
+  {
+    key: 'fixLoop',
+    env: 'DSH_PRO_TESTER_FIX_LOOP',
+    label: '「开始修复」时盯住不放，直到每条都有归宿',
+    hint: '点了「开始修复」之后，如果这一轮结束时还有条目没归宿（没修、也没写回"不修/需人工确认"），宿主会拦下来催它继续；你在同一个会话里再发消息、或按停止，监督立刻关闭。只影响点过「开始修复」的那个会话。',
+    defaultOn: true,
+  },
   {
     key: 'reuseChildren',
     env: 'DSH_PRO_TESTER_REUSE_CHILDREN',

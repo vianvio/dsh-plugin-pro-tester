@@ -4,7 +4,8 @@
  * 每个端点只做一件事，返回**纯数据**：面板不做推导，宿主也不画界面。这样"面板说 A、报告说 B"
  * 没有发生的空间——两边读的是同一份 run。
  */
-import { dismissChecks } from '../persistence/mutations.js';
+import { armFixLoop } from '../domain/fix-loop.js';
+import { dismissChecks, pushEvent } from '../persistence/mutations.js';
 import { readHandlers } from './read-handlers.js';
 import type { RunStore } from '../persistence/run-store.js';
 // 「新建」的回话也走**面板读侧那条契约**（只送画得出来的字段）：它带的 run 刚派完探针，
@@ -14,6 +15,7 @@ import { expandSelections, cwdForPanel, probeDeps, textOf, type HandlerDeps, typ
 import { recordDispatchFailure, startProbes, type AutoDispatch, type ProbeStartDeps } from '../dispatch/start.js';
 import { verifyChecks } from '../dispatch/verify.js';
 import { deliverReport } from '../dispatch/deliver-report.js';
+import { fixHandlers } from './fix-handlers.js';
 import { governanceHandlers } from './governance-handlers.js';
 import { settingsHandlers } from './settings-handlers.js';
 import { runControlHandlers } from './run-control-handlers.js';
@@ -32,6 +34,7 @@ import type { Run } from '../domain/types.js';
 
 
 export const panelHandlers: Record<PanelEndpoint, PanelHandler> = {
+  ...fixHandlers,
   ...governanceHandlers,
   ...settingsHandlers,
   ...runControlHandlers,
@@ -189,69 +192,6 @@ export const panelHandlers: Record<PanelEndpoint, PanelHandler> = {
    * 于是落不了地。三条边界：判据只有 `fixTargets` 一份；**报告写不出来就如实拒绝**，绝不投一条指不到
    * 文件的工单；投递失败 / 没唤醒（`host/notify.ts` 的 `inject`）都如实回报。
    */
-  'pro-tester/fix': async (body: PanelBody, deps: HandlerDeps) => {
-    const store = deps.storeFor(textOf(body, 'sessionId'));
-    await store.load();
-    const run = store.current();
-    if (!run) throw new Error('还没有 run。');
-    const items = fixTargets(run);
-    if (!items.length) throw new Error('没有要处理的条目：清单为空，或全部都复核成"已修复 / 说不清"了。');
-    if (!deps.notifyMainSession) throw new Error('这台宿主没接上主对话通道（agents 服务），无法把清单投进去。');
-    if (!deps.reportFile) throw new Error('这台宿主没有报告落盘面（reportFile），工单指不到报告文件——先修好装配再试。');
-    const sessionId = textOf(body, 'sessionId');
-
-    // 1) 先出报告（与 `tester_report` 同一个编排）：工单里"细节在哪儿"必须是真的。
-    //    阶段留给 `tester_report`（工单本身不是"出报告"）；写不出来就如实拒绝，不投没路径的工单。
-    let delivered: ReportDelivered;
-    try {
-      delivered = await deliverReport({ store, file: deps.reportFile, cwd: cwdForPanel(deps, body).cwd, advancePhase: false, ...(deps.logWarn ? { log: deps.logWarn } : {}) });
-    } catch (error) {
-      throw new Error(`报告没能落盘，工单没投（它的细节全指着那个文件）：${error instanceof Error ? error.message : String(error)}`);
-    }
-
-    // 2) 投工单——用落盘**之后**的那份 run（`reportPath` 这时一定在）。
-    const current = store.current() ?? run;
-    const injected = deps.notifyMainSession(sessionId, fixRequestText(current));
-    if (!injected.ok) throw new Error(injected.reason ?? '投递失败。');
-    const obsolete = items.filter((item) => item.status === 'obsolete').length;
-    deps.log('把要处理的清单投进主对话', { runId: current.id, items: items.length, obsolete, report: delivered.display, woke: injected.woke ?? true });
-    return { injected: true, items: items.length, obsolete, report: delivered.display, woke: injected.woke ?? true };
-  },
-
-  'pro-tester/clear': async (body: PanelBody, deps: HandlerDeps) => {
-    const store = deps.storeFor(textOf(body, 'sessionId'));
-    // **先取现场再清**（真发现）：`clear()` 之后 run 就没了，再想记"清掉的是哪一份、里面有什么"
-    // 只能靠猜。清空不可逆，日志里必须留下"清掉的是什么"。
-    await store.load();
-    const before = store.current();
-    const counts = before
-      ? { runId: before.id, title: before.title, findings: before.findings.length, tasks: before.tasks.length, evidence: before.evidence.length }
-      : {};
-    await store.clear();
-    // **清空是"这份 run 彻底不要了"的唯一时刻**：这时才把 `.pro-tester/` 整份清掉（草稿 + 跑用例落盘的
-    // 用例文件 + 空目录）并清掉这次探针的会话记录。批次收尾时**不动**用例文件（报告里的复现命令还指着
-    // 它）；而 run 都没了，那条命令也就无从谈起（见 docs/design.md 的收尾清理那一节）。
-    let cleaned: string | undefined;
-    if (before && deps.cleanup) {
-      try {
-        const report = await deps.cleanup({
-          runId: before.id,
-          ...(before.scope.repo ? { scopeRepo: before.scope.repo } : {}),
-          probeSessionIds: before.tasks.map((task) => task.childId).filter((id): id is string => Boolean(id)),
-          caseFiles: true,
-          // 「清空」是"这份 run 彻底不要了"的时刻：报告也一起清（批次收尾不碰它，见 domain/temp-files.ts）。
-          reportFiles: true,
-        });
-        cleaned = describeCleanup(report);
-      } catch (error) {
-        // 清理失败不该让"清空"失败：run 已经没了，如实留一行就够。
-        deps.logWarn?.('清空之后的收尾清理失败（run 已清掉）', { error: error instanceof Error ? error.message : String(error) });
-      }
-    }
-    deps.log('面板清空了 run', { sessionId: textOf(body, 'sessionId'), ...counts, ...(cleaned ? { cleanup: cleaned } : {}) });
-    return { cleared: true, ...(cleaned ? { cleanup: cleaned } : {}) };
-  },
-
 };
 
 export { PANEL_ENDPOINTS };

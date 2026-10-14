@@ -38,7 +38,9 @@ test('开始修复：用会唤醒主对话的投递口（followup），不是只
   };
 
   const result = notifyMainSession(ctxWith(agent), 'session-1', '【测试专家】33 条待检查项');
-  assert.deepEqual(result, { ok: true, woke: true });
+  assert.equal(result.ok, true);
+  assert.equal(result.woke, true);
+  assert.equal(typeof (result as { messageId?: string }).messageId, 'string', '消息 id 要带回去（修复监督靠它区分「开始修复」与用户又说话）');
   assert.equal(calls.length, 1, '只投一次');
   assert.match(calls[0] ?? '', /^followup:/, '用 followup（它会唤醒驱动、开一个自己的回合）');
   assert.ok(!calls.includes('inject'), 'inject 只挂不唤醒——那正是"点了没反应"');
@@ -50,14 +52,19 @@ test('开始修复：用会唤醒主对话的投递口（followup），不是只
 test('宿主只有 send 时：用 send(next-turn, wakeup=true)，唤醒这件事不能丢', () => {
   const calls: string[] = [];
   const agent = { send: (message: unknown, target: string, wakeup: boolean) => calls.push(`send:${target}:${wakeup}`) };
-  assert.deepEqual(notifyMainSession(ctxWith(agent), undefined, '清单'), { ok: true, woke: true });
+  const sent = notifyMainSession(ctxWith(agent), undefined, '清单');
+  assert.equal(sent.ok, true);
+  assert.equal(sent.woke, true);
+  assert.equal(typeof (sent as { messageId?: string }).messageId, 'string', '消息 id 要带回去（修复监督靠它区分「开始修复」与用户又说话）');
   assert.deepEqual(calls, ['send:next-turn:true']);
 });
 
 test('只剩 inject 时：话带到了，但如实说它不会自己醒', () => {
   const calls: string[] = [];
   const agent = { inject: () => calls.push('inject') };
-  assert.deepEqual(notifyMainSession(ctxWith(agent), undefined, '清单'), { ok: true, woke: false });
+  const injected = notifyMainSession(ctxWith(agent), undefined, '清单');
+  assert.equal(injected.ok, true);
+  assert.equal(injected.woke, false, 'inject 不唤醒：如实说它不会自己醒');
   assert.deepEqual(calls, ['inject']);
 });
 

@@ -8,7 +8,7 @@
 import { recordCheckResult, recordEvidence, recordFinding, pushEvent } from '../persistence/mutations.js';
 import { normalizeCase } from '../domain/case.js';
 import { checkStatusLabel } from '../domain/checklist.js';
-import { CHECK_STATUSES, FINDING_KINDS, SEVERITIES, type CheckStatus, type FindingKind, type Run, type Severity, type Task } from '../domain/types.js';
+import { CHECK_VERDICTS, FINDING_KINDS, SEVERITIES, type CheckStatus, type FindingKind, type Run, type Severity, type Task } from '../domain/types.js';
 
 /** 子代理自由文本（没有结构化回传时的兜底：留一句摘要，状态记 failed）。 */
 export function extractText(output: unknown): string {
@@ -136,7 +136,7 @@ export function absorbCheckResult(run: Run, task: Task, structured: unknown): { 
   // 四种结论都收：obsolete（场景已变）也是"验过了"，只是结论是"原判据不存在"（见 dispatch/check.ts）。
   // 认不出来的值落到 `unclear`（"复核者拿不准"）——与 `dispatch/check.ts` 的封闭契约一致：
   // 契约里 status 是必填枚举，能走到这里说明模型给了个契约外的词，如实记成"说不清"而不是猜一个。
-  const status: CheckStatus = (CHECK_STATUSES as readonly unknown[]).includes(payload.status) ? (payload.status as CheckStatus) : 'unclear';
+  const status: CheckStatus = (CHECK_VERDICTS as readonly unknown[]).includes(payload.status) ? (payload.status as CheckStatus) : 'unclear';
   const note = typeof payload.note === 'string' ? payload.note.slice(0, 400) : undefined;
   if (typeof payload.findingId === 'string' && payload.findingId !== task.checkOf) {
     pushEvent(run, 'note', `复核任务「${task.label}」回的 findingId 与它负责的那条对不上，按它负责的那条记录`, { task: task.id });

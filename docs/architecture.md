@@ -10,7 +10,7 @@
 ```
 入口      src/index.ts（宿主）              src/client.tsx（浏览器）
 装配      host/            skill + 工具 + RPC 通道
-接口      tools/ 9 个工具   panel-rpc/ 17 个端点        panel/ 浏览器界面
+接口      tools/ 十个工具   panel-rpc/ 17 个端点        panel/ 浏览器界面
 执行      dispatch/ 并行分派    git/ 只读提交记录
 事实      analysis/ 按策略采集客观事实（规模 / 依赖 / 重复 / 测试面 / 可删减）
 持久化    persistence/ run 的落盘与变更
@@ -56,12 +56,13 @@ src/types/
   @deepseek-ai/dsh-atomic-write/index.d.ts  上游缺 lib/types/index.d.ts 的本地垫片（白名单与删除条件见 test/type-shims.test.ts）
 src/pro-tester/
   host/
-    install.ts                  装配：注册 skill、9 个工具、/pro-tester 通道
+    install.ts                  装配：注册 skill、十个工具、/pro-tester 通道
     services.ts                 可选服务安全读取（ctx.get；读不到不抛）
     agents.ts                   「这个会话的活代理是哪一个」的唯一答案（派探针的父代理 / 投消息的目标）
     diagnostics.ts              构建标记、版本、产物 mtime、日志
     notify.ts                   把待检查清单投进主对话（agents 服务 + agent.inject）
     case-io.ts                  「跑用例」的 IO 边缘适配器（落盘 + 子进程），由 install 注入 dispatch/run-case
+    fix-loop.ts                 修复监督：拦住这一轮草草结束，直到每条问题都有归宿（只针对点过开始修复的会话）
     finding-cases.ts            探针产出的用例自动进治理清单（状态"待整合"；只登记不复制代码）
     resident.ts                 平台侧：起常驻子代理 / 追问 / 收干净（唯一跟平台形状绑在一起的地方）
     reuse.ts                    续话子代理的名册（TTL/上限）+ 追问 + 等结果文件 + 收干净
@@ -72,6 +73,7 @@ src/pro-tester/
   domain/
     types.ts                    Run / Task / Finding / Evidence / Checklist / 上限常量（范围转出 scope.ts、用例转出 case.ts）
     governance-cases.ts         用例清单：一条用例的形状、规整、规范落点、该不该留在项目目录里
+    fix-loop.ts                 修复监督的判据（武装 / 解除 / 催办正文；纯函数，好测）
     reuse.ts                    什么时候复用同一个子代理（key 即规则）+ 追问正文（逼它面对变化）
     task-name.ts                派出去的子代理叫什么：范围 + 这件事（占位标题"未命名的一次测试"不进名字）
     governance-verdicts.ts      治理的三条达标判词（场景全覆盖 / 端到端 ≥70% / 总覆盖 ≥85%）
@@ -131,7 +133,7 @@ src/pro-tester/
     config.ts                   插件自己的开关文件（~/.agent-mesh/pro-tester/config.json；环境变量是覆盖）
     home.ts                     状态落在哪：**按会话隔离**（runs/<会话 id>.json；MESH_PRO_TESTER_HOME 可覆盖）
     stores.ts                   会话 → RunStore 的唯一取用口（工具按 exec.agent、面板按 sessionId）
-    mutations.ts                所有对 run 的写入：事件/任务/证据/发现/阶段（转出 events/evict）    mutations.ts                所有对 run 的写入：事件/任务/证据/发现/阶段（转出 events/evict）
+    mutations.ts                所有对 run 的写入：事件/任务/证据/发现/阶段（转出 events/evict）
     report-state.ts              报告交付在 run 上的状态：`reportPath` / `reportWrittenAt` / `reportAt`（`markReported` 推阶段、`rememberReport` 只记落点）
     events.ts                   时间线事件与环形缓冲上限
     governance-store.ts         按仓库存的治理状态（`governance/<仓库 key>.json`；原子写、读坏当空白）
@@ -179,13 +181,14 @@ src/pro-tester/
     detail.ts                   展开一条发现/一个探针（含支撑证据）
   tools/
     shared.ts                   依赖、输出契约、requireRun
-    run.ts / targets.ts / strategies.ts / dispatch.ts / finding.ts / plan.ts / coverage.ts / status.ts / report.ts
+    run.ts / targets.ts / strategies.ts / dispatch.ts / finding.ts / plan.ts / coverage.ts / resolve.ts / status.ts / report.ts
     index.ts                    工具清单与组装（TOOL_NAMES）
   panel-rpc/
     router.ts                   端点分发与错误封装（未知端点被拒）；端点清单转出 domain/panel-endpoints
     handlers.ts                 端点注册表（按 PanelEndpoint 打字，少一个/多一个都通不过类型检查）+ 会改动 run 的那些实现
     run-control-handlers.ts     「停止」端点（探测与校验共用）
     settings-handlers.ts        插件设置表单的两条端点（读开关 + 保存；设置页不再挂面板本体）
+    fix-handlers.ts             「开始修复」（投工单 + 武装修复监督）与「清空」
     governance-handlers.ts      治理的两个动作端点（场景确认/否决、开始治理）
     read-handlers.ts            读侧四件（state / detail / report / repos）：只读，不碰 run
     panel-deps.ts              端点共用的三件：HandlerDeps / PanelHandler 形状（读侧与写侧都从这里取，注册表只是用户之一）+ 会话分派依赖 + 「按提交记录」的选择展开

@@ -31,6 +31,7 @@ import { readService, subagentsOf } from './services.js';
 import { webRecipeNow } from '../analysis/web-scripts.js';
 import { contractRecipeNow } from '../analysis/json-contract.js';
 import { registerFindingCases } from './finding-cases.js';
+import { installFixLoopFor } from './fix-loop.js';
 import { panelWiring } from './panel-wiring.js';
 import { reuseSeam } from './panel-wiring.js';
 import { signalFor } from './run-control.js';
@@ -124,6 +125,11 @@ export function install(ctx: Context) {
       return reply as { ok: boolean; value?: unknown; error?: { code: string; message: string; details: Record<string, unknown> } };
     },
   });
+
+  const loop = installFixLoopFor(ctx, {
+    storeFor: (sessionId) => stores.for(sessionId), diag,
+  });
+  diag.info('load', '修复监督', { registered: loop.registered, reason: loop.reason });
 
   diag.info('load', 'apply 完成', { phases: PHASES.map((phase) => phase.id), home: goodTesterHome() });
 }
