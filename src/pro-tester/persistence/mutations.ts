@@ -7,7 +7,7 @@
  * 1. **等级不能被声称抬上去**——子代理没指到证据时自然落成 static；
  * 2. **阶段不能被忘记更新**——每次任务/报告相关的变化都调 `syncPhase`，阶段从状态推。
  *
- * 时间线（`pushEvent`）与证据驱逐策略（`evictEvidence`）各自成文件（单文件预算 260 行）；
+ * 时间线（`pushEvent`）与证据驱逐策略（`evictEvidence`）各自成文件（文件预算 500 行，但它们各是一件事）；
  * `pushEvent` 在这里 re-export，调用方不用改 import 路径。
  */
 import { randomUUID } from 'node:crypto';
@@ -163,7 +163,7 @@ export function recordFinding(run: Run, input: RecordFindingInput, now = Date.no
   return { finding, duplicate: false };
 }
 
-export function startTask(run: Run, input: { label: string; area: string; prompt: string; provider: string; strategy?: string; strategyLabel?: string; checkOf?: string }): Task {
+export function startTask(run: Run, input: { label: string; area: string; prompt: string; provider: string; strategy?: string; strategyLabel?: string; checkOf?: string; resultFilePath?: string }): Task {
   const task: Task = {
     id: newId('t'),
     label: input.label,
@@ -175,6 +175,7 @@ export function startTask(run: Run, input: { label: string; area: string; prompt
     ...(input.strategy ? { strategy: input.strategy } : {}),
     ...(input.strategyLabel ? { strategyLabel: input.strategyLabel } : {}),
     ...(input.checkOf ? { checkOf: input.checkOf } : {}),
+    ...(input.resultFilePath ? { resultFilePath: input.resultFilePath } : {}),
     findingIds: [],
     evidenceIds: [],
     commandsRun: 0,

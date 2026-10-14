@@ -24,18 +24,13 @@ import { scopesOfRun } from '../analysis/scope.js';
 import { pushEvent, recordEvidence } from '../persistence/mutations.js';
 import { buildCheckTasks } from './check.js';
 import { childPrompt } from './prompt.js';
-import { fillProbeSelfChecks, selfCheckText } from './self-check.js';
+import { fillProbeSelfChecks, deliverPathFor, selfCheckText } from './self-check.js';
 import { DEFAULT_CONCURRENCY, MAX_CONCURRENCY, pickProvider } from './provider.js';
 import { cleanupAfterBatch } from './cleanup.js';
 import { createTask, runOne } from './worker.js';
 import type { Fact } from '../analysis/types.js';
 import type { Run, Task } from '../domain/types.js';
 import type { DispatchDeps, DispatchResult, DispatchTaskInput } from './seam.js';
-
-/** run 里带 targets 时，统一从这里取那句范围描述（分派与报告用同一份）。 */
-export function scopeTargetsText(run: Run): string {
-  return run.scope.targets?.length ? describeTargets(run.scope.targets) : '';
-}
 
 /**
  * 分派一批任务。`wait: true` 时等到全部结束（小批量用），否则立刻返回 taskId 清单。
@@ -115,7 +110,8 @@ export async function dispatch(
 
   // 并发上限：调用方给的值与插件上限取小（一个探针一份子代理，开太多会互相抢）。
   const concurrency = Math.max(1, Math.min(input.concurrency ?? DEFAULT_CONCURRENCY, MAX_CONCURRENCY));
-  const targets = deps.targets ?? scopeTargetsText(run); // 提交记录那条路：范围必须传到子代理手上，否则它会另挑一处测
+  // 提交记录那条路：范围必须传到子代理手上，否则它会另挑一处测。
+  const targets = deps.targets ?? (run.scope.targets?.length ? describeTargets(run.scope.targets) : '');
   const scopes = scopesOfRun(run);
   if (!scopes.length) await note('范围没解析出任何文件：这次没有客观事实可用，探针得自己把事实跑出来。');
   else {
@@ -175,6 +171,8 @@ export async function dispatch(
       factsText = renderFacts(collected.facts);
       factEvidenceIds = collected.evidenceIds;
     }
+    // 交付路径算**一次**：同一份判据喂给提示词（"写到这里"）与任务（回收时"读这里"），两处不会漂。
+    const resultFilePath = deliverPathFor(run, task.contractCheck);
     const full = childPrompt({
       runTitle: run.title,
       scope: run.scope.paths.join(', ') || run.scope.repo || describeScope(run.scope),
@@ -186,7 +184,7 @@ export async function dispatch(
       ...(run.scope.claim ? { claim: run.scope.claim } : {}),
       ...(strategy ? { strategy: { label: strategy.label, skill: strategy.skill } } : {}),
       ...(factsText ? { facts: factsText } : {}),
-    }, deps.webRecipe(), task.contractCheck ?? '');
+    }, deps.webRecipe(), task.contractCheck ?? '', resultFilePath ?? '');
     const createdTask = await createTask(
       deps,
       {
@@ -196,6 +194,7 @@ export async function dispatch(
         provider,
         ...(strategy ? { strategy: strategy.id, strategyLabel: strategy.label } : task.strategyLabel ? { strategyLabel: task.strategyLabel } : {}),
         ...(task.checkOf ? { checkOf: task.checkOf } : {}),
+        ...(resultFilePath ? { resultFilePath } : {}),
       },
       factEvidenceIds,
     );

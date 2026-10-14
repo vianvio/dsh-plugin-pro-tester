@@ -319,7 +319,7 @@ src/pro-tester/
 ```
 
 边界由 `test/architecture.test.ts` 每次跑测试核对：依赖方向、客户端半不许带宿主依赖、
-**单文件 260 行预算**、同一张表只有一份定义、分层目录完整。
+**单文件 500 行预算**、同一张表只有一份定义、分层目录完整。
 完整规则与数据流见 [`docs/architecture.md`](docs/architecture.md)，方案细节见 [`docs/design.md`](docs/design.md)。
 
 开发命令：

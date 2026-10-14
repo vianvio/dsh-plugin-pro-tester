@@ -2,7 +2,7 @@
  * 重复与单源守卫：**同一条判据 / 同一张表只许有一份实现**。
  *
  * 从 `architecture.test.ts` 拆出来的：那个文件管"分层与依赖"，这里管"重复"——两件事的改动理由不同，
- * 而它们各自的守卫都够长（一起放会顶到 260 行预算）。
+ * 而它们各自的守卫都够长（一起放会顶到 500 行文件预算）。
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';

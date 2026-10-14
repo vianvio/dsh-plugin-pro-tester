@@ -30,6 +30,7 @@ import { reportFileIo } from './report-io.js';
 import { readService, subagentsOf } from './services.js';
 import { webRecipeNow } from '../analysis/web-scripts.js';
 import { contractRecipeNow } from '../analysis/json-contract.js';
+import { readResultFileFor } from './result-file.js';
 import { registerFindingCases } from './finding-cases.js';
 import { installFixLoopFor } from './fix-loop.js';
 import { panelWiring } from './panel-wiring.js';
@@ -99,6 +100,7 @@ export function install(ctx: Context) {
   // analysis/web-scripts.ts、logWarn 见 dispatch/seam.ts）；`reportFile` 同 `caseIo`，是注入进来的打盘面。
   const toolDeps: Parameters<typeof goodTesterTools>[0] = {
     storeFor: (sessionId) => stores.for(sessionId), subagents, webRecipe: webRecipeNow, contractRecipe: contractRecipeNow, reportFile: reportFileIo,
+    readResultFile: readResultFileFor,
     reuse: reuseSeam({ service: subagents(), sessionId: undefined, signalFor }),
     log: (message, data) => diag.info('tool', message, data), logWarn: (message, data) => diag.warn('tool', message, data),
   };
@@ -116,7 +118,7 @@ export function install(ctx: Context) {
       const started = Date.now();
       const reply = await handlePanelEndpoint(endpoint, payload, {
         ...panelWiring({
-          ctx, payload, stores, subagents, webRecipeNow, contractRecipeNow, cleanupProbeArtifacts, registerFindingCases,
+          ctx, payload, stores, subagents, webRecipeNow, contractRecipeNow, readResultFile: readResultFileFor, cleanupProbeArtifacts, registerFindingCases,
           runFindingCase: (store, runId, findingId) => runFindingCase(store, runId, findingId, { io: caseIo, log: (message, data) => diag.info('case', message, data) }),
           reportFileIo, diag: { list: () => diag.list(), adopt: (entries, source) => void diag.adopt(entries as never, source), info: (kind, message, data) => diag.info(kind, message, data), warn: (kind, message, data) => diag.warn(kind, message, data) }, version: PLUGIN_VERSION, buildMarker: BUILD_MARKER, goodHome: goodTesterHome(),
         }),

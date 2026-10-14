@@ -111,7 +111,12 @@ export const deletableFacts: FactProvider = {
       .filter((row) => row.users.length === 1 && row.users[0]!.count === 1 && !isTestPath(row.users[0]!.file));
 
     // ── 3：候选（走不到的文件 + 没人引用的导出）的名字出现在别处吗。
-    const elsewhere = listAllFilesUnder(scope.repoRoot).filter((file) => !isSourceFile(file) || true);
+    //
+    // 全仓、**不按扩展名筛**（一个名字可能出现在 `.json`/`.md`/`.sh` 里，只查源码会误判成"没人引用"）。
+    // 从前这里挂着一句 `.filter((file) => !isSourceFile(file) || true)`——`|| true` 让整个 filter 恒真，
+    // 等于没写；现在**不筛**就是本意，直接说出来，别留一个看起来在筛的死代码。
+    // 体量与类型由 `listAllFilesUnder` 把关（20 MB 上限，见 `analysis/fs.ts`）。
+    const elsewhere = listAllFilesUnder(scope.repoRoot);
     const mentionRows: string[] = [];
     for (const file of nobody.slice(0, MAX_MENTIONS)) {
       const base = showPath(scope.repoRoot, file).replace(/\.[^.]+$/, '');

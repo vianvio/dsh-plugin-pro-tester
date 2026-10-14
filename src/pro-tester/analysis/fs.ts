@@ -58,6 +58,30 @@ export function isTestPath(path: string): boolean {
 }
 
 /**
+ * 单个文件的**体量上限**：超过它的文件不进范围、也不读。
+ *
+ * 为什么要有：读盘是**整份读进内存**的，而宿主进程反复 V8 堆 OOM（2026-10-14，35 秒灌满 3.85 GB）
+ * 就是几个几百 MB 的数据文件被整份读进来——**一个文件就能顶掉整个堆**。
+ *
+ * 为什么是 20 MB：pro-tester 测的是**代码**，代码文件不会到这个量级（再大的单文件源码也就几十上百 KB）。
+ * **刻意不做成可配置**：它是判据，不是偏好。
+ */
+export const MAX_FILE_BYTES = 20 * 1024 * 1024;
+
+/**
+ * 这个文件的体量是不是超过了上限。读不到、不存在、不是常规文件一律给 `false`
+ * ——"读不了"由各调用方按自己的语义判（`reads.ts` 会给出显式原因），这里只回答"是不是太大"。
+ */
+export function isOversized(file: string): boolean {
+  try {
+    const stat = statSync(file);
+    return stat.isFile() && stat.size > MAX_FILE_BYTES;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * 一个目录下的**所有**文件（有界；跳过 SKIP_DIRS 与隐藏目录）——范围用这一份。
  *
  * 与 `listFilesUnder` 的差别只有一条：**不按"是不是源文件"筛**。范围说的是"这次改了什么"，
@@ -93,8 +117,11 @@ function listUnder(dir: string, limit: number, keep: (path: string) => boolean):
       } else if (keep(entry.name)) {
         // 符号链接要解析到**真文件**才算源文件：坏链接（仓库残渣）不是源文件，而且下游按文件读它
         // （`wc`、`readFileSync`）会整批炸——一个坏链接不该让整个范围的事实消失（真事故）。
+        //
+        // 体量也在这里一起判：`stat` 本来就要做，**顺带**把超限的文件挡在范围外，零额外开销。
         try {
-          if (statSync(full).isFile()) out.push(full);
+          const stat = statSync(full);
+          if (stat.isFile() && stat.size <= MAX_FILE_BYTES) out.push(full);
         } catch {
           // 坏链接：跳过
         }

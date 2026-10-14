@@ -182,6 +182,23 @@ export function onUserMessage(run: Run, message: { id?: string; role?: string; s
 }
 
 /**
+ * 「这一步领走的消息里，有没有'用户又说话了'」——宿主那个 waterfall 监听器要问的**唯一**一件事。
+ *
+ * 为什么单独成函数：`agent/pre-step` 是 waterfall，宿主必须先把决策从 `next()` 取回来，
+ * 再问这个判断（被拒的消息根本没送达，不算"用户说话"）。判断留在 domain、IO 留在 host，
+ * 两边各自单独可测。有的话连 `note` 一起给出来（解除理由的措辞只写在 domain 这一处）。
+ */
+export function userSpokeIn(run: Run, messages: readonly unknown[]): { messageId?: string; note: string } | undefined {
+  for (const message of messages) {
+    const shaped = message as { id?: string; role?: string; source?: { kind?: string } };
+    const verdict = onUserMessage(run, shaped);
+    if (verdict.kind !== 'stop' || verdict.reason !== 'user-message') continue;
+    return shaped.id === undefined ? { note: verdict.note } : { messageId: shaped.id, note: verdict.note };
+  }
+  return undefined;
+}
+
+/**
  * 面板上那一行"监督现在什么状态"（纯文案，`undefined` = 这份 run 从来没开过监督）。
  *
  * 为什么必须显示出来：这套拦截是**看不见的**——它只在轮到"要结束了"时动手。没有这一行，用户既不知道

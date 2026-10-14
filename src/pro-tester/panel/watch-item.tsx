@@ -8,6 +8,8 @@
  * 三条设计：
  *
  * 1. **不占地方**：没有修复时**什么都不渲染**（`null`）——状态栏常驻，不在用户不看它的时候占位；
+ *    **但"读不到"不等于"没有修复"**：读失败要如实显示（否则"宿主半没重启"会伪装成"一切正常"，
+ *    而这正是最难查的一种状态）；
  * 2. **一眼看懂**：`● 修复中 剩 2/9`——颜色即状态（进行中=橙、完成=绿、停了=灰）；
  * 3. **点开是"还剩什么活"**：逐条列出还没归宿的条目（id + 标题 + 位置）——这是用户真正要看的东西。
  *
@@ -37,15 +39,20 @@ const STATE_TEXT: Record<WatchSummary['state'], string> = { watching: '修复中
 /**
  * `initial` 只给**测试与预取**用：SSR 不跑 effect，没它就只能渲染出"还没有状态"那一帧（与设置表单同一种做法）。
  */
-export function FixWatchItem({ call, initial }: { call: Call; initial?: WatchSummary | null }) {
+export function FixWatchItem({ call, initial, initialBroken }: { call: Call; initial?: WatchSummary | null; initialBroken?: string }) {
   const [summary, setSummary] = useState<WatchSummary | null>(initial ?? null);
   const [open, setOpen] = useState(false);
+  /** 读不到状态时的原因（**不许静默**：见文件头"读不到要说出来"）。`initialBroken` 与 `initial` 同理，只给测试用。 */
+  const [broken, setBroken] = useState(initialBroken ?? '');
 
   const refresh = useCallback(async () => {
     try {
       setSummary((await call('pro-tester/watch')) as WatchSummary | null);
-    } catch {
-      // 状态栏的东西不该因为一次 RPC 失败就报错刷屏：保持上一次的样子，静默重试。
+      setBroken('');
+    } catch (failure) {
+      // **不许静默**（真教训：宿主半没重启时端点不认，芯片什么都不显示——用户以为"没生效"，
+      // 而界面看起来一切正常，这是最难查的一种状态）。这里把原因摆出来，并且说清最可能的原因。
+      setBroken(failure instanceof Error ? failure.message : String(failure));
     }
   }, [call]);
 
@@ -55,7 +62,17 @@ export function FixWatchItem({ call, initial }: { call: Call; initial?: WatchSum
     return () => clearInterval(timer);
   }, [refresh]);
 
-  // 没有监督：不占状态栏。
+  // 读不到状态：**说出来**（而不是什么都不显示）——最常见的原因是宿主半没重启，端点还不认。
+  if (broken && !summary) {
+    return (
+      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#e5534b' }} title={broken}>
+        <span style={{ width: 7, height: 7, borderRadius: 99, background: '#e5534b', display: 'inline-block' }} />
+        修复进度读不到（宿主半没重启？）
+      </div>
+    );
+  }
+
+  // 没有修复：不占状态栏。
   if (!summary) return null;
 
   // 停下来时显示**人话**（`user-message` 这种代码不该出现在状态栏上；标签表只有一份，在 domain 里）。

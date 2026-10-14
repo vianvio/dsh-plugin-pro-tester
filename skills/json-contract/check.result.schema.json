@@ -5,7 +5,11 @@
   "description": "复核只回答一条待检查项「现在还成不成立」。契约是封闭的：没有 findings 字段，不许趁机评审新代码。交回之前请用 skills/json-contract/validate.mjs 校验到 OK。",
   "type": "object",
   "additionalProperties": false,
-  "required": ["findingId", "status", "commandsRun"],
+  "required": [
+    "findingId",
+    "status",
+    "commandsRun"
+  ],
   "properties": {
     "findingId": {
       "type": "string",
@@ -13,12 +17,21 @@
     },
     "status": {
       "type": "string",
-      "enum": ["fixed", "unfixed", "unclear", "obsolete"],
+      "enum": [
+        "fixed",
+        "unfixed",
+        "unclear",
+        "obsolete"
+      ],
       "description": "fixed=现象不再出现；unfixed=仍然出现；unclear=拿不准（命令跑不起来等）；obsolete=原判据/位置已不存在。"
     },
     "note": {
       "type": "string",
       "description": "一句话说明为什么是这个结论（obsolete 要写清原来的什么不存在了、现在是什么形状）。"
+    },
+    "resultFile": {
+      "type": "string",
+      "description": "结果写到哪个文件（**首选交付方式**）：正文留在文件里，这里只回路径。宿主会去读它，读到就以文件为准；写不了文件才把完整 JSON 放回参数里。"
     },
     "commandsRun": {
       "type": "array",
@@ -26,11 +39,23 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["command", "output"],
+        "required": [
+          "command",
+          "output"
+        ],
         "properties": {
-          "command": { "type": "string", "description": "重新跑的命令。" },
-          "exitCode": { "type": "integer", "description": "退出码；没拿到就省略。" },
-          "output": { "type": "string", "description": "它真实的输出。" }
+          "command": {
+            "type": "string",
+            "description": "重新跑的命令。"
+          },
+          "exitCode": {
+            "type": "integer",
+            "description": "退出码；没拿到就省略。"
+          },
+          "output": {
+            "type": "string",
+            "description": "它真实的输出。"
+          }
         }
       }
     }

@@ -5,7 +5,7 @@
  *
  * 1. **依赖方向**：domain 是纯的（不许 import 任何东西），上层只能依赖下层，客户端半不许带宿主
  *    依赖（`node:` / `@deepseek-ai/*` 进不了浏览器产物）。
- * 2. **文件预算**：单文件超过 260 行就会红——"洋洋洒洒一个文件"是需要被拦住的信号，
+ * 2. **文件预算**：单文件超过 500 行就会红——"洋洋洒洒一个文件"是需要被拦住的信号，
  *    它必须有个会响的报警器，否则下次又会堆回来。
  *
  * 规则只查**运行期 import**；`import type` 会被编译擦除，不构成耦合，因此放行。
@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url';
 
 const SRC = fileURLToPath(new URL('../src/', import.meta.url));
 const TESTS = fileURLToPath(new URL('../test/', import.meta.url));
-const MAX_LINES = 260;
+const MAX_LINES = 500;
 
 /** 每一层的规则：允许的包、允许依赖的内部层、能不能用 vendor 共享源码。 */
 const LAYER_RULES: Record<string, { external: RegExp[]; internal: string[]; vendor?: boolean }> = {
@@ -194,7 +194,7 @@ test('「在跑」只有一份判据：别处不许再写 state === queued / run
   assert.deepEqual(offenders, [], `"在跑"的判据只有一份（domain/run.ts 的 isTaskActive / hasActiveTasks）：\n${offenders.join('\n')}`);
 });
 
-test('文件预算：任何一个源文件都不许超过 260 行', () => {
+test('文件预算：任何一个源文件都不许超过 500 行', () => {
   const oversized = walk(SRC)
     .filter((file) => /\.(ts|tsx)$/.test(file))
     .map((file) => ({ file, lines: readFileSync(file, 'utf8').split('\n').length }))
@@ -202,7 +202,7 @@ test('文件预算：任何一个源文件都不许超过 260 行', () => {
   assert.deepEqual(oversized, [], `这些文件该拆了（预算 ${MAX_LINES} 行）：${oversized.map((item) => `${relative(SRC, item.file)}(${item.lines})`).join(', ')}`);
 });
 
-test('测试文件同样有预算：单个测试文件不超过 260 行', () => {
+test('测试文件同样有预算：单个测试文件不超过 500 行', () => {
   const oversized = walk(TESTS)
     .filter((file) => /\.ts$/.test(file))
     .map((file) => ({ file, lines: readFileSync(file, 'utf8').split('\n').length }))

@@ -1,7 +1,7 @@
 /**
  * 两种入口的一致性：**同一份选择 / 同一个未知方向，工具与面板必须给同一个结论**。
  *
- * 从 `test/panel-rpc.test.ts` 拆出来（预算 260 行）。这两条钉的是审计发现 f_bebc7cc4 与 f_5befb13d：
+ * 从 `test/panel-rpc.test.ts` 拆出来。这两条钉的是审计发现 f_bebc7cc4 与 f_5befb13d：
  * "哪些勾选合法"和"哪些方向合法"都只能有一份判据，静默丢与"报成功"都是不可接受的。
  */
 import assert from 'node:assert/strict';

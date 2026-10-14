@@ -2,7 +2,7 @@
  * persistence 层单测：记录纪律（拒收 / 去重 / 只升级不降级）、证据上限、待检查清单、阶段推进。
  *
  * 这一层把 domain 的判据落到 run 上，所以测试看的是**run 的结果**：等级、证据条数、阶段。
- * 落盘/读盘/并发写这些 Store 行为在 `test/run-store.test.ts`（同一个文件装不下，预算 260 行）。
+ * 落盘/读盘/并发写这些 Store 行为在 `test/run-store.test.ts`（记录纪律与 Store 行为是两件事，分开才好读）。
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';

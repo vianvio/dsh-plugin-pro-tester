@@ -29,6 +29,8 @@ export interface ToolDeps {
   webRecipe: () => string;
   /** 「交回之前先自校」那段正文（宿主注入；见 `dispatch/seam.ts` 的 `DispatchDeps.contractRecipe`）。 */
   contractRecipe?: (input: { resultPath: string; kind: ContractKind }) => string;
+  /** 读交付文件（宿主注入；见 `dispatch/seam.ts` 的 `DispatchDeps.readResultFile`）。 */
+  readResultFile?: import('../dispatch/seam.js').DispatchDeps['readResultFile'];
   /**
    * 报告文件的读写面（宿主注入；契约在 `domain/report-file.ts`，实现是 `host/report-io.ts`）。
    *

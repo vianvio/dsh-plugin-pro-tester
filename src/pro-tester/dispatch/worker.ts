@@ -27,6 +27,7 @@ import { runViaReuse } from './reuse-run.js';
 import { pushEvent, settleTask, startTask } from '../persistence/mutations.js';
 import { absorbCheckResult, absorbChildResult, extractText } from './absorb.js';
 import { CHECK_OUTPUT_SCHEMA } from './check.js';
+import { collectDelivered, declaredResultFile, deliveredNote } from './delivery.js';
 import { CHILD_OUTPUT_SCHEMA } from './prompt.js';
 import { salvageStructured } from './salvage.js';
 import type { Run, Task } from '../domain/types.js';
@@ -139,13 +140,19 @@ export async function runOne(deps: DispatchDeps, task: Task, provider: string): 
 
     const result = await child.result;
     const text = extractText(result.output);
+    // **交付优先级：文件 → 结构化回传 → 文本捞回**（判据与理由在 `dispatch/delivery.ts`）。
+    const collected = await collectDelivered(deps, task, declaredResultFile(result.structured));
+    const delivered = collected && 'delivered' in collected ? collected.delivered : undefined;
+    const deliveredFailure = collected && 'failure' in collected ? collected.failure : undefined;
+    const structured = delivered?.payload ?? result.structured;
     // 驱动没给结构化结果时，从它的**文本**里把契约捞回来：跑了六分钟的探针不该因为结算方式不同
     // 就被记成"没回契约、0 条发现"（真事故：契约 JSON 明明就在它的输出里）。
-    const salvaged = result.structured ? undefined : salvageStructured(text, task.checkOf ? 'check' : 'probe');
-    const structured = result.structured ?? salvaged;
+    // 顺序就是优先级：**文件 → 参数 → 文本**，前一条没有才轮到下一条。
+    const salvaged = structured === undefined ? salvageStructured(text, task.checkOf ? 'check' : 'probe') : undefined;
+    const recovered = structured ?? salvaged;
     await edit(deps, task.id, (run, live) => {
-      if (structured) {
-        const absorbed = live.checkOf ? absorbCheckResult(run, live, structured) : absorbChildResult(run, live, structured);
+      if (recovered !== undefined) {
+        const absorbed = live.checkOf ? absorbCheckResult(run, live, recovered) : absorbChildResult(run, live, recovered);
         settleTask(run, live, { state: 'ok', ...absorbed });
         // 探针产出的用例**自动进治理清单**（探测只用/新增，整合与淘汰归治理）——见 host/finding-cases.ts。
         // 这一步失败不影响这次回收的结论（回收已经成功），只如实留一行。
@@ -154,7 +161,9 @@ export async function runOne(deps: DispatchDeps, task: Task, provider: string): 
             if (report.errors.length) (deps.logWarn ?? deps.log)?.('探针用例没能进治理清单（回收本身已完成）', { taskId: live.id, errors: report.errors });
           });
         }
-        if (salvaged) {
+        if (delivered) {
+          pushEvent(run, 'note', deliveredNote(live.label, delivered), { task: live.id });
+        } else if (salvaged) {
           pushEvent(run, 'note', `任务「${live.label}」的契约 JSON 是从它的文本输出里捞回来的（驱动没按契约交回：stopReason=${result.stopReason ?? 'unknown'}）——按捞到的结果回收，结论照旧由证据推。`, {
             task: live.id,
           });
@@ -166,6 +175,7 @@ export async function runOne(deps: DispatchDeps, task: Task, provider: string): 
         state: 'failed',
         error: [
           result.diagnostic ?? `探针没有按契约回结构化结果（stopReason=${result.stopReason ?? 'unknown'}），它的文本里也没有可回收的契约 JSON。`,
+          deliveredFailure ? `交付文件也没读到：${deliveredFailure}` : '',
           `它未必"没跑起来"——去子会话 ${childId} 看它最后做了什么。`,
           text ? `它最后说的是：「${text.slice(-400)}」` : '（它没有留下任何文本输出。）',
         ].join(''),
@@ -219,7 +229,7 @@ function copyTaskState(target: Task, from: Task): void {
   if (from.childId !== undefined) target.childId = from.childId;
 }
 
-/** 结果文件里最直接的形态：纯 JSON。捞不到就交给 `salvageStructured`（见上面那两处）。 */
+/** 常驻孩子那条路读的是结果文件本身：纯 JSON 就用它，否则交给 `salvageStructured`（与探针同一套判据）。 */
 function safeJson(text: string): unknown {
   try {
     return JSON.parse(text) as unknown;
@@ -227,3 +237,4 @@ function safeJson(text: string): unknown {
     return undefined;
   }
 }
+

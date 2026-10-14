@@ -31,7 +31,7 @@ const BUNDLED_SEARCH = join(REPO, 'skills/web-info-search/search.sh');
 const BUNDLED_READ = join(REPO, 'skills/web-info-search/readpage.sh');
 
 const prompt = (recipe = webCheckRecipe(resolveWebScripts())): string =>
-  childPrompt({ runTitle: 'T', scope: 'src', taskLabel: 'L', taskArea: 'A', taskPrompt: '去跑', repo: '/r' }, recipe, contractCheckRecipe({ resultPath: '/tmp/draft.json', kind: 'probe' }));
+  childPrompt({ runTitle: 'T', scope: 'src', taskLabel: 'L', taskArea: 'A', taskPrompt: '去跑', repo: '/r' }, recipe, contractCheckRecipe({ resultPath: '/tmp/draft.json', kind: 'probe' }), '/tmp/draft.json');
 
 test('每个方向的方法论里都有一条时效性核对（不是只挂在性能方向）', () => {
   const entries = Object.entries(STRATEGY_SKILLS);

@@ -20,7 +20,9 @@ import type { Run, Task } from './types.js';
  *
  * * `prompt` —— 探针提示词（每条约 3 万字）。只进旁路文件（`persistence/prompt-file.ts`）与探针
  *   上下文，面板从不渲染；
- * * `checkOf` —— 这条任务复核的是哪条发现。面板不画它（清单上的结论自己带着 findingId）。
+ * * `checkOf` —— 这条任务复核的是哪条发现。面板不画它（清单上的结论自己带着 findingId）；
+ * * `resultFilePath` —— 交付文件写在哪（`dispatch/delivery.ts` 回收时读它）。面板不画，也不该跟着
+ *   1.5 秒一轮的轮询回浏览器。
  */
 export const PANEL_TASK_FIELDS = [
   'id',
@@ -53,7 +55,7 @@ export type PanelTaskField = (typeof PANEL_TASK_FIELDS)[number];
  * 没人看的类型别名：条件不成立时 `Assert<false>` 违反自己的约束，`npm run typecheck` 直接红。
  */
 type Assert<T extends true> = T;
-export type PANEL_TASK_FIELDS_ARE_COMPLETE = Assert<Exclude<keyof Task, PanelTaskField | 'prompt' | 'checkOf'> extends never ? true : false>;
+export type PANEL_TASK_FIELDS_ARE_COMPLETE = Assert<Exclude<keyof Task, PanelTaskField | 'prompt' | 'checkOf' | 'resultFilePath'> extends never ? true : false>;
 
 /** 面板看得到的那条任务：白名单裁过的。 */
 export type PanelTask = Pick<Task, PanelTaskField>;
@@ -73,7 +75,7 @@ export function panelTask(task: Task): PanelTask {
  * （展开能看）、时间线、方案统计（要读条目上的 `code` 判"能不能跑"）。所以这里不裁它们。
  *
  * **返回类型仍是 `Run`**（运行时确实少了两个字段）：面板那棵树（`view.tsx` / `tabs/*`）与它调用的
- * 域判据都是按 `Run` 写的，改成"少了两个字段的 Run"要牵动十来个文件的签名与它们的 260 行预算。
+ * 域判据都是按 `Run` 写的，改成"少了两个字段的 Run"要牵动十来个文件的签名。
  * 代价是**类型不再挡住"面板读 prompt"**，所以这条不变量改用两个测试钉死（`test/panel-payload.test.ts`）：
  * 载荷里恰好只有白名单字段，且面板源码里读到的任务字段全部落在这张白名单里。
  */

@@ -1616,10 +1616,10 @@
       "purpose": "盯住这条发现：卸载后面板路由没摘掉：旧实例的闭包继续应答，重装只能「已由其他实例注册」",
       "code": "",
       "target": ".pro-tester/f_5b78cde4.test.mjs",
-      "command": "node --import tsx --test .pro-tester/lifecycle-p1/tests/route-survives-unload.test.mjs",
       "status": "new",
       "note": "探针产出（发现 f_5b78cde4）；治理要决定：收养进 cases/ 还是淘汰",
-      "at": 1791899875310
+      "at": 1791899875310,
+      "command": "node --import tsx --test .pro-tester/lifecycle-p1/tests/route-survives-unload.test.mjs"
     },
     {
       "id": "case_f_e7ba6571",
@@ -1627,10 +1627,10 @@
       "purpose": "盯住这条发现：卸载时不释放活着的子代理：登记表还在、dispose 没被调、取消信号也没中止",
       "code": "",
       "target": ".pro-tester/f_e7ba6571.test.mjs",
-      "command": "node --import tsx --test .pro-tester/lifecycle-p1/tests/children-disposed-on-unload.test.mjs",
       "status": "new",
       "note": "探针产出（发现 f_e7ba6571）；治理要决定：收养进 cases/ 还是淘汰",
-      "at": 1791899875310
+      "at": 1791899875310,
+      "command": "node --import tsx --test .pro-tester/lifecycle-p1/tests/children-disposed-on-unload.test.mjs"
     },
     {
       "id": "case_f_e4f5fdac",
@@ -1638,10 +1638,10 @@
       "purpose": "盯住这条发现：在飞的用例把宿主进程吊住，被 SIGTERM 收掉后用例子进程变 ppid=1 的孤儿",
       "code": "",
       "target": ".pro-tester/f_e4f5fdac.test.mjs",
-      "command": "node --import tsx --test .pro-tester/lifecycle-p1/tests/case-inflight-exit.test.mjs",
       "status": "new",
       "note": "探针产出（发现 f_e4f5fdac）；治理要决定：收养进 cases/ 还是淘汰",
-      "at": 1791899875310
+      "at": 1791899875310,
+      "command": "node --import tsx --test .pro-tester/lifecycle-p1/tests/case-inflight-exit.test.mjs"
     },
     {
       "id": "case_f_702dd7ec",
@@ -1649,10 +1649,10 @@
       "purpose": "盯住这条发现：模块级复核扫帚没有停止入口：卸载后它每 60 秒照醒",
       "code": "",
       "target": ".pro-tester/f_702dd7ec.test.mjs",
-      "command": "node --import tsx --test .pro-tester/lifecycle-p1/tests/sweeper-stopped-on-unload.test.mjs",
       "status": "new",
       "note": "探针产出（发现 f_702dd7ec）；治理要决定：收养进 cases/ 还是淘汰",
-      "at": 1791899875310
+      "at": 1791899875310,
+      "command": "node --import tsx --test .pro-tester/lifecycle-p1/tests/sweeper-stopped-on-unload.test.mjs"
     },
     {
       "id": "case_f_3bbc0dbd",
@@ -1660,10 +1660,307 @@
       "purpose": "盯住这条发现：假宿主的 webServer.register 返回 route 而不是 disposer：e2e 根本测不出卸载泄漏",
       "code": "",
       "target": ".pro-tester/f_3bbc0dbd.test.mjs",
-      "command": "node --import tsx --test .pro-tester/lifecycle-p1/tests/fakehost-register-disposer.test.mjs",
       "status": "new",
       "note": "探针产出（发现 f_3bbc0dbd）；治理要决定：收养进 cases/ 还是淘汰",
-      "at": 1791899875310
+      "at": 1791899875310,
+      "command": "node --import tsx --test .pro-tester/lifecycle-p1/tests/fakehost-register-disposer.test.mjs"
+    },
+    {
+      "id": "case_f_41254b38",
+      "kind": "e2e",
+      "purpose": "盯住这条发现：状态栏芯片与 domain 的 fixLoopLabel 是两份显示实现，停下来的说法已经不一样（旧 run 还会把内部代码 user-message 显示到状态栏）",
+      "code": "",
+      "target": ".pro-tester/f_41254b38.test.mjs",
+      "status": "new",
+      "note": "探针产出（发现 f_41254b38）；治理要决定：收养进 cases/ 还是淘汰",
+      "at": 1791982733809,
+      "command": "node --import tsx --test .pro-tester/results/run_67cb0846/probe-fork-domain-label-vs-statusbar.test.mjs"
+    },
+    {
+      "id": "case_f_b29130ed",
+      "kind": "e2e",
+      "purpose": "盯住这条发现：设置页「开关显示值」与宿主「真实行为」是两份实现，已经给出相反答案：DSH_PRO_TESTER_FIX_LOOP=0 时面板仍显示『开』",
+      "code": "",
+      "target": ".pro-tester/f_b29130ed.test.mjs",
+      "status": "new",
+      "note": "探针产出（发现 f_b29130ed）；治理要决定：收养进 cases/ 还是淘汰",
+      "at": 1791982733809,
+      "command": "node --import tsx --test .pro-tester/results/run_67cb0846/probe-settings-value-vs-behavior.test.mjs"
+    },
+    {
+      "id": "case_f_65e1d76e",
+      "kind": "e2e",
+      "purpose": "盯住这条发现：src/pro-tester/host/agent-run.ts 里 AgentLike 与 FixLoopDeps 各声明两遍（14/21 与 47/53），TS 静默合并、typecheck 与全量测试都绿",
+      "code": "",
+      "target": ".pro-tester/f_65e1d76e.test.mjs",
+      "status": "new",
+      "note": "探针产出（发现 f_65e1d76e）；治理要决定：收养进 cases/ 还是淘汰",
+      "at": 1791982733809,
+      "command": "node --test .pro-tester/results/run_67cb0846/probe-dup-typing.test.mjs"
+    },
+    {
+      "id": "case_f_d7f88f25",
+      "kind": "e2e",
+      "purpose": "盯住这条发现：「宿主 ctx 的测试替身」fakeCtx 抄了三份：新增的 fix-loop-waterfall.test.ts 自己那份与 fix-loop.test.ts 逐字相同，注释还写着『与 fix-loop.test.ts 同一个』",
+      "code": "",
+      "target": ".pro-tester/f_d7f88f25.test.mjs",
+      "status": "new",
+      "note": "探针产出（发现 f_d7f88f25）；治理要决定：收养进 cases/ 还是淘汰",
+      "at": 1791982733809,
+      "command": "node --test .pro-tester/results/run_67cb0846/probe-fake-ctx-shared.test.mjs"
+    },
+    {
+      "id": "case_f_eb32c8cd",
+      "kind": "e2e",
+      "purpose": "盯住这条发现：「关监督」的写盘 + 留痕片段在 host/fix-loop.ts 两条路径上逐字重复（turn-stopping 的 stop 与 pre-step 的 user-message）",
+      "code": "",
+      "target": ".pro-tester/f_eb32c8cd.test.mjs",
+      "status": "new",
+      "note": "探针产出（发现 f_eb32c8cd）；治理要决定：收养进 cases/ 还是淘汰",
+      "at": 1791982733809,
+      "command": "node --test .pro-tester/results/run_67cb0846/probe-close-watch-dup.test.mjs"
+    },
+    {
+      "id": "case_f_d99a56da",
+      "kind": "e2e",
+      "purpose": "盯住这条发现：开关的「值」与「值从哪来」是两份实现：configFlag 与 flagSource 各写了一遍环境变量优先（今天无分叉，属结构风险）",
+      "code": "",
+      "target": ".pro-tester/f_d99a56da.test.mjs",
+      "status": "new",
+      "note": "探针产出（发现 f_d99a56da）；治理要决定：收养进 cases/ 还是淘汰",
+      "at": 1791982733809,
+      "command": "node --import tsx --test .pro-tester/results/run_67cb0846/probe-config-two-readers.test.mjs"
+    },
+    {
+      "id": "case_f_eda12b36",
+      "kind": "e2e",
+      "purpose": "盯住这条发现：删掉上限之后注释没跟上：domain/fix-loop.ts:94-99 仍写着「一个 run 最多拦几次 / 20 次 / 到上限了」，而代码与测试都已改成无上限",
+      "code": "",
+      "target": ".pro-tester/f_eda12b36.test.mjs",
+      "status": "new",
+      "note": "探针产出（发现 f_eda12b36）；治理要决定：收养进 cases/ 还是淘汰",
+      "at": 1791982733809,
+      "command": "node --test .pro-tester/results/run_67cb0846/probe-stale-limit-doc.test.mjs"
+    },
+    {
+      "id": "case_f_45d30681",
+      "kind": "e2e",
+      "purpose": "盯住这条发现：domain 层反向依赖 analysis 层：architecture.md 写「domain 只许依赖 domain」，实现里有一条越层边且守卫照不出来",
+      "code": "",
+      "target": ".pro-tester/f_45d30681.test.mjs",
+      "status": "new",
+      "note": "探针产出（发现 f_45d30681）；治理要决定：收养进 cases/ 还是淘汰",
+      "at": 1791982770950,
+      "command": "node --test .pro-tester/cases/arch-domain-purity.test.mjs"
+    },
+    {
+      "id": "case_f_9397fc86",
+      "kind": "e2e",
+      "purpose": "盯住这条发现：状态栏那份摘要的形状有两份定义：面板手抄一份 WatchSummary，编译器不管它们一致与否",
+      "code": "",
+      "target": ".pro-tester/f_9397fc86.test.mjs",
+      "status": "new",
+      "note": "探针产出（发现 f_9397fc86）；治理要决定：收养进 cases/ 还是淘汰",
+      "at": 1791982770950,
+      "command": "node --test .pro-tester/cases/arch-watch-contract.test.mjs"
+    },
+    {
+      "id": "case_f_ce73331b",
+      "kind": "e2e",
+      "purpose": "盯住这条发现：停止原因的枚举删了、文案表与注释没跟上：STOP_REASON_LABEL 的注释还写「就这五条」而实际三条",
+      "code": "",
+      "target": ".pro-tester/f_ce73331b.test.mjs",
+      "status": "new",
+      "note": "探针产出（发现 f_ce73331b）；治理要决定：收养进 cases/ 还是淘汰",
+      "at": 1791982770950,
+      "command": "node --import tsx --test .pro-tester/cases/arch-stop-reason.test.mjs"
+    },
+    {
+      "id": "case_f_77bcc7dd",
+      "kind": "e2e",
+      "purpose": "盯住这条发现：host 层把「关掉监督 + 留痕」这条收尾写了三遍，并把「谁算用户又说话」的领域判据搬进了 waterfall 处理器",
+      "code": "",
+      "target": ".pro-tester/f_77bcc7dd.test.mjs",
+      "status": "new",
+      "note": "探针产出（发现 f_77bcc7dd）；治理要决定：收养进 cases/ 还是淘汰",
+      "at": 1791982770950,
+      "command": "node --test .pro-tester/cases/arch-stop-seq.test.mjs"
+    },
+    {
+      "id": "case_f_3e1ad778",
+      "kind": "e2e",
+      "purpose": "盯住这条发现：文档与实现是两套判据：design.md 还写「四条解除路径 / 拦到上限（20 次）」，architecture.md 还写两条端点与手动停按钮",
+      "code": "",
+      "target": ".pro-tester/f_3e1ad778.test.mjs",
+      "status": "new",
+      "note": "探针产出（发现 f_3e1ad778）；治理要决定：收养进 cases/ 还是淘汰",
+      "at": 1791982770950,
+      "command": "node --test .pro-tester/cases/arch-docs-sync.test.mjs"
+    },
+    {
+      "id": "case_f_c930df07",
+      "kind": "e2e",
+      "purpose": "盯住这条发现：domain/fix-loop.ts 里一段描述「上限 20 次」的孤儿 JSDoc，挂在了 startFixWatch 头上",
+      "code": "",
+      "target": ".pro-tester/f_c930df07.test.mjs",
+      "status": "new",
+      "note": "探针产出（发现 f_c930df07）；治理要决定：收养进 cases/ 还是淘汰",
+      "at": 1791982770950,
+      "command": "node --test .pro-tester/cases/arch-orphan-jsdoc.test.mjs"
+    },
+    {
+      "id": "case_f_1a321750",
+      "kind": "e2e",
+      "purpose": "盯住这条发现：`agent/pre-step` 的 waterfall 契约只在手写的假 ctx 上验过：真实 cordis 派发链一次都没跑过",
+      "code": "",
+      "target": ".pro-tester/f_1a321750.test.mjs",
+      "status": "new",
+      "note": "探针产出（发现 f_1a321750）；治理要决定：收养进 cases/ 还是淘汰",
+      "at": 1791982889132,
+      "command": "node --import tsx --test .pro-tester/cases/probe4-real-waterfall-dispatch.test.ts"
+    },
+    {
+      "id": "case_f_61ed1c47",
+      "kind": "e2e",
+      "purpose": "盯住这条发现：pre-step 的 catch 里再调 logWarn 没有二次保护：日志口一坏，整条 waterfall 又被否决（事故形状）",
+      "code": "",
+      "target": ".pro-tester/f_61ed1c47.test.mjs",
+      "status": "new",
+      "note": "探针产出（发现 f_61ed1c47）；治理要决定：收养进 cases/ 还是淘汰",
+      "at": 1791982889132,
+      "command": "node --import tsx --test .pro-tester/cases/probe4-logwarn-breaks-chain.test.ts"
+    },
+    {
+      "id": "case_f_dce70bc6",
+      "kind": "e2e",
+      "purpose": "盯住这条发现：旧版本写进盘里的 stopReason 读回来渲染成「修复已停：undefined」（normalizeFixLoop 裸 cast + fixLoopLabel 没兜底）",
+      "code": "",
+      "target": ".pro-tester/f_dce70bc6.test.mjs",
+      "status": "new",
+      "note": "探针产出（发现 f_dce70bc6）；治理要决定：收养进 cases/ 还是淘汰",
+      "at": 1791982889132,
+      "command": "node --import tsx --test .pro-tester/cases/probe4-legacy-stop-reason.test.ts"
+    },
+    {
+      "id": "case_f_a88a3f8b",
+      "kind": "e2e",
+      "purpose": "盯住这条发现：状态栏芯片只渲染过 watching 一帧：停了/完成的人话头与「拦 K」零断言（watch-item.tsx 覆盖率 66.95% 行 / 33.33% 函数）",
+      "code": "",
+      "target": ".pro-tester/f_a88a3f8b.test.mjs",
+      "status": "new",
+      "note": "探针产出（发现 f_a88a3f8b）；治理要决定：收养进 cases/ 还是淘汰",
+      "at": 1791982889132,
+      "command": "node --import tsx --test .pro-tester/cases/probe4-chip-stop-states.test.ts"
+    },
+    {
+      "id": "case_f_4ad897ed",
+      "kind": "e2e",
+      "purpose": "盯住这条发现：pre-step 里一批多消息的语义没测过：自己那条在前、用户的话在后（skip 之后继续看）",
+      "code": "",
+      "target": ".pro-tester/f_4ad897ed.test.mjs",
+      "status": "new",
+      "note": "探针产出（发现 f_4ad897ed）；治理要决定：收养进 cases/ 还是淘汰",
+      "at": 1791982889132,
+      "command": "node --import tsx --test .pro-tester/cases/probe4-batch-messages.test.ts"
+    },
+    {
+      "id": "case_f_8432d30b",
+      "kind": "e2e",
+      "purpose": "盯住这条发现：bd125188 的核心口径「没清空就一直推下一条」只在域层验过：宿主侧 nudges 累加与第二轮催办从没跑过",
+      "code": "",
+      "target": ".pro-tester/f_8432d30b.test.mjs",
+      "status": "new",
+      "note": "探针产出（发现 f_8432d30b）；治理要决定：收养进 cases/ 还是淘汰",
+      "at": 1791982889132,
+      "command": "node --import tsx --test .pro-tester/cases/probe4-nudges-two-turns.test.ts"
+    },
+    {
+      "id": "case_f_9b08fdc5",
+      "kind": "e2e",
+      "purpose": "盯住这条发现：旁路观察挂在 agent/pre-step（waterfall 决策缝）上：观察者自己的日志口一抛，整台 DSH 的消息就发不出去",
+      "code": "",
+      "target": ".pro-tester/f_9b08fdc5.test.mjs",
+      "status": "new",
+      "note": "探针产出（发现 f_9b08fdc5）；治理要决定：收养进 cases/ 还是淘汰",
+      "at": 1791982931707,
+      "command": "node --import tsx --test .pro-tester/probe2-observer-seam.test.ts"
+    },
+    {
+      "id": "case_f_049415d9",
+      "kind": "e2e",
+      "purpose": "盯住这条发现：上限与进展判据删掉后，终止条件没有本地所有者：清单一条没清也一直推（每次 = 一轮模型调用）",
+      "code": "",
+      "target": ".pro-tester/f_049415d9.test.mjs",
+      "status": "new",
+      "note": "探针产出（发现 f_049415d9）；治理要决定：收养进 cases/ 还是淘汰",
+      "at": 1791982931707,
+      "command": "node --import tsx --test .pro-tester/probe2-unbounded-nudge.test.ts"
+    },
+    {
+      "id": "case_f_506a7061",
+      "kind": "e2e",
+      "purpose": "盯住这条发现：停止原因这套契约有四个所有者且已经互相矛盾：代码 3 条 / 注释「五条」/ design.md「四条解除路径 + 拦到上限（20 次）」/ 摘要与测试标题「上限」",
+      "code": "",
+      "target": ".pro-tester/f_506a7061.test.mjs",
+      "status": "new",
+      "note": "探针产出（发现 f_506a7061）；治理要决定：收养进 cases/ 还是淘汰",
+      "at": 1791982931707,
+      "command": "node --test .pro-tester/probe2-reason-contract.test.mjs"
+    },
+    {
+      "id": "case_f_eb8713e8",
+      "kind": "e2e",
+      "purpose": "盯住这条发现：删除只删了声明：三段孤儿/错位 JSDoc 留着（其中一段描述的是别的模块的函数）",
+      "code": "",
+      "target": ".pro-tester/f_eb8713e8.test.mjs",
+      "status": "new",
+      "note": "探针产出（发现 f_eb8713e8）；治理要决定：收养进 cases/ 还是淘汰",
+      "at": 1791982931707,
+      "command": "node --test .pro-tester/probe2-orphan-doc.test.mjs"
+    },
+    {
+      "id": "case_f_660c3388",
+      "kind": "e2e",
+      "purpose": "盯住这条发现：宿主把 domain 的职责又实现了一遍：四处手写 kind/reason 分派、三份「关监督」事务、还能自己造一个 watching 状态",
+      "code": "",
+      "target": ".pro-tester/f_660c3388.test.mjs",
+      "status": "new",
+      "note": "探针产出（发现 f_660c3388）；治理要决定：收养进 cases/ 还是淘汰",
+      "at": 1791982931707,
+      "command": "node --import tsx --test .pro-tester/probe2-host-state-owner.test.ts"
+    },
+    {
+      "id": "case_f_dd6f189f",
+      "kind": "e2e",
+      "purpose": "盯住这条发现：旧版本落盘的 stopReason 读回来之后，面板那一行显示字面量「undefined」（note 里那句真原因被整条吞掉）",
+      "code": "",
+      "target": ".pro-tester/f_dd6f189f.test.mjs",
+      "command": "node --import tsx --test .pro-tester/results/run_67cb0846/probe5-legacy-stop-reason.test.mjs",
+      "status": "new",
+      "note": "探针产出（发现 f_dd6f189f）；治理要决定：收养进 cases/ 还是淘汰",
+      "at": 1791983034978
+    },
+    {
+      "id": "case_f_fc0dac01",
+      "kind": "e2e",
+      "purpose": "盯住这条发现：未提交改动想钉住的 waterfall 契约，用测试替身替 cordis 补了 await——那条契约其实一条真 cordis 路径都没跑到",
+      "code": "",
+      "target": ".pro-tester/f_fc0dac01.test.mjs",
+      "command": "node --import tsx --test .pro-tester/results/run_67cb0846/probe5-cordis-waterfall.test.mjs",
+      "status": "new",
+      "note": "探针产出（发现 f_fc0dac01）；治理要决定：收养进 cases/ 还是淘汰",
+      "at": 1791983034978
+    },
+    {
+      "id": "case_f_c3501651",
+      "kind": "e2e",
+      "purpose": "盯住这条发现：文档与注释还写着已被 bd125188 删掉的「拦到上限（20 次）」路径与 limit 字段，而提交信息声称文案已同步",
+      "code": "",
+      "target": ".pro-tester/f_c3501651.test.mjs",
+      "command": "node --import tsx --test .pro-tester/results/run_67cb0846/probe5-doc-drift.test.mjs",
+      "status": "new",
+      "note": "探针产出（发现 f_c3501651）；治理要决定：收养进 cases/ 还是淘汰",
+      "at": 1791983034978
     }
   ],
   "coverage": {
@@ -1673,5 +1970,5 @@
     "output": "只算源码（src/**；排除打包产物 lib/client.js 与 test/）：\n全量 430 条：all files | 96.15 | 89.33 | 90.04 |\n端到端一套 11 条（test/e2e-*.test.ts，同口径）：all files | 71.37 | 63.50 | 65.06 |\n（不带 include 的口径会把 lib/client.js 这份产物也算进去，那是产物不是源码——源码本身已单独被测。）",
     "at": 1791877146483
   },
-  "updatedAt": 1791899875310
+  "updatedAt": 1791983034978
 }

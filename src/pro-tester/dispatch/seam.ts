@@ -119,6 +119,23 @@ export interface DispatchDeps {
    * 没注入时提示词仍会给一段"没有校验器、请手检并如实说明"的正文——绝不安静地不提这件事。
    */
   contractRecipe?: (input: { resultPath: string; kind: ContractKind }) => string;
+  /**
+   * 读**交付文件**（宿主注入；见 `analysis/result-file-io.ts` 与 `dispatch/delivery.ts`）。
+   *
+   * 为什么是注入而不是 dispatch 自己读：读盘要 `node:fs`，dispatch 层不许 import `node:`。
+   * 为什么必须读文件：结果的**权威那一份**是探针写进 `.pro-tester/results/<run>/` 的正文（校验器校的
+   * 就是它），`structured_output` 的参数只是退路——真事故（2026-10-14）里交回那次工具调用因为参数
+   * 转义坏了而根本没成立，盘上那份却一直是好的。
+   *
+   * **`run` 是显式参数**（不在宿主侧闭包住）：相对路径的锚就是这次 run 的范围根，而 `run` 每次都在
+   * 调用处（`dispatch/delivery.ts` 手里那份才是权威的）；宿主那条装配里闭包住的 run 会是**快照**，
+   * 探针自己重读盘之后就对不上了。写法照 `mutate` 那条路：**每次调用把当前那份交进去**。
+   *
+   * 没注入＝这台宿主没有这条路：回收退回"参数 / 文本"那两处（`dispatch/delivery.ts`）。
+   */
+  readResultFile?: (run: Run, input: { path: string; since: number }) => Promise<
+    { ok: true; path: string; text: string } | { ok: false; path: string; reason: 'missing' | 'stale' | 'unreadable'; detail: string }
+  >;
   log?: (message: string, data?: Record<string, unknown>) => void;
   /**
    * **失败路径**的留痕口（宿主注入；见 `host/install.ts`）。

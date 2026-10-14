@@ -3,7 +3,7 @@
  *
  * 这条链路从前有实现、有测试、唯独没有客户端调用方（真发现 f_9a5801fd）。抽成 hook 的理由与
  * `hooks.ts` 里其它 hook 相同：它带时序（切换条目时旧请求不许写回），而且直接塞进 findings.tsx
- * 会让那个文件顶破 260 行预算。
+ * 会让那个文件再涨一截（文件预算 500 行，但一件事一个文件更好读）。
  */
 import { useEffect, useState, type ReactNode } from 'react';
 import type { Call } from './types.js';

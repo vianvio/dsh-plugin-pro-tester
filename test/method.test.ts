@@ -12,6 +12,7 @@ import { contractCheckRecipe } from '../src/pro-tester/method/contract-check.js'
 import { STRATEGY_SKILLS } from '../src/pro-tester/method/strategies.js';
 import { STRATEGY_META_LIST } from '../src/pro-tester/domain/strategy.js';
 import { CASE_SCHEMA } from '../src/pro-tester/dispatch/schema.js';
+import { MAX_FILE_BYTES } from '../src/pro-tester/analysis/fs.js';
 import { testWebRecipe } from './helpers/web-recipe.js';
 
 test('skill 正文由构件拼成：纪律、问题类、任务形态、工作流都在里面', () => {
@@ -32,12 +33,25 @@ test('skill 正文由构件拼成：纪律、问题类、任务形态、工作�
 const testContractCheck = (): string => contractCheckRecipe({ resultPath: '/tmp/draft.json', kind: 'probe' });
 
 test('子代理提示词带着同一套纪律出生（它不可能自己去加载 skill）', () => {
-  const prompt = childPrompt({ runTitle: 'T', scope: 'src', taskLabel: 'L', taskArea: 'A', taskPrompt: '去跑', repo: '/r' }, testWebRecipe(), testContractCheck());
+  const prompt = childPrompt({ runTitle: 'T', scope: 'src', taskLabel: 'L', taskArea: 'A', taskPrompt: '去跑', repo: '/r' }, testWebRecipe(), testContractCheck(), '/tmp/draft.json');
   assert.ok(prompt.includes(EVIDENCE_DISCIPLINE), '提示词里的纪律与 skill 是同一段字符串');
   assert.match(prompt, /去跑/);
   assert.match(prompt, /commandsRun/);
   assert.match(prompt, /evidenceIndex/);
   assert.match(prompt, /仓库：\/r/);
+});
+
+test('探针提示词带读取边界：体量上限写进纪律，而且那个数与 fs.ts 的判据是同一个', () => {
+  // 插件自己的读盘路径由 `MAX_FILE_BYTES` 挡住了（`analysis/fs.ts`），但探针是用**平台的文件工具**读的
+  // ——那条路插件拦不到，只能靠纪律，所以边界必须进提示词（2026-10-14 的 OOM 就是这么来的）。
+  const prompt = childPrompt({ runTitle: 'T', scope: 'src', taskLabel: 'L', taskArea: 'A', taskPrompt: '去跑', repo: '/r' }, testWebRecipe(), testContractCheck(), '/tmp/draft.json');
+  assert.match(prompt, /读取边界/, '边界要以独立小节出现（不是散落一句）');
+  assert.match(prompt, /在同一个进程里/, '要说清"为什么是硬的"——不然它只是一句建议');
+  assert.match(prompt, /不要 cat/, '要给出具体禁止的动作，不是抽象地说"注意体量"');
+
+  // **数字只有一个家**：提示词里那个值必须等于 fs.ts 的判据，两边各写一个数迟早会分叉。
+  const mb = MAX_FILE_BYTES / 1048576;
+  assert.ok(prompt.includes(`超过 ${mb} MB 的文件一律不要读`), `提示词里的体量上限要来自 MAX_FILE_BYTES（期望「超过 ${mb} MB」）`);
 });
 
 test('输出契约是结构化回传：宿主不用解析自由文本', () => {
@@ -54,7 +68,7 @@ test('"用用例证明"是七个方向共有的纪律：skill、提示词、输�
   // 纯结构判断（职责放错层、重复实现）写不出断言的，允许如实说明；但**不许沉默**。
   assert.ok(EVIDENCE_DISCIPLINE.includes(CASE_DISCIPLINE), '用例纪律是证据纪律的一部分（skill 正文里也就有了）');
   assert.ok(SKILL_BODY.includes(CASE_DISCIPLINE));
-  const prompt = childPrompt({ runTitle: 'T', scope: 'src', taskLabel: 'L', taskArea: 'A', taskPrompt: '去跑', repo: '/r' }, testWebRecipe(), testContractCheck());
+  const prompt = childPrompt({ runTitle: 'T', scope: 'src', taskLabel: 'L', taskArea: 'A', taskPrompt: '去跑', repo: '/r' }, testWebRecipe(), testContractCheck(), '/tmp/draft.json');
   assert.ok(prompt.includes(CASE_DISCIPLINE), '探针不可能自己去加载 skill——纪律要跟着提示词一起出生');
   assert.ok(prompt.includes('case'), '提示词的例子与契约里都要有 case');
 

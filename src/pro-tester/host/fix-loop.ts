@@ -4,9 +4,20 @@
  * 判据在 `domain/fix-loop.ts`（什么时候拦/停、催办正文），平台机制在它的文件头
  * （`agent/turn-stopping` 里 steer 一下，这一轮就不会 break；中断永远优先）。
  * 用户口径：只有点过「开始修复」的**那个会话**会被拦；中途中断或继续发消息立刻关闭；别的会话不受影响。
+ *
+ * ## 两个事件，两种调用约定（2026-10-14 的事故：混了它们，DSH 直接发不出消息）
+ *
+ * * `agent/turn-stopping` 是 **serial**：监听器只有 payload，返回值只用于 bail——不返回就是"让路"。
+ * * `agent/pre-step` 是 **waterfall**（`next: () => Promise<PreStepDecision>` 是**必填参数**）：
+ *   **必须调 `next()` 并把决策传回去**。不调 / 返回 `undefined` 会把整条链（含平台内置的
+ *   `{kind:'enter', messages}`）否决掉，外层监听拿 `undefined` 去读 `decision.kind`——
+ *   "Cannot read properties of undefined (reading 'kind')"，**每个会话每条消息必崩，普通聊天全瘫**。
+ *
+ * 这里只做**旁路观察**（认出"用户又说话了"去解除监督），不碰决策本体；顺序固定成
+ * **`next()` → 判 reject → 观察 → 原样传回**（见 ②）。契约钉在 `test/fix-loop-waterfall.test.ts`。
  */
 import type { Context } from '@deepseek-ai/cordis';
-import { stopFixWatch, watchingFixLoop, onTurnStopping, onUserMessage } from '../domain/fix-loop.js';
+import { stopFixWatch, watchingFixLoop, onTurnStopping, userSpokeIn } from '../domain/fix-loop.js';
 import { configFlag } from '../persistence/config.js';
 import { agentRunOf, type AgentLike, type FixLoopDeps } from './agent-run.js';
 import { steerAgent } from './notify.js';
@@ -15,7 +26,8 @@ import { readService } from './services.js';
 import { pushEvent } from '../persistence/mutations.js';
 
 export function installFixLoop(ctx: Context, deps: FixLoopDeps): { registered: boolean; reason: string } {
-  const on = (ctx as unknown as { on?: (event: string, handler: (payload: never, next?: never) => unknown) => void }).on;
+  // cordis 的 `ctx.on` 对 waterfall 事件多传一个 `next`（serial 事件没有它）。
+  const on = (ctx as unknown as { on?: (event: string, handler: (payload: never, next?: () => unknown) => unknown) => void }).on;
   if (typeof on !== 'function') return { registered: false, reason: '这个宿主版本没有中间件事件（ctx.on）——修复监督装不上' };
 
   // ① 该结束时拦一手：只有武装过的那个会话会被 steer。
@@ -64,27 +76,38 @@ export function installFixLoop(ctx: Context, deps: FixLoopDeps): { registered: b
   });
 
   // ② 用户一说话就解除（含"中断之后在同一个会话继续发消息"）。
-  on.call(ctx, 'agent/pre-step', async (payload: { agent?: AgentLike; messages?: unknown[] }) => {
-    if (!deps.enabled()) return;
-    const sessionId = payload?.agent?.id;
-    const found = await agentRunOf(deps, sessionId);
-    if (!found || !watchingFixLoop(found.run)) return;
-
-    const messages = Array.isArray(payload?.messages) ? payload.messages : [];
-    for (const message of messages) {
-      const shaped = message as { id?: string; role?: string; source?: { kind?: string } };
-      const decision = onUserMessage(found.run, shaped);
-      // 只有"这确实是用户又说话了"才解除；我们自己的催办/系统注入不解除。
-      // 只认"用户又说话了"这一条原因；skip（我们自己的消息、跟自己无关）一律不动。
-      if (decision.kind === 'stop' && decision.reason === 'user-message') {
-        await found.store.mutate((current) => {
-          current.fixLoop = stopFixWatch(current.fixLoop, { reason: decision.reason, note: decision.note });
-          pushEvent(current, 'note', `修复监督关闭：${decision.note}`, { reason: decision.reason });
-        });
-        deps.log('修复监督关闭（用户在同一个会话里继续发消息）', { sessionId, messageId: shaped.id });
-        return;
-      }
+  //
+  // 顺序是死的：**`next()` → 判 reject → 观察 → 原样传回**。观察放到前面有两个错：
+  // 被拒的消息（`kind:'reject'`）根本没送达却当成"用户又说话了"（误解除监督）；
+  // 观察里的读盘还会挡在每条消息前面。平台自己的 pre-step 监听器也是先 `await next()`。
+  on.call(ctx, 'agent/pre-step', async (payload: { agent?: AgentLike; messages?: unknown[] }, next?: () => unknown) => {
+    if (typeof next !== 'function') {
+      // 契约变了。**绝不返回 undefined**：外层监听拿它读 `decision.kind`，每个会话每条消息必崩
+      // （2026-10-14 的事故）。退化成平台内置的默认决策——放行这一步，并大声留痕。
+      deps.logWarn('修复监督：agent/pre-step 没给 next（宿主契约变了）——放行这条消息，这次不旁路观察', {});
+      return { kind: 'enter', messages: Array.isArray(payload?.messages) ? payload.messages : [] };
     }
+    const decision = await next();
+    // 被拒 = 消息没送达，不算"用户又说话了"。（`next()` 自己抛错不接：那是内层的错，原样往上抛。）
+    if ((decision as { kind?: unknown } | undefined)?.kind === 'reject') return decision;
+
+    try {
+      const found = deps.enabled() ? await agentRunOf(deps, payload?.agent?.id) : undefined;
+      if (found && watchingFixLoop(found.run)) {
+        const spoke = userSpokeIn(found.run, Array.isArray(payload?.messages) ? payload.messages : []);
+        if (spoke) {
+          await found.store.mutate((current) => {
+            current.fixLoop = stopFixWatch(current.fixLoop, { reason: 'user-message', note: spoke.note });
+            pushEvent(current, 'note', `修复监督关闭：${spoke.note}`, { reason: 'user-message' });
+          });
+          deps.log('修复监督关闭（用户在同一个会话里继续发消息）', { sessionId: payload?.agent?.id, ...(spoke.messageId ? { messageId: spoke.messageId } : {}) });
+        }
+      }
+    } catch (error) {
+      // 监督自己的任何失败只许留痕：绝不让"看消息"这件事把用户的消息弄发不出去。
+      deps.logWarn('修复监督：pre-step 里出错了（不影响这步消息的投递）', { error: error instanceof Error ? error.message : String(error) });
+    }
+    return decision; // 原样传回：不改写、不吞掉、观察失败也不变成 undefined
   });
 
   return { registered: true, reason: '修复监督已装上（只在点了「开始修复」的那个会话里生效）' };

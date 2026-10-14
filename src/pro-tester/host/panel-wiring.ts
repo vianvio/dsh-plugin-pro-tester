@@ -23,6 +23,8 @@ export interface PanelWiringInput {
   subagents: () => SubagentSeam | undefined;
   webRecipeNow: () => string;
   contractRecipeNow: (input: { resultPath: string; kind: 'probe' | 'check' }) => string;
+  /** 读交付文件（宿主注入；见 `dispatch/seam.ts` 的 `DispatchDeps.readResultFile`）。 */
+  readResultFile: NonNullable<HandlerDeps['readResultFile']>;
   cleanupProbeArtifacts: HandlerDeps['cleanup'];
   registerFindingCases: HandlerDeps['registerCases'];
   runFindingCase: NonNullable<HandlerDeps['runCase']>;
@@ -46,6 +48,7 @@ export function panelWiring(input: PanelWiringInput): HandlerDeps {
     subagents,
     webRecipe: input.webRecipeNow,
     contractRecipe: input.contractRecipeNow,
+    readResultFile: input.readResultFile,
     cleanup: input.cleanupProbeArtifacts,
     registerCases: input.registerFindingCases,
     signalFor,

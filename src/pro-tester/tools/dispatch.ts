@@ -70,6 +70,7 @@ export function dispatchTool(deps: ToolDeps) {
           ...(deps.reuse ? { reuse: deps.reuse } : {}),
           webRecipe: deps.webRecipe,
           contractRecipe: deps.contractRecipe,
+          readResultFile: deps.readResultFile,
           logWarn: deps.logWarn,
           mutate: (change) => store.mutate(change),
           log: deps.log,

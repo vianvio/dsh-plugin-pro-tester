@@ -123,3 +123,17 @@ test('三个终点原因**各自都有真实路径**（不许有"永远不会出
   }
   assert.deepEqual([...produced.keys()].sort(), [...FIX_LOOP_STOP_REASONS].sort(), '有路径的原因与类型里的值必须一一对应');
 });
+
+test('读不到状态时**如实显示**（不许静默什么都不显示）——"宿主半没重启"不能伪装成"一切正常"', () => {
+  // 真教训：用户在 fate-python 会话点了「开始修复」，状态栏什么都没出现——他那次点击发生在重启之前
+  // （旧宿主半没有 /watch 端点），而芯片当时对读失败是**静默**的，界面看起来一切正常。
+  const html = renderToStaticMarkup(
+    createElement(FixWatchItem, { call: async () => null, initial: null, initialBroken: '宿主半没有上线（Unknown endpoint）' } as never),
+  );
+  assert.match(html, /修复进度读不到/, '读失败要说出来');
+  assert.match(html, /宿主半没重启/, '并且点出最可能的原因');
+  assert.match(html, /Unknown endpoint/, '原因挂在 title 上（排查时看得到原话）');
+
+  // 正常"没有修复"仍然不占位
+  assert.equal(renderToStaticMarkup(createElement(FixWatchItem, { call: async () => null, initial: null } as never)), '');
+});

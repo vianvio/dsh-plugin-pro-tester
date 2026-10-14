@@ -7,9 +7,13 @@
  * 这也是方法论"一份源、两个出口"的第二个出口：正文在 `method/skill.ts`，这里只是把它
  * 拼进提示词。两处共用同一个字符串，因此不会分叉。
  */
-import { CASE_SCHEMA, COMMANDS_SCHEMA, JSON_DELIVERY_DISCIPLINE } from './schema.js';
+import { CASE_CODE_EXAMPLE, CASE_SCHEMA, COMMANDS_SCHEMA, JSON_DELIVERY_DISCIPLINE, RESULT_FILE_CONTRACT, RESULT_FILE_UNAVAILABLE } from './schema.js';
 import { FINDING_KINDS, SEVERITIES } from '../domain/types.js';
+import { MAX_FILE_BYTES } from '../analysis/fs.js';
 import { EVIDENCE_DISCIPLINE } from '../method/skill.js';
+
+/** 上限的人话写法（`analysis/fs.ts` 是它唯一的家——提示词里不许再写一个数）。 */
+const MAX_FILE_MB = MAX_FILE_BYTES / 1048576;
 
 export function childPrompt(
   input: {
@@ -42,6 +46,15 @@ export function childPrompt(
    * 不给就退化成"没有校验器、请手检"——这一步不能因为"宿主没注入"就从提示词里消失。
    */
   contractCheck: string,
+  /**
+   * 这次结果的**交付路径**（`dispatch/self-check.ts` 给出的唯一那份判据）。
+   *
+   * 为什么必须由调用方交进来：交付已经改成"正文写文件、`structured_output` 只回路径"
+   * （见 `dispatch/schema.ts` 的 `RESULT_FILE_CONTRACT`），正文里没有路径就等于没有交付方式。
+   * 从前这个路径只以"草稿"的身份出现在自校那一段里，宿主要读结果还得**从提示词正文里正则捞**——
+   * 现在这条路是权威的，路径就明确地传进来（同一个任务两条提示词路径拿到的是同一条）。
+   */
+  resultPath: string,
 ): string {
   const lines = [
     `你是这次测试里的一个**独立探针**。整次测试叫「${input.runTitle}」，你负责的范围是：${input.taskArea}。`,
@@ -51,6 +64,14 @@ export function childPrompt(
     input.taskPrompt.trim(),
     '',
     input.repo ? `仓库：${input.repo}（在这个工作区里跑命令；只读代码不算证据。）` : '在你能访问的工作区里跑命令；只读代码不算证据。',
+    '',
+    // 读取边界放在**最前面**（在"这次要覆盖什么"之前）：它约束的是后面所有动作，读到得越早越管用。
+    // 上限那个数从 `analysis/fs.ts` 引过来，**不在这里另写一个**——同一个判据写两处，迟早会分叉。
+    '## 读取边界（硬性约束，不是"不推荐"）',
+    `**超过 ${MAX_FILE_MB} MB 的文件一律不要读**：不要整份读、不要 cat、不要对数据目录做无界 grep。`,
+    '探针与宿主**在同一个进程里**——整份读进来，那个文件就进了同一个堆；几个大文件就能把它打满，',
+    '那一刻在飞的所有探针一起作废。要在里面找东西就用有界的方式（head -c、grep -m、SQL 只取需要的行），',
+    '并把命令写进 commandsRun。文本源文件照常读：这条只管**体量**，不管类型。',
     ...(input.targets?.trim()
       ? ['', '## 这次要覆盖的提交记录（范围就是它，别自己另挑）', input.targets.trim(), '先看这些改动，再决定跑什么。']
       : []),
@@ -88,7 +109,7 @@ export function childPrompt(
             fix: '怎么改',
             test: '什么样的测试能抓住它（一句话）',
             case: {
-              code: "import test from 'node:test';\nimport assert from 'node:assert/strict';\n// 断言**正确行为**：这段跑失败 = 现象被抓住\ntest('这条路径应该怎样', () => { assert.equal(真实结果, 期望结果); });",
+              code: CASE_CODE_EXAMPLE,
               target: '.pro-tester/<发现 id>.test.mjs（不给 target 就用这个默认落点；要 import 仓库的 TS 源码就落到 .ts 并给 command）',
               command: 'node --test <target>（.ts/.tsx → node --import tsx --test <target>；用仓库自己的 runner 就显式给）',
             },
@@ -104,6 +125,10 @@ export function childPrompt(
     '**没有跑过的结论仍然要写，但 `commandsRun` 留空**——宿主会把它记成"仅静态"，不许编一条命令出来。',
     '`findings[].case` 是**这段现象的用例**（能写就给；见上面证据纪律里的「用用例证明」）：宿主会把它落盘真跑、输出按证据归档，',
     '以后复查时照着它能再看见一次。写不出用例的（纯结构判断）省略 `case`，并在 `test` 里说清为什么。',
+    '',
+    // **交付契约就写在输出契约的紧后面**：位置就是纪律——先看到"结果长什么样"，再看到"它怎么回来"。
+    // 没有交付路径时说清"这一台没有这条路"，而不是留一个空路径让它猜。
+    resultPath.trim() ? RESULT_FILE_CONTRACT.replaceAll('{resultPath}', resultPath) : RESULT_FILE_UNAVAILABLE,
     '',
     // 交回纪律（真事故：一个没转义的双引号让整轮探针白跑）。
     JSON_DELIVERY_DISCIPLINE,
@@ -121,6 +146,12 @@ export const CHILD_OUTPUT_SCHEMA = {
   required: ['summary', 'commandsRun', 'findings'],
   properties: {
     summary: { type: 'string' },
+    /**
+     * 结果写在哪（相对路径按子代理的工作区算）。**首选交付方式就是它**：正文留在文件里，
+     * 参数只回路径——`structured_output` 的参数越小，转义事故越少（见 `schema.ts` 的 `RESULT_FILE_CONTRACT`）。
+     * 宿主按它先去读文件，读到了就以文件为准（`dispatch/worker.ts`）。
+     */
+    resultFile: { type: 'string' },
     commandsRun: COMMANDS_SCHEMA,
     findings: {
       type: 'array',

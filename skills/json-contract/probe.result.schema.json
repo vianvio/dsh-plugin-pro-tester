@@ -5,11 +5,19 @@
   "description": "一个探针（方向分析）跑完之后交回的唯一一份结果。宿主按它归档证据、记发现；交回之前请用 skills/json-contract/validate.mjs 校验到 OK。",
   "type": "object",
   "additionalProperties": false,
-  "required": ["summary", "commandsRun", "findings"],
+  "required": [
+    "summary",
+    "commandsRun",
+    "findings"
+  ],
   "properties": {
     "summary": {
       "type": "string",
       "description": "一句话结论。"
+    },
+    "resultFile": {
+      "type": "string",
+      "description": "结果写到哪个文件（**首选交付方式**）：正文留在文件里，这里只回路径。宿主会去读它，读到就以文件为准；写不了文件才把完整 JSON 放回参数里。"
     },
     "commandsRun": {
       "type": "array",
@@ -17,11 +25,23 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["command", "output"],
+        "required": [
+          "command",
+          "output"
+        ],
         "properties": {
-          "command": { "type": "string", "description": "真实执行过的命令。" },
-          "exitCode": { "type": "integer", "description": "退出码；没拿到就省略。" },
-          "output": { "type": "string", "description": "观察到的输出（可截断，但要保留关键行）。" }
+          "command": {
+            "type": "string",
+            "description": "真实执行过的命令。"
+          },
+          "exitCode": {
+            "type": "integer",
+            "description": "退出码；没拿到就省略。"
+          },
+          "output": {
+            "type": "string",
+            "description": "观察到的输出（可截断，但要保留关键行）。"
+          }
         }
       }
     },
@@ -31,35 +51,82 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["title", "kind", "severity", "area", "cause"],
+        "required": [
+          "title",
+          "kind",
+          "severity",
+          "area",
+          "cause"
+        ],
         "properties": {
-          "title": { "type": "string", "description": "哪里、什么现象（一句话）。" },
+          "title": {
+            "type": "string",
+            "description": "哪里、什么现象（一句话）。"
+          },
           "kind": {
             "type": "string",
-            "enum": ["bug", "architecture", "implementation", "duplication", "test-gap", "risk", "dead-code"],
+            "enum": [
+              "bug",
+              "architecture",
+              "implementation",
+              "duplication",
+              "test-gap",
+              "risk",
+              "dead-code"
+            ],
             "description": "类别。"
           },
           "severity": {
             "type": "string",
-            "enum": ["blocker", "major", "minor", "nit"],
+            "enum": [
+              "blocker",
+              "major",
+              "minor",
+              "nit"
+            ],
             "description": "严重度。blocker 只给「这条路径根本不工作」或「会丢数据/越权」。"
           },
-          "area": { "type": "string", "description": "哪一块（模块/链路）。" },
-          "where": { "type": "string", "description": "代码位置 path:line。" },
+          "area": {
+            "type": "string",
+            "description": "哪一块（模块/链路）。"
+          },
+          "where": {
+            "type": "string",
+            "description": "代码位置 path:line。"
+          },
           "repro": {
             "type": "array",
-            "items": { "type": "string" },
+            "items": {
+              "type": "string"
+            },
             "description": "复现步骤（按顺序）。"
           },
-          "expected": { "type": "string", "description": "期望发生什么。" },
-          "observed": { "type": "string", "description": "实际观察到什么。" },
-          "cause": { "type": "string", "description": "根因：具体到 file:line 与那句判断（缺了会被拒收）。" },
-          "fix": { "type": "string", "description": "怎么改。" },
-          "test": { "type": "string", "description": "什么样的测试能抓住它（一句话）。能给可执行用例的就给 case。" },
+          "expected": {
+            "type": "string",
+            "description": "期望发生什么。"
+          },
+          "observed": {
+            "type": "string",
+            "description": "实际观察到什么。"
+          },
+          "cause": {
+            "type": "string",
+            "description": "根因：具体到 file:line 与那句判断（缺了会被拒收）。"
+          },
+          "fix": {
+            "type": "string",
+            "description": "怎么改。"
+          },
+          "test": {
+            "type": "string",
+            "description": "什么样的测试能抓住它（一句话）。能给可执行用例的就给 case。"
+          },
           "case": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["code"],
+            "required": [
+              "code"
+            ],
             "properties": {
               "code": {
                 "type": "string",

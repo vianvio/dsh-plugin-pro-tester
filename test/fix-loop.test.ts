@@ -156,7 +156,12 @@ test('宿主侧：只对**武装过的那一个会话**动手；别的会话、�
   assert.equal(steered.length, 1, '没点过「开始修复」的会话不许被动到');
 
   // ③ 用户在武装过的会话里又发消息 → 解除，之后再结束这一轮就不拦了
-  await handlers.get('agent/pre-step')!({ agent: agentFor('s-watching'), messages: [{ id: 'm2', role: 'user', source: { kind: 'user' } }] });
+  //
+  // `admit` 模拟宿主内置的那一步决策（`{kind:'enter', messages}`）。pre-step 是 waterfall，
+  // 监督必须先 `next()` 拿回决策、确认这一步**真被放行**了，才算"用户又说话了"——
+  // 被拒（`kind:'reject'`）的消息根本没送达，不该解除监督。所以这里必须传 next。
+  const admit = () => ({ kind: 'enter', messages: [] });
+  await handlers.get('agent/pre-step')!({ agent: agentFor('s-watching'), messages: [{ id: 'm2', role: 'user', source: { kind: 'user' } }] }, admit);
   assert.equal(watchingStore.current()!.fixLoop?.state, 'stopped');
   assert.equal(watchingStore.current()!.fixLoop?.stopReason, 'user-message');
   await handlers.get('agent/turn-stopping')!({ agent: agentFor('s-watching'), signal: new AbortController().signal });
@@ -166,7 +171,7 @@ test('宿主侧：只对**武装过的那一个会话**动手；别的会话、�
   const again = runWithChecklist();
   again.fixLoop = startFixWatch({ at: 1, ignoreMessageId: 'm-fix' });
   watchingStore.set(again);
-  await handlers.get('agent/pre-step')!({ agent: agentFor('s-watching'), messages: [{ id: 'm-fix', role: 'user', source: { kind: 'user' } }] });
+  await handlers.get('agent/pre-step')!({ agent: agentFor('s-watching'), messages: [{ id: 'm-fix', role: 'user', source: { kind: 'user' } }] }, admit);
   assert.equal(watchingStore.current()!.fixLoop?.state, 'watching', '「开始修复」那条不算"用户又说话"');
 
   // ⑤ 用户中断：只解除，不催

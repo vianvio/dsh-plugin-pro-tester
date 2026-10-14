@@ -1,7 +1,7 @@
 /**
  * 扫源码文本要用的几件小事——**这一层只有这一个入口**。
  *
- * 实现拆成两份（每份都在仓库的 260 行预算内）：
+ * 实现拆成两份（各是一件事）：
  *
  * * `tokenize.ts`：词法近似——`stripComments` / `stripLiterals` / `codeMask`（行号保持的掩码）、
  *   `specifiersIn`（注释与字面量里的 import 不算）、`lineStarts` / `lineAt`（O(log n) 行号）、`argsSpan`；

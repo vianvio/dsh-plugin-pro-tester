@@ -39,6 +39,8 @@ export interface HandlerDeps {
   webRecipe: () => string;
   /** 「交回之前先自校」那段正文（宿主注入；见 `dispatch/seam.ts` 的 `DispatchDeps.contractRecipe`）。 */
   contractRecipe?: (input: { resultPath: string; kind: ContractKind }) => string;
+  /** 读交付文件（宿主注入；见 `dispatch/seam.ts` 的 `DispatchDeps.readResultFile`）。 */
+  readResultFile?: import('../dispatch/seam.js').DispatchDeps['readResultFile'];
   /** 收尾清理（宿主注入；见 `dispatch/seam.ts` 的 `DispatchDeps.cleanup`）。 */
   cleanup?: (request: CleanupRequest) => Promise<CleanupReport>;
   /** 探针用例进治理清单（宿主注入；见 `DispatchDeps.registerCases`）。 */
@@ -110,6 +112,8 @@ export interface PanelSeams {
   webRecipe: () => string;
   /** 「交回之前先自校」那段正文（宿主注入；见 `dispatch/seam.ts` 的 `DispatchDeps.contractRecipe`）。 */
   contractRecipe?: (input: { resultPath: string; kind: ContractKind }) => string;
+  /** 读交付文件（宿主注入；见 `dispatch/seam.ts` 的 `DispatchDeps.readResultFile`）。 */
+  readResultFile?: import('../dispatch/seam.js').DispatchDeps['readResultFile'];
   /** 收尾清理（宿主注入；见 `dispatch/seam.ts` 的 `DispatchDeps.cleanup`）。 */
   cleanup?: (request: CleanupRequest) => Promise<CleanupReport>;
   /** 探针用例进治理清单（宿主注入；见 `DispatchDeps.registerCases`）。 */
@@ -180,6 +184,7 @@ export const probeDeps = (deps: PanelSeams, body: PanelBody): ProbeStartDeps => 
   signal: deps.signalFor?.(textOf(body, 'sessionId')) ?? new AbortController().signal,
   webRecipe: deps.webRecipe,
   contractRecipe: deps.contractRecipe,
+  readResultFile: deps.readResultFile,
   cleanup: deps.cleanup,
   registerCases: deps.registerCases,
   trackChild: deps.trackChild,

@@ -1,7 +1,7 @@
 /**
  * 「哪些勾选是合法的」：**唯一一份判据**（真发现 f_bebc7cc4）。
  *
- * 从 `git/targets.ts` 拆出来（单文件预算 260 行）：工具（`tools/run.ts`）与面板
+ * 从 `git/targets.ts` 拆出来（文件预算 500 行，但哪些勾选合法是一件事）：工具（`tools/run.ts`）与面板
  * （`panel-rpc/panel-deps.ts`）从前各写一遍谓词，同一份 payload 一边被静默丢掉、一边被接受。
  * 判据只有三句：repo 要是非空字符串；kind 只能是 uncommitted / commit / branch；ref 可选、给了就 trim。
  *

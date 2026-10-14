@@ -12,9 +12,10 @@
  * 复核的依据是**当时的证据**（那条发现归档的命令与输出）——照着重新跑一遍，看现象是否还在。
  */
 import { commandBlock } from '../method/text.js';
-import { COMMANDS_SCHEMA, JSON_DELIVERY_DISCIPLINE } from './schema.js';
+import { COMMANDS_SCHEMA, JSON_DELIVERY_DISCIPLINE, RESULT_FILE_CONTRACT } from './schema.js';
 import { describeScope } from '../domain/scope.js';
 import type { DispatchTaskInput } from './seam.js';
+import { deliverPathFor } from './self-check.js';
 import { CHECK_VERDICTS, type Evidence, type Finding, type Run } from '../domain/types.js';
 
 const MAX_EVIDENCE_CHARS = 900;
@@ -29,7 +30,7 @@ export function renderCheckEvidence(evidence: Evidence[]): string[] {
   });
 }
 
-export function checkPrompt(input: { runTitle: string; scope: string; finding: Finding; evidence: string[]; contractCheck?: string }): string {
+export function checkPrompt(input: { runTitle: string; scope: string; finding: Finding; evidence: string[]; contractCheck?: string; resultPath?: string }): string {
   const finding = input.finding;
   return [
     `你在做一次**复核**：测试「${input.runTitle}」里的一条待检查项，只回答它**现在还成不成立**。`,
@@ -73,6 +74,8 @@ export function checkPrompt(input: { runTitle: string; scope: string; finding: F
     ),
     '```',
     '',
+    // 交付契约：与探针同一份（复核的结果同样写文件、参数只回路径）。
+    ...(input.resultPath ? [RESULT_FILE_CONTRACT.replaceAll('{resultPath}', input.resultPath), ''] : []),
     // 交回纪律：复核的 JSON 比探针小得多，但"没转义的双引号"是同一个坑（见 schema.ts 的说明）。
     JSON_DELIVERY_DISCIPLINE,
     // 自校那一步：复核同样要先写成文件校一遍再交回。
@@ -92,6 +95,8 @@ export const CHECK_OUTPUT_SCHEMA = {
     // 取值清单取 domain 那一份：契约与标签表、读盘守卫是同一份名单（加一个状态不会只改一处）。
     status: { type: 'string', enum: CHECK_VERDICTS },
     note: { type: 'string' },
+    /** 结果写在哪（首选交付方式；宿主先按它读盘，见 `dispatch/schema.ts` 的 `RESULT_FILE_CONTRACT`）。 */
+    resultFile: { type: 'string' },
     commandsRun: COMMANDS_SCHEMA,
   },
 } as const;
@@ -106,6 +111,9 @@ export function buildCheckTasks(run: Run, findingIds: string[], contractCheckFor
       unknown.push(findingId);
       continue;
     }
+    const contractCheck = contractCheckFor?.(finding);
+    // 交付路径从**同一段契约正文**里取（`deliverPathFor` 的判据）：提示词说写哪、回收读哪，是同一条。
+    const resultPath = deliverPathFor(run, contractCheck);
     tasks.push({
       label: `复核：${finding.title.slice(0, 36)}`,
       area: finding.where ?? finding.area,
@@ -114,7 +122,8 @@ export function buildCheckTasks(run: Run, findingIds: string[], contractCheckFor
         scope: describeScope(run.scope),
         finding,
         evidence: renderCheckEvidence(run.evidence.filter((item) => finding.evidenceIds.includes(item.id))),
-        ...(contractCheckFor ? { contractCheck: contractCheckFor(finding) } : {}),
+        ...(contractCheck === undefined ? {} : { contractCheck }),
+        ...(resultPath === undefined ? {} : { resultPath }),
       }),
       checkOf: finding.id,
     });

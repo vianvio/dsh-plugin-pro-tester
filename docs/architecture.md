@@ -62,6 +62,7 @@ src/pro-tester/
     diagnostics.ts              构建标记、版本、产物 mtime、日志
     notify.ts                   把待检查清单投进主对话（agents 服务 + agent.inject）
     case-io.ts                  「跑用例」的 IO 边缘适配器（落盘 + 子进程），由 install 注入 dispatch/run-case
+    result-file.ts              读交付文件的宿主侧适配器（相对路径的锚 = 本次 run 的范围根），注入 dispatch
     agent-run.ts                按会话找到那份 run（与那个活 agent）；读不出来一律当没有
     fix-loop.ts                 修复监督：拦住这一轮草草结束，直到每条问题都有归宿（只针对点过开始修复的会话）
     finding-cases.ts            探针产出的用例自动进治理清单（状态"待整合"；只登记不复制代码）
@@ -73,6 +74,7 @@ src/pro-tester/
     report-io.ts                报告落盘的 IO 边缘适配器（mkdir + writeFile），由 install 注入 tester_report 与面板「复制报告」（路径判据在 domain/report-file.ts）
   domain/
     types.ts                    Run / Task / Finding / Evidence / Checklist / 上限常量（范围转出 scope.ts、用例转出 case.ts）
+    task.ts                     探针任务的形状（Task / TaskState / TASK_STATES），types.ts 转载（状态名单是唯一来源）
     governance-cases.ts         用例清单：一条用例的形状、规整、规范落点、该不该留在项目目录里
     nudge-text.ts               「该催它继续了」那条正文（一次只推一条）
     fix-watch.ts                结构化监督状态（还剩几条/都在哪/拦了几次；芯片与面板读同一份）
@@ -108,6 +110,8 @@ src/pro-tester/
     fs.ts                       源文件遍历、仓库根识别（跳过清单来自 domain/skip-dirs.ts）
     scope.ts                    范围 → 事实作用域（targets / paths / 全仓）
     json-contract.ts            随包资产（schema + 校验器）的路径解析（产物/源码两种布局；找不到就如实说没有）
+    result-path.ts              「交付文件写哪」的纯判据：从正文/声明里认出路径、只认本次 run 的目录
+    result-file-io.ts           读交付文件的唯一一处磁盘那一半（陈旧的不算、空文件不算、读不到说清哪一种）
     collect.ts                  采集器 + 事实渲染（失败也留一条事实）；一次采集共享同一份文本缓存
     registry.ts                 策略注册表：skill + facts 的绑定、方向查找
     reads.ts                    读源码的唯一入口：读不了如实报原因 + 一次采集只读一次盘
@@ -174,7 +178,8 @@ src/pro-tester/
     verify.ts                   复核分批与自动接续（面板与工具同一条）
     verify-jobs.ts              复核轮次的槽位：只允许一轮、放掉的轮次不许复活
     salvage.ts                  从子代理的自由文本里把契约 JSON 捞回来（驱动没按契约交回时）
-    self-check.ts               「先自校」那段正文按任务装配：一任务一个草稿文件、渲染归宿主、没注入也要说
+    delivery.ts                 「结果怎么回来的」优先级：**文件 → 结构化回传 → 文本捞回**（真事故：32 KB 参数转义坏了，盘上那份却是好的）
+    self-check.ts               「先自校」那段正文按任务装配：一任务一个交付文件、渲染归宿主、没注入也要说
   reporting/
     markdown.ts                 报告渲染（分区 + 汇总 + 主次 + 待检查项 + 附录）
     receipt.ts                  出报告的**回执**（路径 + 大小 + 分区计数 + 未执行的方向）与面板「复制报告」的落盘：进对话的只有路径，不是报告正文
@@ -292,7 +297,7 @@ src/utils/                     从 plugin-shared 复制进来的最小集合（v
 1. **依赖方向**——第二节那张表，逐文件、逐 import（含 `export ... from`）；
 2. **客户端半不带宿主依赖**——按**从 `client.tsx` 可达的文件集合**（含 utils 层）检查 `node:` / `@deepseek-ai/*`，
    会点名到文件与行号；utils 层不再整层放水；
-3. **文件预算 260 行**——源文件与测试文件都算；超了会红；
+3. **文件预算 500 行**——源文件与测试文件都算；超了会红；
 4. **同一张表只有一份定义**——`KIND_LABEL` / `SEVERITY_LABEL` / `PHASES` / `COLORS` 各只能声明一次；
    另按**形状**（`bug: '…'`、`blocker: '…'`）再查一遍，映射改名也算重复；
 5. **仓库自包含**——源码不许再引用 `vendor/plugin-shared`；`src/utils/` 下每个文件必须带 `// vendored：` 出处标记

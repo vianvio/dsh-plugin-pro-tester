@@ -7,7 +7,7 @@
  * * `hydrate(run)`：读盘后按 id 填回；
  * * `clear()`：清空 run 时删掉（删不掉只留痕，不影响清空本身）。
  *
- * 单独一个文件：`run-store.ts` 顶着 260 行预算，而这段"旁路读写"与增量日志是两件事。
+ * 单独一个文件：`run-store.ts` 已经很满，而这段"旁路读写"与增量日志是两件事。
  */
 import type { Run } from '../domain/types.js';
 import { appendEvidence, clearEvidence, evidencePathOf, hydrateEvidence } from './evidence-file.js';

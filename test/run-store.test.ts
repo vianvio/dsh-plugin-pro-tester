@@ -1,7 +1,7 @@
 /**
  * `RunStore` 的落盘/读盘契约：坏文件留痕留档、形状校验、写合并、并发重读。
  *
- * 从 `test/persistence.test.ts` 拆出来的（预算 260 行）：那边管**记录纪律**（发现/证据/清单），
+ * 从 `test/persistence.test.ts` 拆出来的：那边管**记录纪律**（发现/证据/清单），
  * 这里管**文件与并发的契约**——它是这次审计里问题最密的一块。
  */
 import assert from 'node:assert/strict';

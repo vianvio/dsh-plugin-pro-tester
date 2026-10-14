@@ -238,7 +238,7 @@ compilation from source"*，要 Go 1.23+（编 OCR CLI 本体要 Go 1.25.5+）�
 （形态 ③ 里它只是一句提示词，模型跳过三个文件你无从发现）。而"钉得住"恰好是 DSH 插件的强项。
 
 **形态 ② 的额外代价（调研中发现，容易低估）**：pro-tester 有一整套**架构守卫测试**在跑——
-每个源文件 ≤ 260 行（`test/architecture.test.ts:23,197-210`）、`host/` 目录文件清单固定且 ≤ 140 行
+每个源文件 ≤ 500 行（`test/architecture.test.ts:23,197-210`）、`host/` 目录文件清单固定且 ≤ 140 行
 （`architecture-docs.test.ts:44-87`）、新增源文件必须在 `docs/architecture.md` 里**按层登记**
 （`:106-115`）、层的依赖方向不许反向、`host/` 里只有 `case-io`/`report-io`/`temp-clean` 允许
 spawn 与写盘（`:44-69`）、面板端点必须既有实现又有面板侧调用方否则测试失败
@@ -296,7 +296,7 @@ export function reviewTool(deps: ToolDeps) {
    spawn 与写盘只允许出现在 `host/case-io.ts`、`host/report-io.ts`、`host/temp-clean.ts`。
    所以调 `ocr` 必须做成一个**注入的 seam**（照 `caseIo` / `reportFileIo` 的样子），
    不能直接在 `tools/review.ts` 里 `spawn`。
-2. **每个源文件 ≤ 260 行**、`host/` 下的文件清单固定且 ≤ 140 行，新增源文件要在
+2. **每个源文件 ≤ 500 行**、`host/` 下的文件清单固定且 ≤ 140 行，新增源文件要在
    `docs/architecture.md` 的模块图里**按层登记**——`test/architecture.test.ts` 与
    `test/architecture-docs.test.ts` 会拦（文件预算 `architecture.test.ts:23,197-210`，
    模块图 `architecture-docs.test.ts:106-115`，host 清单 `:44-87`）。

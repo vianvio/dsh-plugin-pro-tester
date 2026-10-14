@@ -1,5 +1,5 @@
 /**
- * 「测试方案治理」的两个动作端点（放在单独文件里：`handlers.ts` 贴着 260 行预算，而这两件事
+ * 「测试方案治理」的两个动作端点（放在单独文件里：`handlers.ts` 已经很满，而这两件事
  * 与"探测那条流水线"没有关系——它们读写的是**按仓库**的治理状态）。
  */
 import { scanCaseOverlaps } from '../analysis/case-overlaps.js';

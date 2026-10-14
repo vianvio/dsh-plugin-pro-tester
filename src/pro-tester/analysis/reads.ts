@@ -12,6 +12,7 @@
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { MAX_FILE_BYTES, isOversized } from './fs.js';
 import { codeMask, lineAt, lineStarts, specifiersIn, stripComments } from './tokenize.js';
 
 /** 读一份文件的结果：读不到时**必须**带原因，不许压成空串。 */
@@ -23,9 +24,17 @@ export interface Unreadable {
   reason: string;
 }
 
-/** 读一份文件；读不了的语义是显式的 `{ ok: false, reason }`。 */
+/**
+ * 读一份文件；读不了的语义是显式的 `{ ok: false, reason }`。
+ *
+ * **体量闸在读之前**（判据见 `fs.ts` 的 `MAX_FILE_BYTES`）：`readFileSync` 一执行，那份内容就已经在堆上了，
+ * 读完再丢来不及。走查已经把超限文件挡在范围外，这里是**第二道**，兜住按路径直接传进来的调用方。
+ */
 export function readSource(file: string): ReadResult {
   try {
+    if (isOversized(file)) {
+      return { ok: false, reason: `文件超过 ${MAX_FILE_BYTES / 1048576}MB：不进范围、也不读` };
+    }
     return { ok: true, text: readFileSync(file, 'utf8') };
   } catch (error) {
     const reason = error instanceof Error && error.message ? error.message : String(error);

@@ -2,7 +2,7 @@
  * 「一条发现」和「一条证据」渲染成 Markdown 块。
  *
  * 从 `markdown.ts` 拆出来的是**两块会长的渲染**（发现的字段一直在加：复现步骤、根因、用例、
- * 证据折叠），而报告抬头与小节编排是另一件事。260 行预算就是这个意思：拆开，别堆着。
+ * 证据折叠），而报告抬头与小节编排是另一件事。拆开，别堆着：一件事一个文件比一个文件装十件事好读。
  */
 import { fence } from '../method/text.js';
 import { kindLabel, severityLabel } from '../domain/finding.js';

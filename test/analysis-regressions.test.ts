@@ -1,7 +1,7 @@
 /**
  * analysis 层的回归测试：**52 条审核里属于"分析事实"那 17 条**的每一类修复各钉一条。
  *
- * 与 `analysis.test.ts` 分开是因为仓库的"测试文件不超过 260 行"预算；这里只放"修过的真事故"，
+ * 与 `analysis.test.ts` 分开是因为"修过的真事故"值得单独一册（500 行预算只管别堆成杂物间）；这里只放"修过的真事故"，
  * 不重复基础形态（基础形态在 analysis.test.ts / logs-structure-facts.test.ts / perf-facts.test.ts）。
  */
 import assert from 'node:assert/strict';

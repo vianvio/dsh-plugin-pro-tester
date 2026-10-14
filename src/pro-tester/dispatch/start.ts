@@ -4,7 +4,7 @@
  * 为什么单独成文件：
  *
  * 1. **编排不该长在接口适配器里**。这段逻辑原本在 `panel-rpc/handlers.ts` 里：那个文件是"面板端点
- *    各自的实现"，却因为承担了"新建=开跑"的编排，一路顶到 260 行的架构预算。工具那条路（`tester_run`
+ *    各自的实现"，却因为承担了"新建=开跑"的编排，一路把文件撑得很满（文件预算 500 行）。工具那条路（`tester_run`
  *    只返回下一步）与面板那条路（建完 run 立刻开跑）也因此各写各的。
  * 2. **"没派成"必须记进 run 的当前那份**。之前是 `pushEvent(捕获的 run)` + `store.persist()`：一旦
  *    这中间有人重读盘（`tester_status` 就会），改动落在孤儿对象上，磁盘上什么都没有——
@@ -14,7 +14,7 @@ import { pushEvent } from '../persistence/mutations.js';
 import { dispatch } from './pool.js';
 import type { RunStore } from '../persistence/run-store.js';
 import type { Run } from '../domain/types.js';
-import type { DispatchResult, DispatchTaskInput, SubagentSeam } from './seam.js';
+import type { DispatchDeps, DispatchResult, DispatchTaskInput, SubagentSeam } from './seam.js';
 import type { ContractKind } from '../method/contract-check.js';
 import type { CleanupReport, CleanupRequest } from '../domain/temp-files.js';
 
@@ -29,6 +29,8 @@ export interface ProbeStartDeps {
   webRecipe: () => string;
   /** 「交回之前先自校」那段正文（宿主注入；见 `dispatch/seam.ts` 的 `DispatchDeps.contractRecipe`）。 */
   contractRecipe?: (input: { resultPath: string; kind: ContractKind }) => string;
+  /** 读交付文件（宿主注入；见 `dispatch/seam.ts` 的 `DispatchDeps.readResultFile`）。 */
+  readResultFile?: DispatchDeps['readResultFile'];
   /** 收尾清理（宿主注入；见 `seam.ts` 的 `DispatchDeps.cleanup`）。 */
   cleanup?: (request: CleanupRequest) => Promise<CleanupReport>;
   /** 探针用例进治理清单（宿主注入；见 `seam.ts` 的 `DispatchDeps.registerCases`）。 */
@@ -73,7 +75,7 @@ export async function startProbes(
   input: { strategies?: string[]; tasks?: DispatchTaskInput[]; checks?: string[]; wait?: boolean },
 ): Promise<ProbeStartOutcome> {
   return dispatch(
-    { run, subagents: deps.subagents, parent: deps.parent, signal: deps.signal, webRecipe: deps.webRecipe, contractRecipe: deps.contractRecipe, cleanup: deps.cleanup, registerCases: deps.registerCases, ...(deps.reuse ? { reuse: deps.reuse } : {}),
+    { run, subagents: deps.subagents, parent: deps.parent, signal: deps.signal, webRecipe: deps.webRecipe, contractRecipe: deps.contractRecipe, readResultFile: deps.readResultFile, cleanup: deps.cleanup, registerCases: deps.registerCases, ...(deps.reuse ? { reuse: deps.reuse } : {}),
     // 会话在这里绑定一次：worker 只认"登记这个句柄"，不知道也不该知道这是哪个会话。
     ...(deps.trackChild ? { trackChild: (child: { dispose(): Promise<void> }) => deps.trackChild!(deps.sessionId, child) } : {}),
     mutate: (change) => deps.store.mutate(change), log: deps.log, logWarn: deps.logWarn },

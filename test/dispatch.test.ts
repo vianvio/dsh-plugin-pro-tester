@@ -236,5 +236,5 @@ test('选中提交记录时，探针拿到的提示词里带着那个范围', as
   assert.match(prompt, /commandsRun/);
   assert.equal(CHILD_OUTPUT_SCHEMA.required.includes('findings'), true);
   // 第三段是"交回前先自校"：无路径那支（本机没有校验器时就是这句）。
-  assert.match(childPrompt({ runTitle: 'T', scope: 'src', taskLabel: 'L', taskArea: 'A', taskPrompt: '去跑' }, testWebRecipe(), contractCheckRecipe({ resultPath: '/tmp/draft.json', kind: 'probe' })), /去跑/);
+  assert.match(childPrompt({ runTitle: 'T', scope: 'src', taskLabel: 'L', taskArea: 'A', taskPrompt: '去跑' }, testWebRecipe(), contractCheckRecipe({ resultPath: '/tmp/draft.json', kind: 'probe' }), '/tmp/draft.json'), /去跑/);
 });

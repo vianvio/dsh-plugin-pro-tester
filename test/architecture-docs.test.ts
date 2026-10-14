@@ -47,13 +47,14 @@ test('host/ 是装配层：直接起子进程/落盘只许在边缘适配器（c
   // 这条守卫把"装配层不该出现的形状"钉住：别的 host 文件里再长出执行/落盘就是用例逻辑回流。
   //
   // 边缘适配器是**一份名单**（不是某一个文件）：跑用例的 IO（case-io）、报告落盘的 IO（report-io）、
-  // 收尾清理的 IO（temp-clean）。名单挂在下面那句"host/ 的文件清单是固定的"上——多一个都要先登记。
+  // 收尾清理的 IO（temp-clean）、**读交付文件的 IO**（result-file，真事故 2026-10-14 之后加的那条路）。
+  // 名单挂在下面那句"host/ 的文件清单是固定的"上——多一个都要先登记。
   const patterns: [RegExp, string][] = [
     [/\b(?:spawn|execFile|execFileSync|execSync|fork)\s*\(/, '直接起子进程'],
     [/\b(?:writeFileSync|writeFile|appendFileSync|appendFile|mkdirSync|mkdtempSync)\s*\(/, '直接落盘'],
   ];
   const hostDir = `${join('pro-tester', 'host')}/`;
-  const edges = [`${hostDir}case-io.ts`, `${hostDir}report-io.ts`, `${hostDir}temp-clean.ts`];
+  const edges = [`${hostDir}case-io.ts`, `${hostDir}report-io.ts`, `${hostDir}temp-clean.ts`, `${hostDir}result-file.ts`];
   const offenders: string[] = [];
   for (const file of sourceFiles()) {
     const rel = relative(SRC, file);
@@ -75,7 +76,7 @@ test('host/ 是装配层：直接起子进程/落盘只许在边缘适配器（c
   const HOST_MAX_LINES = 140;
   const hostAbs = join(SRC, 'pro-tester', 'host');
   // report-io.ts 与 case-io.ts 同类：都是"要碰磁盘的边缘适配器"，所以登记进来（路径判据在 domain/report-file.ts）。
-  const allowed = ['agents.ts', 'case-io.ts', 'diagnostics.ts', 'finding-cases.ts', 'install.ts', 'notify.ts', 'report-io.ts', 'services.ts', 'agent-run.ts', 'fix-loop.ts', 'panel-wiring.ts', 'resident.ts', 'reuse.ts', 'run-control.ts', 'temp-clean.ts'];
+  const allowed = ['agents.ts', 'case-io.ts', 'diagnostics.ts', 'finding-cases.ts', 'install.ts', 'notify.ts', 'report-io.ts', 'result-file.ts', 'services.ts', 'agent-run.ts', 'fix-loop.ts', 'panel-wiring.ts', 'resident.ts', 'reuse.ts', 'run-control.ts', 'temp-clean.ts'];
   const present = readdirSync(hostAbs)
     .filter((file) => /\.tsx?$/.test(file))
     .sort();
