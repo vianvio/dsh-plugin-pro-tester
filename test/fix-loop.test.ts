@@ -9,7 +9,7 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { armFixLoop, MAX_FIX_NUDGES, nudgeText, onTurnStopping, onUserMessage, pendingFixItems } from '../src/pro-tester/domain/fix-loop.js';
+import { startFixWatch, MAX_FIX_NUDGES, nudgeText, onTurnStopping, onUserMessage, pendingFixItems } from '../src/pro-tester/domain/fix-loop.js';
 import { installFixLoop } from '../src/pro-tester/host/fix-loop.js';
 import { createRun, pushEvent, settleTask, startTask } from '../src/pro-tester/persistence/mutations.js';
 import { RunStore } from '../src/pro-tester/persistence/run-store.js';
@@ -39,7 +39,7 @@ test('判据：武装之前一律不拦；武装之后"还剩几条"按清单算
   const run = runWithChecklist();
   assert.equal(onTurnStopping(run, { aborted: false, at: 1 }).kind, 'stop', '没武装过：不拦');
 
-  run.fixLoop = armFixLoop({ at: 2 });
+  run.fixLoop = startFixWatch({ at: 2 });
   const pending = pendingFixItems(run);
   assert.deepEqual(pending.map((item) => item.id), ['f_a', 'f_b'], '已修复的不算待办');
   const decision = onTurnStopping(run, { aborted: false, at: 3 });
@@ -61,7 +61,7 @@ test('判据：武装之前一律不拦；武装之后"还剩几条"按清单算
 
 test('解除：用户中断（abort）只解除不催；用户又发消息解除（但"开始修复"自己那条不算）', () => {
   const run = runWithChecklist();
-  run.fixLoop = armFixLoop({ at: 2, ignoreMessageId: 'msg-fix' });
+  run.fixLoop = startFixWatch({ at: 2, ignoreMessageId: 'msg-fix' });
 
   const aborted = onTurnStopping(run, { aborted: true, at: 3 });
   assert.equal(aborted.kind, 'stop');
@@ -84,7 +84,7 @@ test('解除：用户中断（abort）只解除不催；用户又发消息解除
 
 test('上限：拦到第 N 次就关掉（每次催办都是一轮模型调用，不许无限顶着）', () => {
   const run = runWithChecklist();
-  run.fixLoop = { ...armFixLoop({ at: 1 }), nudges: MAX_FIX_NUDGES };
+  run.fixLoop = { ...startFixWatch({ at: 1 }), nudges: MAX_FIX_NUDGES };
   const decision = onTurnStopping(run, { aborted: false, at: 2 });
   assert.equal(decision.kind, 'stop');
   assert.match(decision.why, /到上限/);
@@ -99,11 +99,11 @@ test('催办正文：逐条点名（含位置与 id），超过 20 条不铺满'
 });
 
 test('宿主侧：只对**武装过的那一个会话**动手；别的会话、没武装的会话一律放行', async () => {
-  const armedStore = new RunStore(scratchPath(`fix-loop-armed-${Math.random().toString(36).slice(2)}.json`));
+  const watchingStore = new RunStore(scratchPath(`fix-loop-armed-${Math.random().toString(36).slice(2)}.json`));
   const otherStore = new RunStore(scratchPath(`fix-loop-other-${Math.random().toString(36).slice(2)}.json`));
-  const armed = runWithChecklist();
-  armed.fixLoop = armFixLoop({ at: 1, ignoreMessageId: 'm1' });
-  armedStore.set(armed);
+  const watching = runWithChecklist();
+  watching.fixLoop = startFixWatch({ at: 1, ignoreMessageId: 'm1' });
+  watchingStore.set(watching);
   const idle = runWithChecklist(); // 同样有待办，但**没武装**（用户自己正常聊天）
   otherStore.set(idle);
 
@@ -119,7 +119,7 @@ test('宿主侧：只对**武装过的那一个会话**动手；别的会话、�
 
   const { ctx, handlers } = fakeCtx();
   const installed = installFixLoop(ctx, {
-    storeFor: (sessionId) => (sessionId === 's-armed' ? armedStore : otherStore),
+    storeFor: (sessionId) => (sessionId === 's-watching' ? watchingStore : otherStore),
     agents: () => ({ get: (id: string) => agentFor(id) }),
     log: () => undefined,
     logWarn: () => undefined,
@@ -128,41 +128,41 @@ test('宿主侧：只对**武装过的那一个会话**动手；别的会话、�
   assert.equal(installed.registered, true);
 
   // ① 武装过的会话：结束这一轮时被拦下来催办
-  await handlers.get('agent/turn-stopping')!({ agent: agentFor('s-armed'), signal: new AbortController().signal });
+  await handlers.get('agent/turn-stopping')!({ agent: agentFor('s-watching'), signal: new AbortController().signal });
   assert.equal(steered.length, 1, '武装过的会话要被拦');
   assert.match(steered[0]!.text, /还有 2 条没有归宿/);
-  assert.equal(armedStore.current()!.fixLoop?.nudges, 1, '拦了几次要记在 run 上（面板看得见）');
-  assert.ok(armedStore.current()!.events.some((event) => event.message.includes('修复监督第 1 次拦截')));
+  assert.equal(watchingStore.current()!.fixLoop?.nudges, 1, '拦了几次要记在 run 上（面板看得见）');
+  assert.ok(watchingStore.current()!.events.some((event) => event.message.includes('修复监督第 1 次拦截')));
 
   // ② 没武装的会话（同一台宿主、同一个处理器）：不动
   await handlers.get('agent/turn-stopping')!({ agent: agentFor('s-plain'), signal: new AbortController().signal });
   assert.equal(steered.length, 1, '没点过「开始修复」的会话不许被动到');
 
   // ③ 用户在武装过的会话里又发消息 → 解除，之后再结束这一轮就不拦了
-  await handlers.get('agent/pre-step')!({ agent: agentFor('s-armed'), messages: [{ id: 'm2', role: 'user', source: { kind: 'user' } }] });
-  assert.equal(armedStore.current()!.fixLoop?.state, 'off');
-  assert.match(armedStore.current()!.fixLoop?.why ?? '', /用户又在同一个会话里发了消息/);
-  await handlers.get('agent/turn-stopping')!({ agent: agentFor('s-armed'), signal: new AbortController().signal });
+  await handlers.get('agent/pre-step')!({ agent: agentFor('s-watching'), messages: [{ id: 'm2', role: 'user', source: { kind: 'user' } }] });
+  assert.equal(watchingStore.current()!.fixLoop?.state, 'stopped');
+  assert.match(watchingStore.current()!.fixLoop?.why ?? '', /用户又在同一个会话里发了消息/);
+  await handlers.get('agent/turn-stopping')!({ agent: agentFor('s-watching'), signal: new AbortController().signal });
   assert.equal(steered.length, 1, '解除之后不许再拦');
 
   // ④ 「开始修复」自己那条消息不会把自己关掉（ignoreMessageId）
   const again = runWithChecklist();
-  again.fixLoop = armFixLoop({ at: 1, ignoreMessageId: 'm-fix' });
-  armedStore.set(again);
-  await handlers.get('agent/pre-step')!({ agent: agentFor('s-armed'), messages: [{ id: 'm-fix', role: 'user', source: { kind: 'user' } }] });
-  assert.equal(armedStore.current()!.fixLoop?.state, 'armed', '「开始修复」那条不算"用户又说话"');
+  again.fixLoop = startFixWatch({ at: 1, ignoreMessageId: 'm-fix' });
+  watchingStore.set(again);
+  await handlers.get('agent/pre-step')!({ agent: agentFor('s-watching'), messages: [{ id: 'm-fix', role: 'user', source: { kind: 'user' } }] });
+  assert.equal(watchingStore.current()!.fixLoop?.state, 'watching', '「开始修复」那条不算"用户又说话"');
 
   // ⑤ 用户中断：只解除，不催
-  await handlers.get('agent/turn-stopping')!({ agent: agentFor('s-armed'), signal: { aborted: true } as AbortSignal });
-  assert.equal(armedStore.current()!.fixLoop?.state, 'off');
-  assert.match(armedStore.current()!.fixLoop?.why ?? '', /用户中断/);
+  await handlers.get('agent/turn-stopping')!({ agent: agentFor('s-watching'), signal: { aborted: true } as AbortSignal });
+  assert.equal(watchingStore.current()!.fixLoop?.state, 'stopped');
+  assert.match(watchingStore.current()!.fixLoop?.why ?? '', /用户中断/);
   assert.equal(steered.length, 1, '中断的那一轮绝不再催');
 });
 
 test('宿主侧：开关关掉时什么都不做（设置页那个 fixLoop）', async () => {
   const store = new RunStore(scratchPath(`fix-loop-off-${Math.random().toString(36).slice(2)}.json`));
   const run = runWithChecklist();
-  run.fixLoop = armFixLoop({ at: 1 });
+  run.fixLoop = startFixWatch({ at: 1 });
   store.set(run);
   const steered: string[] = [];
   const { ctx, handlers } = fakeCtx();
@@ -182,16 +182,37 @@ test('面板那一行：进行中显示拦了几次/还剩几条；结束与关�
   const run = runWithChecklist();
   assert.equal(fixLoopLabel(run), undefined, '从来没开过监督：不显示这一行');
 
-  run.fixLoop = { ...armFixLoop({ at: 1 }), nudges: 3 };
-  const armed = fixLoopLabel(run) ?? '';
-  assert.match(armed, /进行中/);
-  assert.match(armed, /已拦 3 次/);
-  assert.match(armed, /还剩 2 条没归宿/);
-  assert.match(armed, /再发消息、或按停止，监督立刻关闭/, '要让用户知道怎么关掉它');
+  run.fixLoop = { ...startFixWatch({ at: 1 }), nudges: 3 };
+  const label = fixLoopLabel(run) ?? '';
+  assert.match(label, /进行中/);
+  assert.match(label, /已拦 3 次/);
+  assert.match(label, /还剩 2 条没归宿/);
+  assert.match(label, /再发消息、或按停止，监督立刻关闭/, '要让用户知道怎么关掉它');
 
-  run.fixLoop = { ...run.fixLoop, state: 'done', why: '所有条目都有归宿了：监督关闭' };
-  assert.match(fixLoopLabel(run) ?? '', /已结束：所有条目都有归宿了/);
+  run.fixLoop = { ...run.fixLoop, state: 'finished', why: '所有条目都有归宿了：监督关闭' };
+  assert.match(fixLoopLabel(run) ?? '', /已收尾：所有条目都有归宿了/);
 
-  run.fixLoop = { ...run.fixLoop, state: 'off', why: '用户又在同一个会话里发了消息：监督关闭（不再拦截）' };
-  assert.match(fixLoopLabel(run) ?? '', /已关闭：用户又在同一个会话里发了消息/);
+  run.fixLoop = { ...run.fixLoop, state: 'stopped', why: '用户又在同一个会话里发了消息：监督关闭（不再拦截）' };
+  assert.match(fixLoopLabel(run) ?? '', /已停止：用户又在同一个会话里发了消息/);
+});
+
+test('读盘正常化：只认 watching / finished / stopped，旧名字与坏形状一律当"没开监督"', async () => {
+  const { normalizeFixLoop } = await import('../src/pro-tester/domain/fix-loop.js');
+  assert.deepEqual(normalizeFixLoop({ state: 'watching', watchingSince: 9, nudges: 1, why: 'y', ignoreMessageId: 'm' }), {
+    state: 'watching',
+    watchingSince: 9,
+    nudges: 1,
+    why: 'y',
+    ignoreMessageId: 'm',
+  });
+  assert.equal(normalizeFixLoop({ state: 'finished', watchingSince: 1, nudges: 0, why: 'x' })?.state, 'finished');
+  assert.equal(normalizeFixLoop({ state: 'stopped', watchingSince: 1, nudges: 0, why: 'x' })?.state, 'stopped');
+  // 改名前的旧值不兼容（用户口径：不用兼容）——直接当没开监督，面板不显示那一行，也不会拦人。
+  assert.equal(normalizeFixLoop({ state: 'armed', watchingSince: 1, nudges: 0, why: 'x' }), undefined);
+  assert.equal(normalizeFixLoop({ state: 'done' }), undefined);
+  assert.equal(normalizeFixLoop({ state: 'off' }), undefined);
+  assert.equal(normalizeFixLoop({ state: '乱七八糟' }), undefined);
+  assert.equal(normalizeFixLoop({}), undefined, '缺 state 就是没有监督');
+  assert.equal(normalizeFixLoop('watching'), undefined);
+  assert.equal(normalizeFixLoop(null), undefined);
 });

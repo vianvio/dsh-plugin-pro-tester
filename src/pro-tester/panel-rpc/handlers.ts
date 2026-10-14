@@ -4,7 +4,7 @@
  * 每个端点只做一件事，返回**纯数据**：面板不做推导，宿主也不画界面。这样"面板说 A、报告说 B"
  * 没有发生的空间——两边读的是同一份 run。
  */
-import { armFixLoop } from '../domain/fix-loop.js';
+import { startFixWatch } from '../domain/fix-loop.js';
 import { dismissChecks, pushEvent } from '../persistence/mutations.js';
 import { readHandlers } from './read-handlers.js';
 import type { RunStore } from '../persistence/run-store.js';

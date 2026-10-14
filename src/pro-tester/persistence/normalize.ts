@@ -15,6 +15,7 @@
  *    （面板、报告、复制报告）都会原样转发。所以抹除放在**读进来这一步**，而不是指望每个出口各抹一次。
  */
 import { syncPhase } from '../domain/run.js';
+import { normalizeFixLoop } from '../domain/fix-loop.js';
 import { normalizeCase } from '../domain/case.js';
 import { redactSecrets } from '../domain/redact.js';
 import { normalizePlanItem } from '../domain/plan.js';
@@ -118,6 +119,7 @@ export function normalizeRun(input: unknown): Run {
 
   const run = input as unknown as Run;
   const scope = isRecord(input.scope) ? input.scope : {};
+  const fixLoop = normalizeFixLoop(input.fixLoop);
   const checklist = isRecord(input.checklist) ? input.checklist : undefined;
   const results = checklist && isRecord(checklist.results) ? checklist.results : undefined;
   // 规整时丢掉的那些（状态认不出来）：键值对留下能认的，丢掉的在时间线上写清是哪几条。
@@ -147,6 +149,7 @@ export function normalizeRun(input: unknown): Run {
       e2e: arrayOf<unknown>(isRecord(input.plan) ? input.plan.e2e : undefined, 'plan.e2e').map((item, index) => normalizePlanItem(item, `e2e_${index}`)),
     },
     events: withDroppedVerdicts(arrayOf<RunEvent>(input.events, 'events'), dropped),
+    ...(fixLoop ? { fixLoop } : {}),
     ...(checklist
       ? {
           checklist: {

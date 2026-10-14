@@ -9,7 +9,7 @@
  * 没人开始做的事。`messageId` 一并记下：「开始修复」那条消息故意是 `source.kind: 'user'`，
  * 不记住它，点完的第一条"用户消息"就会把监督关掉（见 `domain/fix-loop.ts` 的 `ignoreMessageId`）。
  */
-import { armFixLoop } from '../domain/fix-loop.js';
+import { startFixWatch } from '../domain/fix-loop.js';
 import { fixRequestText } from '../domain/fix-request.js';
 import { fixTargets } from '../domain/checklist.js';
 import { pushEvent } from '../persistence/mutations.js';
@@ -46,7 +46,7 @@ export const fixHandlers: Record<'pro-tester/fix' | 'pro-tester/clear', PanelHan
     // **武装修复监督**（用户口径：只有点了「开始修复」才拦；中断/继续发消息立刻解除；只针对这个会话）。
     // 放在投递成功之后：投都没投出去就武装，只会去催一件没人开始做的事。
     await store.mutate((latest) => {
-      latest.fixLoop = armFixLoop({ at: Date.now(), ...(injected.messageId ? { ignoreMessageId: injected.messageId } : {}) });
+      latest.fixLoop = startFixWatch({ at: Date.now(), ...(injected.messageId ? { ignoreMessageId: injected.messageId } : {}) });
       pushEvent(latest, 'note', `修复监督已开启（${items.length} 条要处理）：这一轮每条都要有归宿，写回用 tester_resolve；你在这个会话里再发消息或中断，监督立刻关闭。`);
     });
     const obsolete = items.filter((item) => item.status === 'obsolete').length;

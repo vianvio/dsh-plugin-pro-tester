@@ -9,7 +9,7 @@
  *
  * 所以这份状态机有三条硬约束，全部编码在下面：
  *
- * 1. **只有武装过才拦**（`armFixLoop` 只在「开始修复」成功投递之后调用；没武装的 run 一律 `stop`）；
+ * 1. **只有武装过才拦**（`startFixWatch` 只在「开始修复」成功投递之后调用；没武装的 run 一律 `stop`）；
  * 2. **任何"用户又说话了"的迹象立刻解除**（`onUserMessage`）——包括用户在同一个会话里继续发消息、
  *    以及中断（`onTurnStopping` 收到 `aborted`）；
  * 3. **按 run 隔离**（状态挂在 run 上，run 按会话分文件）——别的会话碰不到。
@@ -29,9 +29,9 @@ import type { Run } from './types.js';
 
 /** 修复监督的状态（判据见 `domain/fix-loop.ts`）。 */
 export interface FixLoopState {
-  state: 'armed' | 'done' | 'off';
+  state: 'watching' | 'finished' | 'stopped';
   /** 武装时刻（用户点「开始修复」的时刻）。 */
-  armedAt: number;
+  watchingSince: number;
   /** 已经拦了几次（每次 steer 算一次；到上限就关，避免顶着用户一直跑）。 */
   nudges: number;
   /** 为什么关的/现在什么状态（面板上直接显示这句话）。 */
@@ -57,10 +57,10 @@ export interface FixLoopState {
 export const MAX_FIX_NUDGES = 20;
 
 /** 武装（用户点了「开始修复」，且那条消息已经投出去）。`ignoreMessageId` 是刚投的那条。 */
-export function armFixLoop(input: { at: number; ignoreMessageId?: string }): FixLoopState {
+export function startFixWatch(input: { at: number; ignoreMessageId?: string }): FixLoopState {
   return {
-    state: 'armed',
-    armedAt: input.at,
+    state: 'watching',
+    watchingSince: input.at,
     nudges: 0,
     why: '用户点了「开始修复」：这一轮每条问题都要有归宿（修掉 / 写回结论）',
     ...(input.ignoreMessageId ? { ignoreMessageId: input.ignoreMessageId } : {}),
@@ -68,14 +68,14 @@ export function armFixLoop(input: { at: number; ignoreMessageId?: string }): Fix
 }
 
 /** 关掉（并说清为什么）。已经关掉的保持原文案，不被后来的事件覆盖。 */
-export function disarmFixLoop(current: FixLoopState | undefined, why: string, state: 'done' | 'off' = 'off'): FixLoopState {
-  if (!current || current.state !== 'armed') return current ?? { state: 'off', armedAt: 0, nudges: 0, why };
+export function stopFixWatch(current: FixLoopState | undefined, why: string, state: 'finished' | 'stopped' = 'stopped'): FixLoopState {
+  if (!current || current.state !== 'watching') return current ?? { state: 'stopped', watchingSince: 0, nudges: 0, why };
   return { ...current, state, why };
 }
 
 /** 这份 run 现在该不该被拦（没武装过一律不拦）。 */
-export function fixLoopArmed(run: Run): boolean {
-  return run.fixLoop?.state === 'armed';
+export function watchingFixLoop(run: Run): boolean {
+  return run.fixLoop?.state === 'watching';
 }
 
 /** 还没归宿的条目（判据复用清单那一份：待检查 / 仍未修复 / 场景已变）。 */
@@ -98,7 +98,7 @@ export type FixLoopDecision =
  * 再看上限。反过来写就会出现"用户停了、我们还在催"这种事。
  */
 export function onTurnStopping(run: Run, input: { aborted: boolean; at: number }): FixLoopDecision {
-  if (!fixLoopArmed(run)) return { kind: 'stop', why: '这次修复没有开监督（没点过「开始修复」）' };
+  if (!watchingFixLoop(run)) return { kind: 'stop', why: '这次修复没有开监督（没点过「开始修复」）' };
   if (input.aborted) return { kind: 'stop', why: '用户中断了这一轮：监督关闭' };
 
   const pending = pendingFixItems(run);
@@ -150,7 +150,7 @@ export function nudgeText(pending: { id: string; title: string; where?: string }
  * `source.kind: 'pro-tester-fix-loop'`，天然不在此列。
  */
 export function onUserMessage(run: Run, message: { id?: string; role?: string; source?: { kind?: string } }): FixLoopDecision {
-  if (!fixLoopArmed(run)) return { kind: 'stop', why: '这次修复没有开监督' };
+  if (!watchingFixLoop(run)) return { kind: 'stop', why: '这次修复没有开监督' };
   if (message.source?.kind !== 'user') return { kind: 'stop', why: '不是用户消息（我们自己的催办/系统注入）' };
   if (run.fixLoop?.ignoreMessageId && message.id === run.fixLoop.ignoreMessageId) {
     return { kind: 'stop', why: '这是「开始修复」自己投进去的那条，不算用户又说话' };
@@ -167,8 +167,30 @@ export function onUserMessage(run: Run, message: { id?: string; role?: string; s
 export function fixLoopLabel(run: Run): string | undefined {
   const loop = run.fixLoop;
   if (!loop) return undefined;
-  if (loop.state === 'armed') {
+  if (loop.state === 'watching') {
     return `修复监督进行中：已拦 ${loop.nudges} 次，还剩 ${pendingFixItems(run).length} 条没归宿（每条要么修掉，要么用 tester_resolve 写回"不修 / 需人工确认"）。你在本会话里再发消息、或按停止，监督立刻关闭。`;
   }
-  return `修复监督${loop.state === 'done' ? '已结束' : '已关闭'}：${loop.why}`;
+  return `修复监督${loop.state === 'finished' ? '已收尾' : '已停止'}：${loop.why}`;
+}
+
+/**
+ * 读盘时的正常化：**只认这三个值**，别的一律当作"没开监督"。
+ *
+ * 为什么不去兼容改名前的 `armed / done / off`（用户口径：不用兼容）：这套状态的名字换过一次
+ * （`armed` 是"军械"味，说不清它在干什么），而**旧状态本身也没有保留价值**——一份停了几天的 run
+ * 上写着"正在盯"只会让人以为它还在工作。认不出来的值就当作没开监督：面板不显示那一行，也不会拦人。
+ */
+export function normalizeFixLoop(raw: unknown): FixLoopState | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const value = raw as Record<string, unknown>;
+  const state = value.state;
+  if (state !== 'watching' && state !== 'finished' && state !== 'stopped') return undefined;
+  return {
+    state,
+    watchingSince: typeof value.watchingSince === 'number' ? value.watchingSince : 0,
+    nudges: typeof value.nudges === 'number' ? value.nudges : 0,
+    why: typeof value.why === 'string' ? value.why : '',
+    ...(typeof value.ignoreMessageId === 'string' ? { ignoreMessageId: value.ignoreMessageId } : {}),
+    ...(typeof value.lastNudgeAt === 'number' ? { lastNudgeAt: value.lastNudgeAt } : {}),
+  };
 }

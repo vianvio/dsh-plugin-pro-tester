@@ -140,7 +140,7 @@ export function ChecklistActions({ fixIds, verifyIds, fixedIds, sessionId, run, 
       <HelpTip defaultOpen={initialHelp}>{help}</HelpTip>
     </div>
     {loopLabel ? (
-      <div style={{ color: run?.fixLoop?.state === 'armed' ? '#e8a33d' : '#9aa0a6', marginTop: 6 }}>{loopLabel}</div>
+      <div style={{ color: run?.fixLoop?.state === 'watching' ? '#e8a33d' : '#9aa0a6', marginTop: 6 }}>{loopLabel}</div>
     ) : null}
     </div>
   );
