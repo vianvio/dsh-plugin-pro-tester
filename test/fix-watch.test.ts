@@ -128,12 +128,27 @@ test('读不到状态时**如实显示**（不许静默什么都不显示）—�
   // 真教训：用户在 fate-python 会话点了「开始修复」，状态栏什么都没出现——他那次点击发生在重启之前
   // （旧宿主半没有 /watch 端点），而芯片当时对读失败是**静默**的，界面看起来一切正常。
   const html = renderToStaticMarkup(
-    createElement(FixWatchItem, { call: async () => null, initial: null, initialBroken: '宿主半没有上线（Unknown endpoint）' } as never),
+    createElement(FixWatchItem, { call: async () => null, initial: null, initialBroken: '宿主半没有上线（Unknown endpoint）', initialSeenFix: true } as never),
   );
-  assert.match(html, /修复进度读不到/, '读失败要说出来');
+  assert.match(html, /修复进度读不到/, '**见过修复之后**读失败要说出来');
   assert.match(html, /宿主半没重启/, '并且点出最可能的原因');
   assert.match(html, /Unknown endpoint/, '原因挂在 title 上（排查时看得到原话）');
 
-  // 正常"没有修复"仍然不占位
+  // 正常"没有修复"仍然不占位；**没见过修复**时读失败也不占位（那不是故障）
   assert.equal(renderToStaticMarkup(createElement(FixWatchItem, { call: async () => null, initial: null } as never)), '');
+  assert.equal(
+    renderToStaticMarkup(createElement(FixWatchItem, { call: async () => null, initial: null, initialBroken: '宿主半没有上线' } as never)),
+    '',
+    '还没点过「开始修复」：读不到不是故障，不显示',
+  );
+});
+
+test('还没开始修复时，读不到**不是**故障：不显示那一段红字（真踩过：容器上线时挂了一段永久的红字）', async () => {
+  const { segmentOf } = await import('../src/pro-tester/panel/watch-segment.js');
+  // 没见过修复 + 读失败 → 什么都不显示
+  assert.equal(segmentOf(null, '宿主半没有上线', false), undefined);
+  // 见过修复之后读失败 → 如实显示（"宿主半没重启"不能伪装成"没有修复"）
+  const broken = segmentOf(null, '宿主半没有上线', true) as { label: string; tone: string } | undefined;
+  assert.equal(broken?.label, '修复进度读不到');
+  assert.equal(broken?.tone, 'fail');
 });

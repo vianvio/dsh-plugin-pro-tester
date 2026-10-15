@@ -39,15 +39,19 @@ const STATE_TEXT: Record<WatchSummary['state'], string> = { watching: '修复中
 /**
  * `initial` 只给**测试与预取**用：SSR 不跑 effect，没它就只能渲染出"还没有状态"那一帧（与设置表单同一种做法）。
  */
-export function FixWatchItem({ call, initial, initialBroken }: { call: Call; initial?: WatchSummary | null; initialBroken?: string }) {
+export function FixWatchItem({ call, initial, initialBroken, initialSeenFix }: { call: Call; initial?: WatchSummary | null; initialBroken?: string; initialSeenFix?: boolean }) {
   const [summary, setSummary] = useState<WatchSummary | null>(initial ?? null);
   const [open, setOpen] = useState(false);
-  /** 读不到状态时的原因（**不许静默**：见文件头"读不到要说出来"）。`initialBroken` 与 `initial` 同理，只给测试用。 */
+  /** 读不到状态时的原因（**不许静默**：见文件头"读不到要说出来"）。`initial*` 三个只给测试用。 */
   const [broken, setBroken] = useState(initialBroken ?? '');
+  /** 见过修复才把"读不到"当故障：还没开始修复时，读不到不是问题（否则会挂一段红字在那儿）。 */
+  const [seenFix, setSeenFix] = useState(initialSeenFix ?? initial != null);
 
   const refresh = useCallback(async () => {
     try {
-      setSummary((await call('pro-tester/watch')) as WatchSummary | null);
+      const next = (await call('pro-tester/watch')) as WatchSummary | null;
+      setSummary(next);
+      if (next) setSeenFix(true);
       setBroken('');
     } catch (failure) {
       // **不许静默**（真教训：宿主半没重启时端点不认，芯片什么都不显示——用户以为"没生效"，
@@ -62,8 +66,9 @@ export function FixWatchItem({ call, initial, initialBroken }: { call: Call; ini
     return () => clearInterval(timer);
   }, [refresh]);
 
-  // 读不到状态：**说出来**（而不是什么都不显示）——最常见的原因是宿主半没重启，端点还不认。
-  if (broken && !summary) {
+  // 读不到状态**且见过修复**：说出来（最常见的原因是宿主半没重启，端点还不认）；
+  // 没见过修复（还没点过「开始修复」）就什么都不显示——那不是故障。
+  if (broken && !summary && seenFix) {
     return (
       <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#e5534b' }} title={broken}>
         <span style={{ width: 7, height: 7, borderRadius: 99, background: '#e5534b', display: 'inline-block' }} />

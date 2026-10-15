@@ -52,9 +52,12 @@ export interface WatchSegmentItem {
  *
  * 口径是"修复"不是"监督"：用户只需要知道**修复开始了 / 完成了**。
  */
-export function segmentOf(summary: WatchSummary | null, broken = ''): WatchSegmentItem | undefined {
-  // 读不到宿主状态：**如实显示**（"宿主半没重启"不能伪装成"没有修复"——真踩过）。
-  if (broken && !summary) return { ...BROKEN_SEGMENT, status: broken.slice(0, 40) };
+export function segmentOf(summary: WatchSummary | null, broken = '', seenFix = false): WatchSegmentItem | undefined {
+  if (broken && !summary) {
+    // 读不到宿主状态**且这次会话里确实见过修复**才说——否则"还没开始修复"会被显示成故障
+    //（真踩过：容器上线时第一次读还没回来，`?? BROKEN_SEGMENT` 就把一段红字永久挂上了）。
+    return seenFix ? { ...BROKEN_SEGMENT, status: broken.slice(0, 40) } : undefined;
+  }
   if (!summary) return undefined;
   if (summary.state === 'watching') {
     return { id: 'pro-tester-fix', order: 30, align: 'start', label: '修复中', status: `剩 ${summary.pending}/${summary.total}`, tone: 'running', dot: true };
@@ -66,7 +69,9 @@ export function segmentOf(summary: WatchSummary | null, broken = ''): WatchSegme
   return { id: 'pro-tester-fix', order: 30, align: 'start', label: '修复已停', status: why, tone: 'idle', dot: true };
 }
 
-/** 读不到宿主状态时的段：**如实显示**（"宿主半没重启"不能伪装成"没有修复"）。 */
+/**
+ * 读不到宿主状态时的段（只在**见过修复**之后才用得上：没有修复就没有"进度"可读不到）。
+ */
 export const BROKEN_SEGMENT: WatchSegmentItem = {
   id: 'pro-tester-fix',
   order: 30,
