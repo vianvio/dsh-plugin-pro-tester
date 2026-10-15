@@ -1,0 +1,24 @@
+/** 把 profile 里那份**真容器**（dsh-plugin-status-bar 客户端半）在 Node 里装起来，拿它的注册面与组件。 */
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+const PATH = '/Users/vian/.dsh/profiles/desktop/node_modules/dsh-plugin-status-bar/client.js';
+let captured;
+globalThis.window = { __ModuleLoader__: { load: (entry) => { captured = entry.factory(require); } } };
+const src = readFileSync(PATH, 'utf8');
+new Function('window', 'require', src)(globalThis.window, require);
+console.log('loaded id:', captured.name, '| exports:', Object.keys(captured).join(','));
+const ctx = { effect: () => {}, provide: () => {}, slots: { inject: (_n, cb) => cb(), register: (meta, comp) => { ctx.comp = comp; return () => {}; } } };
+captured.apply(ctx);
+console.log('comp?', typeof ctx.comp, '| bar?', typeof captured.getStatusBar());
+const bar = captured.getStatusBar();
+console.log('list len', bar.list().length, '| revision', bar.revision());
+const dispose = bar.register({ id: 'probe', order: 30, align: 'start', label: '修复中', status: '剩 2/3', tone: 'running', dot: true });
+console.log('after register:', JSON.stringify(bar.list()));
+console.log('update ->', bar.update('probe', { status: '剩 1/3' }));
+console.log('unknown update ->', bar.update('nope', { status: 'x' }));
+const { renderToStaticMarkup } = require('react-dom/server');
+const React = require('react');
+console.log('HTML:', renderToStaticMarkup(React.createElement(ctx.comp, { bar, barLabel: '状态条' })));
+dispose();
+console.log('after dispose:', bar.list().length);

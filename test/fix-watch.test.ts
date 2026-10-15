@@ -152,3 +152,29 @@ test('还没开始修复时，读不到**不是**故障：不显示那一段红�
   assert.equal(broken?.label, '修复进度读不到');
   assert.equal(broken?.tone, 'fail');
 });
+
+test('带会话 id 才有 run：不带就落进 __no-session__ 桶，永远回 null（真 bug 的现场）', async () => {
+  // 真 bug（2026-10-16）：状态栏那条路调 `pro-tester/watch` 没带 sessionId，宿主 `stores.for(undefined)`
+  // 落到 `__no-session__` 桶——那里永远没有 run，于是永远回 null、段永远不画（面板一直正常，
+  // 因为它每个请求都显式带 sessionId）。这条测试把"按会话取 run"这件事钉在端点这一层。
+  const { RunStores } = await import('../src/pro-tester/persistence/stores.js');
+  const stores = new RunStores({ log: () => undefined });
+  const armed = runWith(startFixWatch({ at: 1 }));
+  const store = stores.for('session-1');
+  store.set(armed);
+
+  const deps = {
+    storeFor: (sessionId?: string) => stores.for(sessionId),
+    subagents: undefined,
+    resolveParent: () => fakeParent(),
+    webRecipe: testWebRecipe,
+    log: () => undefined,
+    logWarn: () => undefined,
+  } as never;
+
+  const withSession = await watchHandlers['pro-tester/watch']!({ sessionId: 'session-1' } as never, deps);
+  assert.equal(withSession?.state, 'watching', '带上会话 id：读得到那一份 run');
+
+  const withoutSession = await watchHandlers['pro-tester/watch']!({} as never, deps);
+  assert.equal(withoutSession, null, '不带会话 id：落到 __no-session__ 桶 → null（段不会画）');
+});

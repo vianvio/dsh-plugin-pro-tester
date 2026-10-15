@@ -111,16 +111,30 @@ export function apply(ctx: any) {
    * **修复进度**：优先注册成状态条容器（`dsh-plugin-status-bar`）里的一个**段**；容器不在时退回
    * 自己的芯片（`conversation.input.dock`）。两条路的取舍与时序写在 `panel/watch-wire.tsx` 的文件头。
    */
+  /**
+   * 状态栏那条路的 `call`：**必须带上当前会话 id**。
+   *
+   * 真 bug（2026-10-16）：芯片与段原来调 `call('pro-tester/watch')` **不带 sessionId**，而宿主是
+   * `stores.for(textOf(body,'sessionId'))`——不带就落到 `__no-session__` 那个桶，那里永远没有 run，
+   * 于是永远回 `null`、段永远不画（面板一直正常，因为它的每个请求都显式带了 sessionId）。
+   * 会话可以随时切换，所以每次现取（轮询每 5 秒跑一次，自然跟着切）。
+   */
+  const watchCall: Call = (endpoint, payload = {}) => {
+    const { id } = currentSession();
+    return call(endpoint, { ...(id ? { sessionId: id } : {}), ...(payload as Record<string, unknown>) });
+  };
+
   const watch = wireWatch({
     ctx,
-    call,
+    call: watchCall,
     registerFallback: () => {
       let dispose: (() => void) | undefined;
       ctx.slots.inject('conversation.input.dock', () => {
         dispose = ctx.slots.register(
-          { name: 'conversation.input.dock', id: 'pro-tester-watch', order: 20, inject: () => ({ call }) },
-          function ProTesterWatch({ call: watchCall }: { call: Call }) {
-            return <FixWatchItem call={watchCall} />;
+          { name: 'conversation.input.dock', id: 'pro-tester-watch', order: 20, inject: () => ({ call: watchCall }) },
+          function ProTesterWatch({ call: fallbackCall }: { call: Call }) {
+            // 兜底芯片同样要带会话 id（见上面 `watchCall` 的说明）。
+            return <FixWatchItem call={fallbackCall} />;
           },
         );
       });
