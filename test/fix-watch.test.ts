@@ -172,7 +172,7 @@ test('带会话 id 才有 run：不带就落进 __no-session__ 桶，永远回 n
     logWarn: () => undefined,
   } as never;
 
-  const withSession = await watchHandlers['pro-tester/watch']!({ sessionId: 'session-1' } as never, deps);
+  const withSession = (await watchHandlers['pro-tester/watch']!({ sessionId: 'session-1' } as never, deps)) as { state: string } | null;
   assert.equal(withSession?.state, 'watching', '带上会话 id：读得到那一份 run');
 
   const withoutSession = await watchHandlers['pro-tester/watch']!({} as never, deps);

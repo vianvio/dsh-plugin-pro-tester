@@ -50,7 +50,9 @@ export type FixLoopStopReason = (typeof FIX_LOOP_STOP_REASONS)[number];
  * | `all-resolved` | 清单里每条都有归宿了（正常收尾）|
  */
 export const STOP_REASON_LABEL: Record<FixLoopStopReason, string> = {
-  'user-message': '修复已暂停（你在会话里发了消息）',
+  // 这三条**是用户定的文案**（2026-10-15 给的标准），照抄，不要再"顺手改得更通顺"：
+  // 曾经被改成"修复已暂停（你在会话里发了消息）"，用户当场问"之前我给过文案标准，为什么没改"。
+  'user-message': '会话收到新消息',
   interrupted: '修复被中断',
   'all-resolved': '修复完成',
 };

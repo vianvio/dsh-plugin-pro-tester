@@ -216,7 +216,7 @@ test('面板那一行：进行中显示拦了几次/还剩几条；结束与关�
   assert.match(fixLoopLabel(run) ?? '', /修复完成/, '界面显示人话标签，不显示代码');
 
   run.fixLoop = { ...run.fixLoop, state: 'stopped', stopReason: 'user-message', note: '用户又在同一个会话里发了消息：监督关闭（不再拦截）' };
-  assert.match(fixLoopLabel(run) ?? '', /修复已停：修复已暂停（你在会话里发了消息）/);
+  assert.match(fixLoopLabel(run) ?? '', /修复已停：会话收到新消息/, '文案是用户定的：会话收到新消息');
 });
 
 test('读盘正常化：只认 watching / finished / stopped，旧名字与坏形状一律当"没开监督"', async () => {

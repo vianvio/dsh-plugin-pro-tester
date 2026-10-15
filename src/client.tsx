@@ -101,7 +101,7 @@ export function apply(ctx: any) {
         id: 'pro-tester',
         order: 30,
         label: () => '测试专家',
-        inject: () => ({ call, session: currentSession }),
+        inject: () => ({ call: sessionCall, session: currentSession }),
       },
       ProTesterView,
     ),
@@ -112,28 +112,33 @@ export function apply(ctx: any) {
    * 自己的芯片（`conversation.input.dock`）。两条路的取舍与时序写在 `panel/watch-wire.tsx` 的文件头。
    */
   /**
-   * 状态栏那条路的 `call`：**必须带上当前会话 id**。
+   * **唯一一个注入会话 id 的地方**：客户端里所有按会话取数的请求都走它。
    *
-   * 真 bug（2026-10-16）：芯片与段原来调 `call('pro-tester/watch')` **不带 sessionId**，而宿主是
+   * 真 bug（2026-10-16）：状态栏那段调 `call('pro-tester/watch')` **不带 sessionId**，而宿主是
    * `stores.for(textOf(body,'sessionId'))`——不带就落到 `__no-session__` 那个桶，那里永远没有 run，
    * 于是永远回 `null`、段永远不画（面板一直正常，因为它的每个请求都显式带了 sessionId）。
-   * 会话可以随时切换，所以每次现取（轮询每 5 秒跑一次，自然跟着切）。
+   *
+   * 当时的修法是"给状态栏那条路补上 sessionId"——那只修了一半：面板那条路仍然是**每个 hook 各自
+   * 记得带**，谁忘了就是同一个 bug 的第二份（端到端那条守卫测试当场就抓出了这一处）。
+   * 所以现在**只留一个注入点**：面板视图、状态栏段、兜底芯片拿到的都是这个 `call`，
+   * 调用方给的值优先（显式指定会话仍然有效），没给就补当前会话。
+   * 会话随时可切，所以每次现取（轮询 5 秒一轮，自然跟着切）。
    */
-  const watchCall: Call = (endpoint, payload = {}) => {
+  const sessionCall: Call = (endpoint, payload = {}) => {
     const { id } = currentSession();
     return call(endpoint, { ...(id ? { sessionId: id } : {}), ...(payload as Record<string, unknown>) });
   };
 
   const watch = wireWatch({
     ctx,
-    call: watchCall,
+    call: sessionCall,
     registerFallback: () => {
       let dispose: (() => void) | undefined;
       ctx.slots.inject('conversation.input.dock', () => {
         dispose = ctx.slots.register(
-          { name: 'conversation.input.dock', id: 'pro-tester-watch', order: 20, inject: () => ({ call: watchCall }) },
+          { name: 'conversation.input.dock', id: 'pro-tester-watch', order: 20, inject: () => ({ call: sessionCall }) },
           function ProTesterWatch({ call: fallbackCall }: { call: Call }) {
-            // 兜底芯片同样要带会话 id（见上面 `watchCall` 的说明）。
+            // 兜底芯片同样走那个注入点（见上面 `sessionCall` 的说明）。
             return <FixWatchItem call={fallbackCall} />;
           },
         );
@@ -157,7 +162,7 @@ export function apply(ctx: any) {
         id: 'pro-tester',
         order: 17,
         label: () => '测试专家',
-        inject: () => ({ call, session: currentSession }),
+        inject: () => ({ call: sessionCall, session: currentSession }),
       },
       function ProTesterSettings({ call: settingsCall }: { call: Call }) {
         return <SettingsForm call={settingsCall} />;
