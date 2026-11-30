@@ -165,15 +165,19 @@ npm run install:profile
 
 ### 面板预览
 
-> 以下截图均由 `npm run screenshots` 在临时仓库中真实执行采集、复现、修复、复核与用例运行后，通过真实 React 组件与无头 Chrome 渲染生成。
+> 以下截图均由 `npm run screenshots` 在临时仓库中真实执行采集、复现、修复、复核与用例运行后，通过最新 v0.3.0 真实 React 组件与无头 Chrome 渲染生成。
 
-| 新建测试（两步向导） | 运行过程与时间线 |
+| 新建测试（三合一统一入口） | 分析方向（按组覆盖与一键补跑） |
 | --- | --- |
-| ![新建测试](docs/assets/panel-new.png) | ![过程与探针](docs/assets/panel-process.png) |
+| ![新建测试](docs/assets/panel-new.png) | ![分析方向](docs/assets/panel-directions.png) |
 
-| 发现清单与筛选操作 | 展开可执行用例并真跑 |
+| 发现清单（四行筛选与人工裁决） | 展开可执行用例并真跑 |
 | --- | --- |
 | ![发现页签](docs/assets/panel-findings.png) | ![展开可执行用例](docs/assets/panel-case.png) |
+
+| 场景与套件基线抽屉（覆盖率门禁） | 执行时间线与展开详情 |
+| --- | --- |
+| ![场景与套件基线](docs/assets/panel-baseline.png) | ![执行时间线](docs/assets/panel-process.png) |
 
 <details>
 <summary>查看更多：全局说明弹窗</summary>
