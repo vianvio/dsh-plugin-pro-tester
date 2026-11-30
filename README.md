@@ -8,6 +8,10 @@
 
 它不是让模型读完代码凭感觉猜测“这里可能有 bug”，而是先由宿主采集客观代码事实、再按专业分析方向**并行派发子代理探针实际运行验证**，以真实命令与输出作为唯一证据分级依据，并串联**可执行用例验证 → 人工裁决 → 逐条修复监督 → 自动分批复核 → 测试套件长期治理**的完整闭环。
 
+> **English Summary**: An evidence-first SDET & test-suite governance plugin for **DeepSeek Harness (DSH)**. Instead of guessing bugs from static reading, it collects objective codebase facts, dispatches parallel subagent probes across **14 specialized strategies** (11 code/behavior audit + 3 test-suite governance), grades findings strictly by executed command outputs (`verified` vs `static`), runs attached proof test cases on demand, supervises item-by-item fixing (`fixLoop`), verifies fixes in auto-chained batches, and enforces E2E (≥70%) / total (≥85%) coverage baselines.
+>
+> **Quick Install (Ask your DSH Agent)**: `Install and enable the npm plugin dsh-plugin-pro-tester` (or CLI: `dsh plugin --profile web add dsh-plugin-pro-tester` / `--profile desktop`). No `postinstall` scripts; all state stays local in `~/.agent-mesh/pro-tester/`.
+
 ---
 
 ## 核心理念：以跑过的证据为准
@@ -40,15 +44,29 @@
 - **DSH**：`@deepseek-ai/dsh-*` `0.1.5-rc.2` 或 `>= 0.2.0-rc.1 < 0.3.0-0`（已适配 `0.2.1`），React 18–19
 - **可选同伴插件**：`dsh-plugin-status-bar`（用于在对话输入框状态条显示修复进度段；未安装时自动回退为输入框 dock 芯片，不影响核心功能）
 
-### 方式一：通过 DSH CLI 从 npm 安装（推荐）
+### 方式一：一句话让 DSH Agent 安装（最省事）
+
+直接复制下面这句话发给你的 DSH 对话即可：
+
+```text
+帮我安装并启用 npm 插件 dsh-plugin-pro-tester
+```
+
+或在已安装的 **`dsh-market`** / **`1024 Store`** 插件市场中搜索 `dsh-plugin-pro-tester` 一键安装。
+
+### 方式二：通过 DSH CLI 从 npm 安装
 
 ```bash
+# 桌面端 profile
 dsh plugin --profile desktop add dsh-plugin-pro-tester
+
+# Web 端 profile（注意：桌面端与 dsh web 使用两套独立 profile）
+dsh plugin --profile web add dsh-plugin-pro-tester
 ```
 
 > 安装完成后请**重启 DSH**，使宿主半新注册的工具、Skill 与 RPC 端点生效。若界面未出现「测试专家」Tab，请检查目标 profile 的 `package.json` 中 `dsh.profile.bundles` 是否包含 `"dsh-plugin-pro-tester"`。
 
-### 方式二：离线安装包（跨平台免 npm）
+### 方式三：离线安装包（跨平台免 npm）
 
 适合分发给未配置 `dsh` CLI 或无外网环境的同事：
 
@@ -66,7 +84,7 @@ node install.mjs --dry-run                    # 预演安装步骤，不写磁�
 
 安装器纯 Node.js 实现（零外部依赖，支持 macOS / Linux / Windows），会自动备份 `package.json`、解包并补全 `dsh.profile.bundles`，执行后**重启 DSH** 即可。
 
-### 方式三：本地源码开发安装
+### 方式四：本地源码开发安装
 
 ```bash
 pnpm install
@@ -74,6 +92,13 @@ npm run install:profile
 ```
 
 随后重启 DSH 即可加载最新构建产物（客户端半支持 HMR 热更新，宿主半改动需重启；未重启时面板顶部会自动提示「宿主半是旧代码」）。
+
+### 权限与数据隐私说明
+
+- **无安装期脚本**：不含 `postinstall` 钩子，不触发安装拦截警告。
+- **本地存储与只读采集**：运行状态仅保存在本机 `~/.agent-mesh/pro-tester/`（按会话隔离）；git 检查仅执行只读子命令（`rev-parse` / `status` / `branch` / `log` / `diff` / `check-ignore`）。
+- **无未鉴权独立 HTTP 端口**：面板通信全部通过 DSH 官方 `@deepseek-ai/dsh-client-connection` RPC 通道（`/pro-tester`），不暴露绕过宿主鉴权的外部 HTTP 路由。
+- **联网核对严格可选**：不内置 API Key，仅在用户主动配置 `ALIYUN_IQS_API_KEY` 或 `iqs.key` 时发送纯技术查询词，不外传任何仓库源码。
 
 ---
 
