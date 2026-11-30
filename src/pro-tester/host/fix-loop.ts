@@ -30,6 +30,7 @@ export function installFixLoop(ctx: Context, deps: FixLoopDeps): { registered: b
   const on = (ctx as unknown as { on?: (event: string, handler: (payload: never, next?: () => unknown) => unknown) => void }).on;
   if (typeof on !== 'function') return { registered: false, reason: '这个宿主版本没有中间件事件（ctx.on）——修复监督装不上' };
 
+  const safeWarn = (message: string, data?: Record<string, unknown>) => { try { deps.logWarn(message, data ?? {}); } catch { /* 日志口故障不许拖垮事件链 */ } };
   // ① 该结束时拦一手：只有武装过的那个会话会被 steer。
   on.call(ctx, 'agent/turn-stopping', async (payload: { agent?: AgentLike; turn?: unknown; signal?: AbortSignal }) => {
     if (!deps.enabled()) return;
@@ -72,7 +73,8 @@ export function installFixLoop(ctx: Context, deps: FixLoopDeps): { registered: b
       };
       pushEvent(current, 'note', `修复监督第 ${attempt} 次拦截：还有 ${decision.pending} 条没有归宿`, { pending: decision.pending, attempt });
     });
-    steerAgent(agent, decision.text, NUDGE_SOURCE, deps.logWarn);
+    deps.log('修复监督：催办下一条', { sessionId, attempt, pending: decision.pending });
+    steerAgent(agent, decision.text, NUDGE_SOURCE, safeWarn);
   });
 
   // ② 用户一说话就解除（含"中断之后在同一个会话继续发消息"）。
@@ -82,15 +84,11 @@ export function installFixLoop(ctx: Context, deps: FixLoopDeps): { registered: b
   // 观察里的读盘还会挡在每条消息前面。平台自己的 pre-step 监听器也是先 `await next()`。
   on.call(ctx, 'agent/pre-step', async (payload: { agent?: AgentLike; messages?: unknown[] }, next?: () => unknown) => {
     if (typeof next !== 'function') {
-      // 契约变了。**绝不返回 undefined**：外层监听拿它读 `decision.kind`，每个会话每条消息必崩
-      // （2026-10-14 的事故）。退化成平台内置的默认决策——放行这一步，并大声留痕。
-      deps.logWarn('修复监督：agent/pre-step 没给 next（宿主契约变了）——放行这条消息，这次不旁路观察', {});
+      safeWarn('修复监督：agent/pre-step 没给 next（宿主契约变了）——放行这条消息，这次不旁路观察', {});
       return { kind: 'enter', messages: Array.isArray(payload?.messages) ? payload.messages : [] };
     }
     const decision = await next();
-    // 被拒 = 消息没送达，不算"用户又说话了"。（`next()` 自己抛错不接：那是内层的错，原样往上抛。）
     if ((decision as { kind?: unknown } | undefined)?.kind === 'reject') return decision;
-
     try {
       const found = deps.enabled() ? await agentRunOf(deps, payload?.agent?.id) : undefined;
       if (found && watchingFixLoop(found.run)) {
@@ -104,10 +102,9 @@ export function installFixLoop(ctx: Context, deps: FixLoopDeps): { registered: b
         }
       }
     } catch (error) {
-      // 监督自己的任何失败只许留痕：绝不让"看消息"这件事把用户的消息弄发不出去。
-      deps.logWarn('修复监督：pre-step 里出错了（不影响这步消息的投递）', { error: error instanceof Error ? error.message : String(error) });
+      safeWarn('修复监督：pre-step 里出错了（不影响这步消息的投递）', { sessionId: payload?.agent?.id, error: error instanceof Error ? error.message : String(error) });
     }
-    return decision; // 原样传回：不改写、不吞掉、观察失败也不变成 undefined
+    return decision;
   });
 
   return { registered: true, reason: '修复监督已装上（只在点了「开始修复」的那个会话里生效）' };

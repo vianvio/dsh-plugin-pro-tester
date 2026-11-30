@@ -16,6 +16,7 @@ import { commandBlock } from '../method/text.js';
 import { FACT_PROVIDERS } from './registry.js';
 import { showPath } from './fs.js';
 import { createSourceAccess, type SourceAccess } from './imports.js';
+import { isFullyParsedLanguage } from './tokenize.js';
 import type { Strategy } from '../domain/strategy.js';
 import type { Fact, FactScope } from './types.js';
 
@@ -75,14 +76,66 @@ export async function collectProviderFacts(factId: string, scopes: FactScope[], 
   return { facts, failed };
 }
 
+/** 把作用域里的 `.gitignore` 过滤机制状态转成可观测事实：生效了多少项或为什么降级，绝不静默。 */
+export function ignoreFactsOf(scopes: FactScope[]): Fact[] {
+  const facts: Fact[] = [];
+  for (const scope of scopes) {
+    const rep = scope.ignore;
+    if (!rep) continue;
+    if (rep.mechanism === 'git-check-ignore') {
+      facts.push({
+        command: 'pro-tester:facts/gitignore（.gitignore 过滤机制：git check-ignore 已生效）',
+        output: rep.filteredCount > 0
+          ? `依据 git check-ignore（.gitignore）已过滤 ${rep.filteredCount} 个被忽略的路径/目录，未纳入范围与事实采集。`
+          : '依据 git check-ignore（.gitignore）检查完毕：本次范围内未发现被忽略的路径。',
+        exitCode: 0,
+      });
+    } else {
+      facts.push({
+        command: 'pro-tester:facts/gitignore（.gitignore 过滤已降级）',
+        output: `git check-ignore 不可用（${rep.reason ?? '未知原因'}），本次仅跳过内建 SKIP_DIRS 与隐藏目录，.gitignore 未生效。`,
+        exitCode: 0,
+      });
+    }
+  }
+  return dedupeFacts(facts);
+}
+
 /**
  * 采集一次策略的事实。
  *
  * `source` 可以传（同一次分派里多个策略/作用域共用），不传就为本轮建一个——
  * **读完的文件不许在别的提供方那里"又读不到"**，所以缓存的读失败也会被如实列出来。
  */
+/** 统计本次范围里「未被事实工具完整语法/测试解析的语言」占比，如实告知探针，绝不静默假装全覆盖。 */
+export function languageCoverageFactsOf(scopes: FactScope[]): Fact[] {
+  const allFiles = [...new Set(scopes.flatMap((scope) => scope.files))];
+  if (!allFiles.length) return [];
+  const partialByExt = new Map<string, number>();
+  let partialTotal = 0;
+  for (const file of allFiles) {
+    if (isFullyParsedLanguage(file)) continue;
+    partialTotal += 1;
+    const ext = /\.[A-Za-z0-9]+$/.exec(file)?.[0]?.toLowerCase() ?? '(无后缀)';
+    partialByExt.set(ext, (partialByExt.get(ext) ?? 0) + 1);
+  }
+  if (!partialTotal) return [];
+  const pct = Math.round((partialTotal / allFiles.length) * 100);
+  const breakdown = [...partialByExt.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([ext, count]) => `${ext}: ${count}`)
+    .join('、');
+  return [
+    {
+      command: 'pro-tester:facts/languages（语言解析覆盖说明）',
+      output: `本次范围共 ${allFiles.length} 个源文件，其中 ${partialTotal} 个（${pct}%）属于当前事实工具仅做通用扫描、未做完整语法/依赖/测试解析的语言（${breakdown}）；当前完整解析覆盖 JS/TS/Python/Go/Rust，其余语言请探针结合对应生态工具核实。`,
+      exitCode: 0,
+    },
+  ];
+}
+
 export async function collectFacts(strategy: Strategy, scopes: FactScope[], source: SourceAccess = createSourceAccess()): Promise<CollectResult> {
-  const facts: Fact[] = [];
+  const facts: Fact[] = [...ignoreFactsOf(scopes), ...languageCoverageFactsOf(scopes)];
   const failed: { provider: string; reason: string }[] = [];
   if (!scopes.length) return { facts, failed };
 

@@ -1,132 +1,138 @@
 /**
- * 「跑用例」的**执行面适配器**：真正的落盘与子进程在这里。
+ * 「跑用例」的**执行面适配器**：真正的落盘与子进程在这里（host/ 140 行上限）。
  *
- * 为什么与用例分在两处：用例（默认落点/默认命令、判词、证据归档）住在 `dispatch/run-case.ts`
- * ——它从前长在装配层（`host/run-plan.ts`），而 host 是唯一"放什么都不会红"的目录（真发现 f_29ae1256）。
- * 架构守卫只允许 host 与 git/analysis 这些边缘层 import `node:`，dispatch 层不行，所以
- * **IO 原语留在这个边缘适配器里，由 `host/install.ts` 注入**：host 只剩装配。
- *
- * 三条经验写在实现里，别改回去：
- *
- * 1. **不能把"被信号杀掉"当成超时**。`execFile` 的 `timeout` 是 SIGTERM，而 `bash -lc` 被信号杀掉
- *    时 `code` 是 null、`killed` 为真——但"命令自己退出 124/143"和"宿主杀了它"是两回事。从前
- *    `killed/signal` 都算超时，于是任何信号退出都变成 124 + "超时"，报告里读到的是假结论。
- *    现在**只有我们自己的计时器**算超时，退出码也由我们写成 124。
- * 2. **杀要杀整组**：`bash` 只是最外层，它拉起来的 `node --test`（还有它自己的子进程）留在原地
- *    会继续占着被测仓库、继续写文件。所以子进程自成进程组（`detached`），超时对**整组**发信号。
- * 3. **没跑起来要说出来**：`spawn` 失败（cwd 不存在/没有 bash）、或 shell 自己报 126/127（不可执行/
- *    命令不存在）——这些都不是"被测代码有问题"，`started: false` 由 `outcomeOfRun` 判成 `not-run`。
+ * 纪律：
+ * 1. 默认用例经 `runArgv` 直接 `spawn(bin, args, { shell: false })`，杜绝命令注入；显式命令走 `bash -c`（非登录 shell）；
+ * 2. 最小环境变量白名单（剥离 `NODE_TEST*` 与 `*_KEY`/`*_TOKEN`/`*_SECRET`/`DSH_*` 等宿主密钥）；
+ * 3. `detached: true` 进程组超时或插件卸载（`disposeActiveCases`）时整组 SIGTERM → SIGKILL，计时器 `.unref()` 防挂死。
  */
 import { spawn } from 'node:child_process';
+import { existsSync, realpathSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import type { RunCaseIo, RunCaseRunResult } from '../dispatch/run-case.js';
 
 const MAX_BUFFER = 4 * 1024 * 1024;
-/** 超时先礼后兵：SIGTERM 之后给这么久收尾，再 SIGKILL 整组。 */
 const KILL_GRACE_MS = 3_000;
+const SAFE_ENV_KEYS = new Set([
+  'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'TZ', 'TMPDIR', 'TEMP', 'TMP',
+  'TERM', 'COLORTERM', 'NODE_ENV', 'FORCE_COLOR', 'NO_COLOR', 'CI', 'SYSTEMROOT', 'COMSPEC',
+]);
+const SAFE_ENV_PREFIXES = ['LC_', 'NVM_', 'FNM_', 'VOLTA_', 'XDG_'];
+const SECRET_ENV_RE = /(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|COOKIE|BEARER)(?:$|_)|^(?:DSH_|AWS_|OPENAI_|ANTHROPIC_|DEEPSEEK_|GITHUB_|NODE_TEST)/i;
 
-/**
- * 给子进程的环境：**剥掉 node:test 自己的那套标记**（`NODE_TEST_CONTEXT` 等）。
- *
- * 为什么必须剥：这些变量是测试运行器给"测试子进程"用的。被继承下去之后，再跑
- * `node --test <file>` 会**对失败的用例也退出 0**——于是"跑失败"被记成"通过"，
- * 正好踩在这个插件的宪法上（等级由证据推，而证据本身是假的）。真事故：写这个功能的
- * 单测时当场抓到（同一个命令在 shell 里 exit=1、在测试进程里 exit=0）。
- */
-function childEnv(): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^NODE_TEST/.test(key)));
+const activeRuns = new Set<() => void>();
+
+/** 最小安全子进程环境：仅转发运行必需变量，禁止泄漏宿主密钥与 `NODE_TEST*`。 */
+export function childEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (value === undefined || SECRET_ENV_RE.test(key)) continue;
+    if (SAFE_ENV_KEYS.has(key) || SAFE_ENV_PREFIXES.some((prefix) => key.startsWith(prefix))) out[key] = value;
+  }
+  return out;
 }
 
-/** 对整组发信号（`detached` 之后子进程是组长，`-pid` 就是那一组）。组已经没了就忽略。 */
 function signalGroup(child: { pid?: number | undefined; kill: (signal: NodeJS.Signals) => boolean }, signal: NodeJS.Signals): void {
   const pid = child.pid;
   if (typeof pid === 'number' && pid > 0) {
-    try {
-      process.kill(-pid, signal);
-      return;
-    } catch {
-      // 组已经退出（或者没有权限）：落到单进程那条路上再试一次，仍然失败就算了。
-    }
+    try { process.kill(-pid, signal); return; } catch { /* 进程组已退出则退回单进程信号 */ }
   }
+  try { child.kill(signal); } catch { /* 进程已退出 */ }
+}
+
+/** 校验目标文件（及最近已存在的祖先目录 realpath）严格落在 `<repo>/<allowedSubdir>/` 内。 */
+function assertInsideDir(repo: string, file: string, allowedSubdir: string): { ok: true } | { ok: false; reason: string } {
   try {
-    child.kill(signal);
-  } catch {
-    // 进程早就没了——这正是常见情况（超时与退出同时发生）。
+    const realRepo = existsSync(repo) ? realpathSync(repo) : resolve(repo);
+    const allowedRoot = resolve(realRepo, allowedSubdir);
+    let probe = resolve(file);
+    while (!existsSync(probe)) {
+      const parent = dirname(probe);
+      if (parent === probe) break;
+      probe = parent;
+    }
+    const realAncestor = existsSync(probe) ? realpathSync(probe) : probe;
+    const isUnder = (root: string, candidate: string) => candidate === root || candidate.startsWith(`${root}${sep}`);
+    const allowed = existsSync(allowedRoot) ? realpathSync(allowedRoot) : allowedRoot;
+    if (!isUnder(realRepo, realAncestor)) {
+      return { ok: false, reason: `用例落点真实目录逃逸出仓库边界（${realAncestor} 不在 ${realRepo} 内）。` };
+    }
+    if (existsSync(allowedRoot) && realAncestor !== realRepo && !isUnder(allowed, realAncestor)) {
+      return { ok: false, reason: `用例落点符号链接逃逸出 ${allowedSubdir}/ 目录边界（${realAncestor}）。` };
+    }
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, reason: `校验用例落点路径失败：${error instanceof Error ? error.message : String(error)}` };
   }
 }
 
-/**
- * 真跑一条命令：**不抛**，`exitCode`/`output`/`timedOut`/`started` 就是结论。
- *
- * 用 `spawn` 而不是 `execFile`：后者的 `timeout` 只能杀直接子进程，也分不清"谁杀的"。
- */
-function runCommand(command: string, cwd: string, timeoutMs: number): Promise<RunCaseRunResult> {
+function spawnRun(bin: string, args: string[], cwd: string, timeoutMs: number): Promise<RunCaseRunResult> {
   return new Promise((settle) => {
     let output = '';
     let overflowed = false;
     let timedOut = false;
     let settled = false;
-    const child = spawn('bash', ['-lc', command], { cwd, env: childEnv(), detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(bin, args, { cwd, env: childEnv(), detached: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
     const collect = (chunk: Buffer): void => {
-      if (output.length >= MAX_BUFFER) {
-        overflowed = true;
-        return;
-      }
+      if (output.length >= MAX_BUFFER) { overflowed = true; return; }
       output += chunk.toString('utf8');
     };
     child.stdout?.on('data', collect);
     child.stderr?.on('data', collect);
 
-    const timer = setTimeout(() => {
-      timedOut = true;
+    const terminate = (): void => {
       signalGroup(child, 'SIGTERM');
       const hard = setTimeout(() => signalGroup(child, 'SIGKILL'), KILL_GRACE_MS);
       hard.unref?.();
-    }, timeoutMs);
+    };
+    const timer = setTimeout(() => { timedOut = true; terminate(); }, timeoutMs);
+    timer.unref?.();
 
     const done = (result: RunCaseRunResult): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      activeRuns.delete(abort);
       settle(result);
     };
+    const abort = (): void => {
+      terminate();
+      done({ exitCode: 143, output: `${output.trim()}${output.trim() ? '\n' : ''}（插件卸载或停止，子进程组已终止）`, timedOut: false, started: true });
+    };
+    activeRuns.add(abort);
 
-    // 起不来（cwd 不在、没有 bash、权限不够）：`close` 不会来，这里必须自己收场。
     child.on('error', (error) => {
       done({ exitCode: 127, output: `${output}${output ? '\n' : ''}${error.message}`, timedOut: false, started: false });
     });
     child.on('close', (code, signal) => {
       const exitCode = timedOut ? 124 : typeof code === 'number' ? code : signal ? 1 : 1;
       const tail = output.trim();
-      const note = timedOut
-        ? ''
-        : overflowed
-          ? '\n（输出超过 4MB，后面被截断了）'
-          : '';
+      const note = timedOut ? '' : overflowed ? '\n（输出超过 4MB，后面被截断了）' : '';
       done({
         exitCode,
         output: `${tail || (signal ? `（被 ${signal} 结束，没有任何输出）` : '(没有输出)')}${note}`,
         timedOut,
-        // shell 自己的两个约定：126 = 不可执行、127 = 命令不存在——都不是"被测代码有问题"。
         started: exitCode !== 126 && exitCode !== 127,
       });
     });
   });
 }
 
-/** 宿主注入给 `dispatch/run-case.ts` 的真实执行面。 */
+/** 卸载或急停时回收所有仍在跑的用例进程组并清理计时器。 */
+export function disposeActiveCases(): void {
+  for (const abort of [...activeRuns]) abort();
+}
+
 export const caseIo: RunCaseIo = {
-  // 路径算术（node:path）留在这个边缘适配器里：dispatch 层不许 import `node:`。
   resolve: (repo, target) => resolve(repo, target),
   relative: (repo, file) => relative(repo, file),
   dirname: (file) => dirname(file),
   isAbsolute: (target) => isAbsolute(target),
-  async mkdir(dir: string): Promise<void> {
-    await mkdir(dir, { recursive: true });
-  },
-  async write(file: string, code: string): Promise<void> {
-    await writeFile(file, code, 'utf8');
-  },
-  run: (command: string, cwd: string, options: { timeoutMs: number }) => runCommand(command, cwd, options.timeoutMs),
+  assertInsideDir,
+  async mkdir(dir: string): Promise<void> { await mkdir(dir, { recursive: true }); },
+  async write(file: string, code: string): Promise<void> { await writeFile(file, code, 'utf8'); },
+  run: (command: string, cwd: string, options: { timeoutMs: number }) => spawnRun('bash', ['-c', command], cwd, options.timeoutMs),
+  runArgv: (bin: string, args: string[], cwd: string, options: { timeoutMs: number }) =>
+    spawnRun(bin === 'node' ? process.execPath : bin, args, cwd, options.timeoutMs),
 };

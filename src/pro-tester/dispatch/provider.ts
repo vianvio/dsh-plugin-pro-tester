@@ -19,7 +19,9 @@ export interface Parallelism {
 export function pickProvider(seam: SubagentSeam, requested?: string): { provider?: string; unavailable?: string } {
   const names = seam.list();
   if (requested) {
-    return names.includes(requested) ? { provider: requested } : { unavailable: `这台宿主上没有名为 \`${requested}\` 的子代理提供方（有：${names.join(', ') || '无'}）。` };
+    return names.includes(requested) || seam.hasProvider?.(requested) === true
+      ? { provider: requested }
+      : { unavailable: `这台宿主上没有名为 \`${requested}\` 的子代理提供方（有：${names.join(', ') || '无'}）。` };
   }
   // 默认 `spawn`：探针要的是**干净的上下文**——把整段对话继承给它，只会让它带着父会话的结论去"验证"。
   for (const candidate of ['spawn', 'fork']) if (names.includes(candidate)) return { provider: candidate };

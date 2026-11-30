@@ -16,11 +16,13 @@
  *   `worker.ts` 顶部：探针自己会调 `tester_status`，而它会把 store 里的 run 换成新对象。
  */
 import { describeScope, describeTargets } from '../domain/scope.js';
-import { STRATEGY_IDS } from '../domain/strategy.js';
-import { collectProviderFacts, dedupeFacts, renderFacts } from '../analysis/collect.js';
+import { defaultStrategiesForMode } from '../domain/strategy.js';
+import { collectProviderFacts, dedupeFacts, ignoreFactsOf, languageCoverageFactsOf, renderFacts } from '../analysis/collect.js';
 import { createSourceAccess } from '../analysis/imports.js';
 import { strategyById } from '../analysis/registry.js';
-import { scopesOfRun } from '../analysis/scope.js';
+import { loadRepoConfig } from '../analysis/repo-config.js';
+import { scopesOfRun, visibleScopePaths } from '../analysis/scope.js';
+import { configNumber } from '../persistence/config.js';
 import { pushEvent, recordEvidence } from '../persistence/mutations.js';
 import { buildCheckTasks } from './check.js';
 import { childPrompt } from './prompt.js';
@@ -73,11 +75,30 @@ export async function dispatch(
   const { provider, unavailable } = pickProvider(subagents, input.provider);
   if (!provider) return { started: [], settled: [], provider: '', concurrency: 0, ...(unavailable ? { unavailable } : {}) };
 
-  // 方向是**覆盖面**，不是选项：默认把全部方向放出去。收窄有三条来源，优先级从高到低：
-  // 本次调用显式给的 strategies → run 里存的意图（面板多选 / tester_run）→ 全部方向。
+  // 方向是**覆盖面**，不是选项：默认把全部方向放出去。收窄有四条来源，优先级从高到低：
+  // 本次调用显式给的 strategies → run 里存的意图（面板多选 / tester_run）→ 仓库配置 defaultStrategies → 全部方向。
   // 收窄会在报告里留下"未跑的方向"——缺了哪一块必须看得见，而不是悄悄没有。
+  const repoConfigLoaded = loadRepoConfig(run.scope.repo ?? run.scope.targets?.[0]?.repo);
+  if (repoConfigLoaded.error) {
+    (deps.logWarn ?? deps.log)?.('仓库 .pro-tester/config.json 解析失败，已按默认配置继续', {
+      path: repoConfigLoaded.path,
+      error: repoConfigLoaded.error,
+    });
+    await note(`仓库配置 ${repoConfigLoaded.path} 解析失败（${repoConfigLoaded.error}），已按默认配置继续`);
+  }
+  const repoConfig = repoConfigLoaded.config;
   const intent = (run.scope.strategies ?? []).filter((id) => strategyById(id));
-  const requestedStrategies = input.strategies?.length ? input.strategies : input.tasks?.length || input.checks?.length ? [] : intent.length ? intent : [...STRATEGY_IDS];
+  const modeDefaults = [...defaultStrategiesForMode(run.scope.mode)];
+  const defaultIds = run.scope.mode === 'governance' ? modeDefaults : repoConfig.defaultStrategies?.length ? repoConfig.defaultStrategies : modeDefaults;
+  const requestedStrategies = input.strategies?.length ? input.strategies : input.tasks?.length || input.checks?.length ? [] : intent.length ? intent : defaultIds;
+  const timeoutBounds = { min: 10_000, max: 3_600_000 };
+  const resolvedTimeout = deps.probeTimeoutMs ?? repoConfig.probeTimeoutMs ?? configNumber('DSH_PRO_TESTER_PROBE_TIMEOUT_MS', 'probeTimeoutMs', timeoutBounds);
+  const resolvedIdle = deps.probeIdleTimeoutMs ?? repoConfig.probeIdleTimeoutMs ?? configNumber('DSH_PRO_TESTER_PROBE_IDLE_TIMEOUT_MS', 'probeIdleTimeoutMs', timeoutBounds);
+  const effectiveDeps: DispatchDeps = {
+    ...deps,
+    ...(resolvedTimeout ? { probeTimeoutMs: resolvedTimeout } : {}),
+    ...(resolvedIdle ? { probeIdleTimeoutMs: resolvedIdle } : {}),
+  };
   const tasks: DispatchTaskInput[] = [...(input.tasks ?? [])];
   // 复核任务：同一个并发池、同一套失败隔离，只是契约不同（见 dispatch/check.ts）；自校正文在这里就带上。
   const checkBuild = buildCheckTasks(run, input.checks ?? [], (finding) => selfCheckText(deps, run, `check-${finding.id}`, 'check'));
@@ -126,6 +147,8 @@ export async function dispatch(
   const factsOf = new Map<string, { facts: Fact[]; evidenceIds: string[] }>();
   const created: Task[] = [];
   const expected = run.id;
+  // 范围展示路径在一次分派里不随任务变化：提到循环外算一次，避免每探针重复起 gitignore 检查器。
+  const shownPaths = visibleScopePaths(run.scope.repo, run.scope.paths);
 
   for (const task of tasks) {
     const strategy = task.strategy ? strategyById(task.strategy) : undefined;
@@ -143,7 +166,7 @@ export async function dispatch(
           }
           parts.push(part);
         }
-        const facts = dedupeFacts(parts.flatMap((part) => part.facts));
+        const facts = dedupeFacts([...ignoreFactsOf(scopes), ...languageCoverageFactsOf(scopes), ...parts.flatMap((part) => part.facts)]);
         const failed = parts.flatMap((part) => part.failed);
         // 事实按命令+输出归档成证据：**落到 store 当前那份 run 上**（理由见 `worker.ts` 顶部：
         // 探针自己会调 tester_status，而它会重读盘、换掉 run 对象）。
@@ -175,7 +198,7 @@ export async function dispatch(
     const resultFilePath = deliverPathFor(run, task.contractCheck);
     const full = childPrompt({
       runTitle: run.title,
-      scope: run.scope.paths.join(', ') || run.scope.repo || describeScope(run.scope),
+      scope: shownPaths.join(', ') || run.scope.repo || describeScope(run.scope),
       taskLabel: task.label,
       taskArea: task.area,
       taskPrompt: task.prompt,
@@ -216,7 +239,7 @@ export async function dispatch(
     while (queue.length) {
       const task = queue.shift();
       if (!task) return;
-      await runOne(deps, task, provider);
+      await runOne(effectiveDeps, task, provider);
     }
   });
   // 一批跑完 → 收尾清理（结果已吸收进 run，中间文件与探针会话记录留在盘上只是占用）。

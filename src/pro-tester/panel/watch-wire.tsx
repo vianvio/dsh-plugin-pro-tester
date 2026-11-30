@@ -18,7 +18,7 @@
  * 轮询在这里（5 秒一次，只回几百字节的结构化摘要）；容器那侧的 `update(id, patch)` 负责刷新段的文案。
  */
 import type React from 'react';
-import { segmentOf, type WatchSegmentItem, type WatchSummary } from './watch-segment.js';
+import { segmentOf, WATCH_POLL_MS, type WatchSegmentItem, type WatchSummary } from './watch-segment.js';
 import { FixWatchMenu } from './watch-menu.js';
 
 /** 容器段 API 里我们用到的那一小块（`dsh-plugin-status-bar` 的 `inputStatusBar`）。 */
@@ -33,14 +33,16 @@ interface ClientCtx {
   effect?: (fn: () => unknown) => void;
 }
 
-const POLL_MS = 5000;
-
-/** 容器上线了就返回它的段 API（读不到就当没有，不影响加载）。 */
-export function statusBarApiOf(ctx: ClientCtx): InputStatusBarApi | undefined {
+/** 容器上线了就返回它的段 API（读不到就当没有，不影响加载，但通过 `onWarn` 留痕）。 */
+export function statusBarApiOf(
+  ctx: ClientCtx,
+  onWarn?: (message: string, data?: Record<string, unknown>) => void,
+): InputStatusBarApi | undefined {
   try {
     const api = ctx.get?.('inputStatusBar') as InputStatusBarApi | undefined;
     return api && typeof api.register === 'function' ? api : undefined;
-  } catch {
+  } catch (error) {
+    onWarn?.('读取 inputStatusBar 服务异常，降级为兜底芯片', { error: error instanceof Error ? error.message : String(error) });
     return undefined;
   }
 }
@@ -58,16 +60,19 @@ export function wireWatch(input: {
   ctx: ClientCtx;
   call: (endpoint: string, payload?: unknown) => Promise<unknown>;
   registerFallback: () => () => void;
+  onWarn?: (message: string, data?: Record<string, unknown>) => void;
 }): WatchWiring {
   let disposeFallback: (() => void) | undefined;
   let disposeSegment: (() => void) | undefined;
   let api: InputStatusBarApi | undefined;
   let last: WatchSummary | null = null;
   let broken = '';
+  let disposed = false;
   /** 这次会话里**见过**修复（读到过非空摘要）。读失败只在见过之后才算故障——见 `segmentOf`。 */
   let seenFix = false;
 
   const paint = (): void => {
+    if (disposed) return;
     const item = segmentOf(last, broken, seenFix);
     // 没东西可显示就撤下（修复做完/清单被清空时那一段要跟着消失，容器在没有段时整条不渲染）。
     if (!item) {
@@ -76,39 +81,56 @@ export function wireWatch(input: {
       return;
     }
     if (!api) return;
-    if (disposeSegment) api.update(item.id, item);
-    else disposeSegment = api.register({ ...item, menu: () => <FixWatchMenu call={input.call as never} /> });
+    try {
+      if (disposeSegment) api.update(item.id, item);
+      else disposeSegment = api.register({ ...item, menu: () => <FixWatchMenu call={input.call as never} /> });
+    } catch (error) {
+      input.onWarn?.('状态条容器渲染段失败', { error: error instanceof Error ? error.message : String(error) });
+    }
   };
 
   const sync = async (): Promise<void> => {
+    // 仅在容器模式（`api` 已接入）下由 wireWatch 轮询；兜底模式由 `FixWatchItem` 自己轮询，避免双倍空转 RPC。
+    if (disposed || !api) return;
     try {
-      last = (await input.call('pro-tester/watch')) as WatchSummary | null;
+      const summary = (await input.call('pro-tester/watch')) as WatchSummary | null;
+      if (disposed) return;
+      last = summary;
       if (last) seenFix = true;
       broken = '';
     } catch (failure) {
+      if (disposed) return;
       broken = failure instanceof Error ? failure.message : String(failure);
     }
     paint();
   };
 
   const attachToContainer = (container: InputStatusBarApi): void => {
-    // 容器来了：先撤掉自己的兜底芯片（否则同一个位置上会有两份东西），再按手里的数据画段。
+    if (disposed) return;
+    if (api && api !== container) {
+      disposeSegment?.();
+      disposeSegment = undefined;
+    }
+    // 容器来了：先撤掉自己的兜底芯片（否则同一个位置上会有两份东西），再同步并画段。
     disposeFallback?.();
     disposeFallback = undefined;
     api = container;
     paint();
+    void sync();
   };
 
-  // ① 兜底：槽位一可用就注册（容器若已在，第 ② 步会立刻把它撤掉）。
-  if (!statusBarApiOf(input.ctx)) disposeFallback = input.registerFallback();
-
-  // ② 容器：现在有就接上；没有就等它上线（`inject` 回调只在服务真的出现时跑）。
-  const existing = statusBarApiOf(input.ctx);
-  if (existing) attachToContainer(existing);
-  else {
+  // ① 读一次容器服务（复用结果避免重复触发读异常）。
+  const existing = statusBarApiOf(input.ctx, input.onWarn);
+  if (existing) {
+    attachToContainer(existing);
+  } else {
+    disposeFallback = input.registerFallback();
     input.ctx.inject?.(['inputStatusBar'], (scope) => {
+      if (disposed) return;
       attachToContainer(scope.inputStatusBar);
+      const attached = scope.inputStatusBar;
       scope.effect(() => () => {
+        if (api !== attached) return;
         disposeSegment?.();
         disposeSegment = undefined;
         api = undefined;
@@ -116,14 +138,18 @@ export function wireWatch(input: {
     });
   }
 
-  // ③ 轮询：段跟着摘要走。
-  //
-  // 计时器**必须挂在生命周期上**（`ctx.effect` 的返回值就是注销函数）：一是插件卸载时不能留野计时器；
-  // 二是测试里 apply 一个假 ctx 时不该因为"进程被计时器拽住"而永远退出不了（真踩过：整套测试挂十分钟）。
+  // ③ 轮询：只在容器模式活跃时拉取摘要，卸载时自动清表（首帧已由 attachToContainer 触发，不重复拉）。
   input.ctx.effect?.(() => {
-    const timer = setInterval(() => void sync(), POLL_MS);
-    void sync();
-    return () => clearInterval(timer);
+    const timer = setInterval(() => void sync(), WATCH_POLL_MS);
+    return () => {
+      disposed = true;
+      clearInterval(timer);
+      disposeFallback?.();
+      disposeFallback = undefined;
+      disposeSegment?.();
+      disposeSegment = undefined;
+      api = undefined;
+    };
   });
 
   return { attachToContainer };

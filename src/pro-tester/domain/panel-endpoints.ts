@@ -17,14 +17,15 @@ import type { CaseOutcome } from './types.js';
 export const PANEL_ENDPOINTS = [
   'pro-tester/clear',
   'pro-tester/detail',
+  'pro-tester/diagnostics',
   'pro-tester/dismiss',
   'pro-tester/dispatch',
   'pro-tester/fix',
-  'pro-tester/govern',
   'pro-tester/governance',
   'pro-tester/new',
   'pro-tester/report',
   'pro-tester/repos',
+  'pro-tester/resolve',
   'pro-tester/run-case',
   'pro-tester/scenario',
   'pro-tester/settings',
@@ -36,8 +37,6 @@ export const PANEL_ENDPOINTS = [
 ] as const;
 
 export type PanelEndpoint = (typeof PANEL_ENDPOINTS)[number];
-
-export const isPanelEndpoint = (value: string): value is PanelEndpoint => (PANEL_ENDPOINTS as readonly string[]).includes(value);
 
 /**
  * 「跑用例」（`pro-tester/run-case`）这条通道的**请求键名**：客户端与宿主半都读这一份。
@@ -84,4 +83,37 @@ export function caseReplyNote(reply: Pick<RunCaseReply, 'outcome' | 'exitCode'>,
   // 「抓住现象」与「通过」是两种正常结局（都不是报错）；超时与没跑起来要显眼——它们不是证据。
   const bad = reply.outcome === 'timeout' || reply.outcome === 'not-run';
   return { text: `${head}——${note}`, bad };
+}
+
+/**
+ * 面板人工裁决（`pro-tester/resolve`）允许写回的状态：
+ * * `unfixed` —— 确认要修（退回待修复与待校验队列，保留人工说明供「开始修复」报告携带）；
+ * * `fixed` —— 确认已解决（随后可点「移除已修复」清理）；
+ * * `wontfix` —— 确认不修（保留发现与证据，不再进入修复队列）；
+ * * `open` —— 重新打开（清除旧结论，回到待检查）。
+ */
+export const PANEL_RESOLVE_STATUSES = ['unfixed', 'fixed', 'wontfix', 'open'] as const;
+export type PanelResolveStatus = (typeof PANEL_RESOLVE_STATUSES)[number];
+
+export interface ResolveCheckRequest {
+  sessionId?: string;
+  id: string;
+  status: PanelResolveStatus;
+  note?: string;
+}
+
+/** 面板发「人工裁决」时的请求体：客户端与宿主共用同一份形状与键名。 */
+export function resolveCheckRequest(
+  sessionId: string | undefined,
+  id: string,
+  status: PanelResolveStatus,
+  note?: string,
+): ResolveCheckRequest {
+  const trimmed = note?.trim();
+  return {
+    ...(sessionId ? { sessionId } : {}),
+    id,
+    status,
+    ...(trimmed ? { note: trimmed } : {}),
+  };
 }

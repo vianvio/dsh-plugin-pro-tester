@@ -57,7 +57,7 @@ test('按组覆盖：跑过的算覆盖、整组没人看要标出来；没派�
 });
 
 test('改名兼容：旧 id `implementation` 读成今天的 `behavior`（历史 run 不许变成"未登记方向"）', async () => {
-  const { strategyIdOf, STRATEGY_IDS: ids } = await import('../src/pro-tester/domain/strategy.js');
+  const { strategyIdOf, STRATEGY_IDS: ids, PROBE_STRATEGIES, GOVERNANCE_STRATEGIES } = await import('../src/pro-tester/domain/strategy.js');
   const { strategyById } = await import('../src/pro-tester/analysis/registry.js');
   const { splitStrategies } = await import('../src/pro-tester/dispatch/start-run.js');
 
@@ -76,6 +76,12 @@ test('改名兼容：旧 id `implementation` 读成今天的 `behavior`（历史
   const summaries = strategySummary(run);
   assert.equal(summaries.filter((item) => item.strategy === 'implementation').length, 0, '旧 id 不该另立一条');
   assert.equal(summaries.find((item) => item.strategy === 'behavior')?.covered, true, '旧 id 的任务要算在 behavior 上');
-  assert.equal(summaries.length, ids.length, '摆了全部的桌子还是 11 条（没有多出来的那条）');
+  assert.equal(summaries.length, PROBE_STRATEGIES.length, '代码探测 run 摆上的桌子是代码探测 11 项（不混入治理组）');
   assert.equal(groupCoverage(run).find((item) => item.group === 'behavior')?.covered, 1);
+
+  const govRun = createRun('套件治理', { paths: [], repo: '/r', mode: 'governance' });
+  const govTask = startTask(govRun, { label: '整合', area: '.pro-tester/cases', prompt: 'p', provider: 'spawn', strategy: 'suite-consolidate' });
+  settleTask(govRun, govTask, { state: 'ok' });
+  assert.equal(strategySummary(govRun).length, GOVERNANCE_STRATEGIES.length, '治理 run 摆上的桌子是治理 3 项');
+  assert.deepEqual(groupCoverage(govRun).map((g) => g.group), ['governance']);
 });

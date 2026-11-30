@@ -15,21 +15,15 @@ export interface Span {
   end: number;
 }
 
-interface ScanResult {
-  /** 注释被换成空格（换行保留）后的文本。 */
-  comments: string;
-  /**
-   * 注释 + 字符串/模板/正则字面量的内容都被换成空格后的文本。
-   *
-   * **模板的 `${…}` 插值不算"内容"**：那是会执行的代码（`\`结构：${OUTLINE}\`` 里的 OUTLINE 是真的引用）。
-   * 首版把整个模板当内容掩掉，于是"只出现在插值里的标识符"对所有读 `codeMask` 的事实都是隐形的——
-   * 「可删减」方向当场踩到（`REPORT_OUTLINE` 被报成"全仓没有任何引用"，而它就在本文件的模板里用着）。
-   */
-  code: string;
-  /** 只把字面量**内容**换成空格（引号/斜杠/注释保留）后的文本。 */
-  contentMasked: string;
+export interface ScanResult {
+  /** 注释被换成空格（换行保留）后的文本（按需惰性构建）。 */
+  readonly comments: string;
+  /** 注释 + 字符串/模板/正则字面量内容被换成空格后的文本（按需惰性构建）。 */
+  readonly code: string;
+  /** 只把字面量内容换成空格（引号/斜杠/注释保留）后的文本（按需惰性构建）。 */
+  readonly contentMasked: string;
   /** 完整字面量区间（含引号/斜杠），已排序合并——判断某个匹配是不是落在字面量里。 */
-  literals: Span[];
+  readonly literals: Span[];
 }
 
 const REGEX_KEYWORDS = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'case', 'do', 'else', 'yield', 'await', 'throw']);
@@ -71,7 +65,10 @@ function maskRanges(text: string, spans: Span[]): string {
   return parts.join('');
 }
 
-export function scanSource(text: string): ScanResult {
+/** 词法扫描支持的语言族：决定注释符、多行字符串与原始字面量规则。 */
+export type ScanLanguage = 'c-like' | 'python' | 'go' | 'rust';
+
+export function scanSource(text: string, lang: ScanLanguage = 'c-like'): ScanResult {
   const n = text.length;
   const commentSpans: Span[] = [];
   const literalSpans: Span[] = [];
@@ -82,10 +79,11 @@ export function scanSource(text: string): ScanResult {
   const expressionDepths: number[] = [];
   let braceDepth = 0;
 
-  type Mode = 'code' | 'line' | 'block' | 'single' | 'double' | 'template' | 'regex';
+  type Mode = 'code' | 'line' | 'block' | 'single' | 'double' | 'triple-single' | 'triple-double' | 'raw-backtick' | 'rust-raw' | 'template' | 'regex';
   let mode: Mode = 'code';
   let start = 0;
   let content = 0;
+  let rustHashes = 0;
   let inClass = false;
   let i = 0;
 
@@ -107,6 +105,46 @@ export function scanSource(text: string): ScanResult {
         mode = 'code';
         i += 2;
         continue;
+      }
+      i += 1;
+      continue;
+    }
+    if (mode === 'triple-single' || mode === 'triple-double') {
+      const q = mode === 'triple-single' ? "'" : '"';
+      if (ch === '\\') {
+        i += 2;
+        continue;
+      }
+      if (ch === q && next === q && text[i + 2] === q) {
+        literalSpans.push({ start, end: i + 3 });
+        literalContent.push({ start: content, end: i });
+        mode = 'code';
+        i += 3;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+    if (mode === 'raw-backtick') {
+      if (ch === '`') {
+        literalSpans.push({ start, end: i + 1 });
+        literalContent.push({ start: content, end: i });
+        mode = 'code';
+      }
+      i += 1;
+      continue;
+    }
+    if (mode === 'rust-raw') {
+      if (ch === '"') {
+        let matched = 0;
+        while (matched < rustHashes && text[i + 1 + matched] === '#') matched += 1;
+        if (matched === rustHashes) {
+          literalSpans.push({ start, end: i + 1 + rustHashes });
+          literalContent.push({ start: content, end: i });
+          mode = 'code';
+          i += 1 + rustHashes;
+          continue;
+        }
       }
       i += 1;
       continue;
@@ -171,7 +209,32 @@ export function scanSource(text: string): ScanResult {
     }
 
     // mode === 'code'
-    if (ch === '}') {
+    if (lang === 'python') {
+      if (ch === '#') {
+        mode = 'line';
+        start = i;
+        i += 1;
+        continue;
+      }
+      if ((ch === '"' || ch === "'") && next === ch && text[i + 2] === ch) {
+        mode = ch === "'" ? 'triple-single' : 'triple-double';
+        start = i;
+        content = i + 3;
+        i += 3;
+        continue;
+      }
+      if (ch === "'" || ch === '"') {
+        mode = ch === "'" ? 'single' : 'double';
+        start = i;
+        content = i + 1;
+        i += 1;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (lang === 'c-like' && ch === '}') {
       if (expressionDepths.length && braceDepth === expressionDepths[expressionDepths.length - 1]) {
         expressionDepths.pop();
         mode = 'template';
@@ -183,7 +246,7 @@ export function scanSource(text: string): ScanResult {
       i += 1;
       continue;
     }
-    if (ch === '{') {
+    if (lang === 'c-like' && ch === '{') {
       braceDepth += 1;
       i += 1;
       continue;
@@ -200,7 +263,19 @@ export function scanSource(text: string): ScanResult {
       i += 2;
       continue;
     }
-    if (ch === "'" || ch === '"') {
+    if (lang === 'rust' && ch === 'r') {
+      let hashes = 0;
+      while (text[i + 1 + hashes] === '#') hashes += 1;
+      if (text[i + 1 + hashes] === '"') {
+        mode = 'rust-raw';
+        rustHashes = hashes;
+        start = i;
+        content = i + 2 + hashes;
+        i = content;
+        continue;
+      }
+    }
+    if (ch === '"' || (ch === "'" && (lang !== 'rust' || (next !== undefined && (text[i + 2] === "'" || (next === '\\' && text[i + 3] === "'")))))) {
       mode = ch === "'" ? 'single' : 'double';
       start = i;
       content = i + 1;
@@ -208,14 +283,23 @@ export function scanSource(text: string): ScanResult {
       continue;
     }
     if (ch === '`') {
-      templates.push(i);
-      pieces.push(i);
-      start = i;
-      mode = 'template';
-      i += 1;
-      continue;
+      if (lang === 'go') {
+        mode = 'raw-backtick';
+        start = i;
+        content = i + 1;
+        i += 1;
+        continue;
+      }
+      if (lang === 'c-like') {
+        templates.push(i);
+        pieces.push(i);
+        start = i;
+        mode = 'template';
+        i += 1;
+        continue;
+      }
     }
-    if (ch === '/' && regexCanStart(text.slice(Math.max(0, i - 40), i))) {
+    if (lang === 'c-like' && ch === '/' && regexCanStart(text.slice(Math.max(0, i - 40), i))) {
       mode = 'regex';
       start = i;
       content = i + 1;
@@ -227,7 +311,7 @@ export function scanSource(text: string): ScanResult {
   }
 
   if (mode === 'line' || mode === 'block') commentSpans.push({ start, end: n });
-  else if (mode === 'single' || mode === 'double' || mode === 'regex') {
+  else if (mode === 'single' || mode === 'double' || mode === 'regex' || mode === 'triple-single' || mode === 'triple-double' || mode === 'raw-backtick' || mode === 'rust-raw') {
     literalSpans.push({ start, end: n });
     literalContent.push({ start: content, end: n });
   } else if (mode === 'template') {
@@ -238,11 +322,21 @@ export function scanSource(text: string): ScanResult {
     }
   }
 
+  const mergedLiterals = mergeSpans(literalSpans);
+  let commentsCache: string | undefined;
+  let codeCache: string | undefined;
+  let contentCache: string | undefined;
   return {
-    comments: maskRanges(text, commentSpans),
-    code: maskRanges(text, [...commentSpans, ...literalContent]),
-    contentMasked: maskRanges(text, literalContent),
-    literals: mergeSpans(literalSpans),
+    get comments(): string {
+      return (commentsCache ??= maskRanges(text, commentSpans));
+    },
+    get code(): string {
+      return (codeCache ??= maskRanges(text, [...commentSpans, ...literalContent]));
+    },
+    get contentMasked(): string {
+      return (contentCache ??= maskRanges(text, literalContent));
+    },
+    literals: mergedLiterals,
   };
 }
 

@@ -126,24 +126,25 @@ export function ProcessTab({ run, initialOpen }: { run: Run; initialOpen?: numbe
           让模型用 <code>tester_dispatch</code> 按模块并行跑一次即可。
         </div>
       )}
-      {events.map((event, index) => {
+      <div className="pt-timeline">{events.map((event, index) => {
         const opened = openAt === event.at;
         return (
-          <div key={`${event.at}-${index}`} style={{ borderBottom: '1px solid #ffffff0f' }}>
+          <div key={`${event.at}-${index}`} className="pt-event">
             <button
               type="button"
               onClick={() => setOpenAt(opened ? -1 : event.at)}
               aria-expanded={opened}
+              className="pt-event-button"
               style={{ display: 'flex', gap: 6, width: '100%', textAlign: 'left', background: 'transparent', border: 0, color: COLORS.color, cursor: 'pointer', padding: '3px 0', fontSize: 11 }}
             >
-              <span style={{ minWidth: 54, color: '#ffffff55' }}>{new Date(event.at).toISOString().slice(11, 19)}</span>
+              <span style={{ minWidth: 54, color: COLORS.muted }}>{new Date(event.at).toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
               <span style={{ minWidth: 52, color: COLORS.accent }}>{phaseLabel(event.phase)}</span>
               <span style={{ flex: 1 }}>{opened ? '▾ ' : '▸ '}{event.message}</span>
             </button>
-            {opened && <div style={{ padding: '2px 0 8px 112px' }}>{detailOf(event)}</div>}
+            {opened && <div className="pt-event-detail">{detailOf(event)}</div>}
           </div>
         );
-      })}
+      })}</div>
     </>
   );
 }

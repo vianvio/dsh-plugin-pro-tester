@@ -45,6 +45,15 @@ export type Severity = (typeof SEVERITIES)[number];
  */
 export type EvidenceLevel = 'verified' | 'static';
 
+/**
+ * 证据硬度细分（与 `EvidenceLevel` 正交，不破坏原有二值契约）：
+ *
+ * * `reproduced` —— 动态执行/复现（跑测试、脚本、接口等非只读命令，或用例跑出 `caught`）；
+ * * `observed` —— 静态只读核查（`grep` / `rg` / `sed -n` / `cat` / `git log` 等只读命令输出）；
+ * * `static` —— 纯读代码推断（未执行命令）。
+ */
+export type EvidenceStrength = 'reproduced' | 'observed' | 'static';
+
 /** 一条原始证据：跑过的命令与它真实吐出来的东西。 */
 export interface Evidence {
   id: string;
@@ -82,6 +91,12 @@ export interface Finding {
   /** 代码位置，`path:line`。 */
   where?: string;
   evidenceLevel: EvidenceLevel;
+  /** 证据硬度细分：`reproduced`（动态复现）/ `observed`（静态核查）/ `static`（仅静态）。 */
+  evidenceStrength?: EvidenceStrength;
+  /** 宿主确定性闸门的核验备注（如文件不存在、行号越界、不在范围、锚在忽略路径；fail-open 不删发现）。 */
+  gateNotes?: string[];
+  /** 同文件相近行号的关联发现 id（跨探针同根因聚合用）。 */
+  relatedFindingIds?: string[];
   /** 复现步骤或命令。`verified` 时至少一条。 */
   repro: string[];
   /** 期望发生什么。 */
@@ -169,6 +184,8 @@ export type { FixLoopState } from './fix-loop.js';
 
 export interface Run {
   id: string;
+  /** 开始诊断时固定的主会话；子代理、复核与后续消息均归属它。旧记录可能没有。 */
+  sessionId?: string;
   /** 一句话说清"测什么、验什么声称"。 */
   title: string;
   scope: RunScope;
@@ -214,6 +231,17 @@ export interface Run {
    * `host/report-io.ts` 那句"内容一样就不写"才真的生效。
    */
   reportWrittenAt?: number;
+}
+
+/** 宿主半的构建与加载状态（跨端 RPC 类型，供 host / panel-rpc / panel 共用，禁止 panel-rpc 反向依赖 panel/）。 */
+export interface HostBuildInfo {
+  marker: string;
+  loadedAt: number;
+  bundlePath: string;
+  loadedMtime: number | null;
+  diskMtime: number | null;
+  /** 磁盘上的产物比宿主加载时更新：宿主的改动要**重启 DSH** 才生效。 */
+  stale: boolean;
 }
 
 /** 事件与证据都做上限：面板要的是"过程"，不是把内存吃干。 */

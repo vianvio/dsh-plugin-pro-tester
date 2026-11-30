@@ -10,7 +10,8 @@
  * 同 id 后写的空值不覆盖先前的非空值：旁路文件是 append-only，重复 append 是常态（先 load 到旧快照、
  * 主体里 prompt 为空时）——真提示词必须先写的为准。
  */
-import { appendFile, readFile, unlink } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, unlink } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import type { Run, Task } from '../domain/types.js';
 
 /** 一份 run 的旁路提示词文件路径。 */
@@ -20,6 +21,7 @@ export const promptPathOf = (runPath: string): string => `${runPath}.prompts.jso
 export async function appendPrompts(path: string, tasks: Task[]): Promise<void> {
   const fresh = tasks.filter((task) => typeof task.prompt === 'string' && task.prompt.length > 0);
   if (!fresh.length) return;
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   await appendFile(path, `${fresh.map((task) => JSON.stringify({ id: task.id, prompt: task.prompt })).join('\n')}\n`, { mode: 0o600 });
 }
 

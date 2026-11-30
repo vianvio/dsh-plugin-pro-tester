@@ -75,13 +75,37 @@ export function registerVerifyJob(runId: string, job: VerifyJob): void {
   ensureSweeper();
 }
 
-/**
- * 释放槽位。给了 `job` 就**只删自己那一格**：新一轮可能已经把它顶掉了，别把别人的槽位删了
- * （真发现 #3 的另一半）。
- */
+/** 停掉后台清道夫定时器（无活跃槽位或插件卸载时调用，防止空转与热重载泄漏）。 */
+export function stopVerifySweeper(): void {
+  if (!sweeper) return;
+  clearInterval(sweeper);
+  sweeper = undefined;
+}
+
+/** 释放槽位。给了 `job` 就**只删自己那一格**：新一轮可能已经把它顶掉了，别把别人的槽位删了。 */
 export function releaseVerifyJob(runId: string, job?: VerifyJob): void {
   if (job && jobs.get(runId) !== job) return;
   jobs.delete(runId);
+  if (jobs.size === 0) stopVerifySweeper();
+}
+
+/** 急停时取消并释放某个 run 的复核槽位（旧 continuation 醒来见到 `cancelled` 立即安静退出）。 */
+export function cancelVerifyJob(runId: string): boolean {
+  const job = jobs.get(runId);
+  if (!job) return false;
+  job.cancelled = true;
+  jobs.delete(runId);
+  if (jobs.size === 0) stopVerifySweeper();
+  return true;
+}
+
+/** 插件卸载时取消全部活跃复核轮次并停止 sweeper。 */
+export function cancelAllVerifyJobs(): number {
+  const count = jobs.size;
+  for (const job of jobs.values()) job.cancelled = true;
+  jobs.clear();
+  stopVerifySweeper();
+  return count;
 }
 
 /**
@@ -99,5 +123,6 @@ export function sweepVerifyJobs(maxAgeMs = VERIFY_JOB_MAX_AGE_MS, now = Date.now
     jobs.delete(runId);
     removed.push(runId);
   }
+  if (jobs.size === 0) stopVerifySweeper();
   return removed;
 }

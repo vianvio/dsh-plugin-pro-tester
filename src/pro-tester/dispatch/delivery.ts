@@ -16,7 +16,7 @@
  * 的那份参数。正文留在盘上，这条转写链就不存在了——所以文件是**权威**，参数与文本都只是退路。
  */
 import { isDeliverablePath } from '../analysis/result-path.js';
-import { salvageStructured } from './salvage.js';
+import { parseContractFile } from './salvage.js';
 import type { Task } from '../domain/types.js';
 import type { DispatchDeps } from './seam.js';
 
@@ -63,8 +63,8 @@ export async function collectDelivered(
       failure = `\`${candidate.path}\`（${candidate.via}）：${outcome.reason}${outcome.detail ? ` —— ${outcome.detail}` : ''}`;
       continue;
     }
-    // 文件里的正文与"参数里那份"受同一套判据：纯 JSON 优先，叙述 + JSON 交给捞回那套。
-    const payload = safeJson(outcome.text) ?? salvageStructured(outcome.text, task.checkOf ? 'check' : 'probe');
+    // 文件里的正文与"参数里那份"受同一套判据：纯 JSON + 契约形状校验优先，叙述 + JSON 走统一捞回。
+    const payload = parseContractFile(outcome.text, task.checkOf ? 'check' : 'probe');
     if (payload === undefined) {
       failure = `\`${outcome.path}\`（${candidate.via}）：文件里不是可回收的契约 JSON`;
       continue;
@@ -85,13 +85,4 @@ export function declaredResultFile(structured: unknown): string | undefined {
 export function deliveredNote(label: string, delivered: Delivered): string {
   const how = delivered.via === 'declared' ? '' : '（它没在结果里声明路径，按当初给它的交付路径读的）';
   return `任务「${label}」的结果是从交付文件里读的：${delivered.path}${how}`;
-}
-
-/** 结果文件里最直接的形态：纯 JSON。捞不到就交给 `salvageStructured`（见上面那两处）。 */
-function safeJson(text: string): unknown {
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    return undefined;
-  }
 }

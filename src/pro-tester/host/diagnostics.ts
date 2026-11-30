@@ -1,16 +1,14 @@
 /**
  * 宿主半的构建期元数据与日志：**用来回答"我装的到底是哪一版、它有没有真的上线"**。
  *
- * 三条信息缺一不可：
- *
- * * `BUILD_MARKER` —— 构建时刻。桌面端会禁止 loader 缓存清理，改了源码不重启进程就还是老代码；
- *   有一条"这次构建是什么时候"的日志，才不会对着旧行为排查新代码。
- * * `PLUGIN_VERSION` —— 构建期从 package.json 注入（见 `build.mjs`）；源码直跑（测试）时不存在。
- * * `hostBuild()` —— 产物路径与 mtime，"装了但没生效"时先看这一行。
+ * 除内存环形缓冲外，启动时通过 `attachHostDiagnostics` 挂载持久 JSONL 文件 sink
+ * （`persistence/log-sink.ts` → `<goodTesterHome()>/logs/host-YYYY-MM-DD.jsonl`）
+ * 并将 `warn` / `error` 转发到 `ctx.logger`，保证进程重启后现场可复原。
  */
 import { fileURLToPath } from 'node:url';
 import { bundleMtime, describeHostBuild } from '../../utils/host-build.js';
-import { sharedLog } from '../../utils/diag.js';
+import { sharedLog, type DiagEntry } from '../../utils/diag.js';
+import { createHostLogSink } from '../persistence/log-sink.js';
 
 /** 构建期由 `build.mjs` 从 package.json 注入；源码直跑（测试）时不存在。 */
 declare const __PLUGIN_VERSION__: string;
@@ -31,3 +29,24 @@ const BUNDLE_PATH = (() => {
 
 export const hostBuild = () =>
   describeHostBuild({ marker: BUILD_MARKER, bundlePath: BUNDLE_PATH, loadedAt: Date.now(), loadedMtime: bundleMtime(BUNDLE_PATH) });
+
+interface HostLoggerContext {
+  logger?: { warn?: (message: string) => void; error?: (message: string) => void };
+  effect?: (callback: () => () => void, label?: string) => unknown;
+}
+
+/** 绑定持久 JSONL 落盘与 `ctx.logger` 告警转发，并在插件卸载时经 `ctx.effect` 注销。 */
+export function attachHostDiagnostics(ctx?: HostLoggerContext): () => void {
+  const fileSink = createHostLogSink({ buildMarker: BUILD_MARKER, version: PLUGIN_VERSION });
+  const logger = ctx?.logger;
+  const unsubscribe = diag.addSink((entry: DiagEntry) => {
+    fileSink(entry);
+    if (entry.level === 'error') {
+      logger?.error?.(`[pro-tester] ${entry.scope}: ${entry.message}${entry.data ? ` ${JSON.stringify(entry.data)}` : ''}`);
+    } else if (entry.level === 'warn') {
+      logger?.warn?.(`[pro-tester] ${entry.scope}: ${entry.message}${entry.data ? ` ${JSON.stringify(entry.data)}` : ''}`);
+    }
+  });
+  ctx?.effect?.(() => unsubscribe, 'pro-tester: detach host log sink');
+  return unsubscribe;
+}

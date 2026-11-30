@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 /**
  * 一条发现的卡片：**等级一眼可见，证据要能展开，复核状态与移除也在这一张上**。
  *
@@ -14,16 +14,22 @@ import type { ReactNode } from 'react';
  * （`domain/checklist.ts`）。
  *
  * **正在核验的每一条要自己亮着**（`checking`）：复核是分钟级的后台活，人打开这一页最想知道的
- * 就是"现在在验哪几条、哪几条还没轮到"——去「过程」数几个大任务回答不了这个问题。
+ * 就是"现在在验哪几条、哪几条还没轮到"——去「时间线」数几个大任务回答不了这个问题。
  */
 import { kindLabel, severityLabel } from '../domain/finding.js';
-import { checkStatusLabel } from '../domain/checklist.js';
-import { COLORS, severityColor } from './theme.js';
+import { CHECK_STATUS_META, checkStatusLabel } from '../domain/checklist.js';
+import { COLORS, severityColor, tint } from './theme.js';
 import { chip, Output, Pulse } from './parts.js';
 import { caseChip, FindingCaseBlock } from './finding-case.js';
 import { EVIDENCE_LEVEL_NOTE, evidenceLevelLabel } from '../domain/evidence.js';
+import type { PanelResolveStatus } from '../domain/panel-endpoints.js';
 import type { CheckStatus } from '../domain/types.js';
 import type { Run } from './types.js';
+
+export interface FindingDecision {
+  status: PanelResolveStatus;
+  note?: string;
+}
 
 export function FindingCard({
   finding,
@@ -40,6 +46,7 @@ export function FindingCard({
   dismissed,
   busy,
   onDismiss,
+  onResolve,
   detailLine,
   onRunCase,
   runningCase,
@@ -50,7 +57,7 @@ export function FindingCard({
   evidence: Run['evidence'];
   open: boolean;
   onToggle: () => void;
-  /** 复核状态（待检查 / 已修复 / 仍未修复 / 说不清 / 场景已变）。 */
+  /** 复核状态（待检查 / 已修复 / 仍未修复 / 说不清 / 场景已变 / 不修 / 需人工确认）。 */
   status: CheckStatus | 'open';
   /** 复核说明（复核者留下的那一句）。 */
   result?: { note?: string };
@@ -75,6 +82,8 @@ export function FindingCard({
   busy?: boolean;
   /** 从清单里移除（或恢复）：只动清单，不删发现与证据。 */
   onDismiss?: (undo: boolean) => void;
+  /** 人工裁决单条清单状态（确认要修 / 已解决 / 不修 / 重新打开）；只动清单结论，不删发现与证据。 */
+  onResolve?: (decision: FindingDecision) => void;
   /**
    * 展开时由宿主详情端点（`pro-tester/detail`）取回的一行（支撑证据条数 / 来源探针）。
    * 面板不推导它：拿不到的（宿主没回、还没回）就是 null。
@@ -92,37 +101,39 @@ export function FindingCard({
   /** 那次回话是坏的（红字）。 */
   caseNoteBad?: boolean;
 }) {
+  const [decisionNote, setDecisionNote] = useState('');
   const verified = finding.evidenceLevel === 'verified';
   const own = evidence.filter((item) => finding.evidenceIds.includes(item.id));
+  const statusMeta = CHECK_STATUS_META[status];
+  const TONE_MAP = { muted: COLORS.muted, ok: COLORS.ok, bad: COLORS.bad, warn: COLORS.warn, accent: COLORS.accent } as const;
   const statusText = dismissed ? '已移除' : checkStatusLabel(status);
-  const statusTint =
-    dismissed
-      ? COLORS.muted
-      : status === 'fixed'
-        ? COLORS.ok
-        : status === 'unfixed'
-          ? COLORS.bad
-          : status === 'unclear'
-            ? COLORS.warn
-            : status === 'obsolete'
-              ? COLORS.accent
-              : COLORS.muted;
+  const statusTint = dismissed ? COLORS.muted : TONE_MAP[statusMeta.tone];
   const small = { background: 'transparent', border: 0, color: COLORS.muted, cursor: busy ? 'default' : 'pointer', fontSize: 11, padding: 0 } as const;
+  const needsManual = !dismissed && status === 'manual';
+  const canReopen = !dismissed && Boolean(onResolve) && (status === 'wontfix' || status === 'unclear' || status === 'fixed');
+  const decide = (next: PanelResolveStatus, prefix: string, fallback: string) => {
+    if (!onResolve) return;
+    const trimmed = decisionNote.trim();
+    onResolve({ status: next, note: trimmed ? `${prefix}：${trimmed}` : fallback });
+    setDecisionNote('');
+  };
 
   return (
     <div
+      className="pt-finding"
       style={{
-        border: `1px solid ${checking ? COLORS.accent + '88' : status === 'fixed' ? COLORS.ok + '55' : verified ? COLORS.ok + '33' : '#ffffff1a'}`,
+        border: `1px solid ${checking ? tint(COLORS.accent, 53) : needsManual ? tint(COLORS.warn, 45) : status === 'fixed' ? tint(COLORS.ok, 33) : verified ? tint(COLORS.ok, 20) : COLORS.border}`,
         borderRadius: 8,
         padding: 10,
         marginBottom: 8,
-        background: checking ? `${COLORS.accent}12` : '#ffffff08',
+        background: checking ? tint(COLORS.accent, 7) : COLORS.surface,
       }}
     >
-      <div style={{ display: 'flex', gap: 6, alignItems: 'flex-start' }}>
+      <div className="pt-finding-head">
         <button
           type="button"
           onClick={onToggle}
+          className="pt-finding-title"
           aria-expanded={open}
           style={{ background: 'transparent', border: 0, color: COLORS.color, cursor: 'pointer', fontSize: 12, fontWeight: 600, textAlign: 'left', padding: 0, flex: 1 }}
         >
@@ -131,13 +142,7 @@ export function FindingCard({
         </button>
         {checking && chip(<><Pulse />核验中…</>, COLORS.accent, '这条正在核验：复核任务正在执行（按当时的证据重新执行一遍，只回答还在不在）')}
         {checkFailed && chip('核验失败', COLORS.warn, '最近一次复核任务失败，或没有按约定格式返回：这次没有拿到新结论，展开看原因')}
-        {chip(
-          statusText,
-          statusTint,
-          status === 'obsolete'
-            ? '复核结论：原场景已变——修复/重构之后原来的判据或位置已经不存在，按原样复核已无从谈起（展开看复核说明里的命令与原因）'
-            : '复核状态：点上面的「校验完成情况」会按当时的证据重跑一遍',
-        )}
+        {chip(statusText, statusTint, statusMeta.hint)}
         {/* **等级 chip 必须在**（真发现）：它被「用例」chip 挤掉之后，单条发现就看不出有多硬了。 */}
         {chip(evidenceLevelLabel(finding.evidenceLevel), verified ? COLORS.ok : COLORS.warn, EVIDENCE_LEVEL_NOTE[finding.evidenceLevel])}
         {caseChip(finding)}
@@ -147,15 +152,100 @@ export function FindingCard({
           </button>
         )}
       </div>
-      <div style={{ marginTop: 4 }}>
+      <div className="pt-finding-tags">
         {chip(severityLabel(finding.severity), severityColor(finding.severity))}
         {chip(kindLabel(finding.kind), COLORS.accent)}
         {direction && chip(direction, COLORS.muted, '这条是哪个分析方向的探针找出来的（与"类别"是两根轴：一个方向可以找出任何类别的问题）')}
         {chip(finding.area, COLORS.muted)}
         {finding.where && <code style={{ fontSize: 11, color: COLORS.muted }}>{finding.where}</code>}
       </div>
+      {needsManual && (
+        <div
+          className="pt-finding-manual"
+          style={{
+            marginTop: 10,
+            padding: '10px 12px',
+            borderRadius: 8,
+            border: `1px solid ${tint(COLORS.warn, 45)}`,
+            background: tint(COLORS.warn, 6),
+            fontSize: 12,
+            lineHeight: 1.65,
+          }}
+        >
+          <div style={{ color: COLORS.warn, fontWeight: 600, fontSize: 11 }}>待人工确认</div>
+          <div style={{ marginTop: 3, color: COLORS.color }}>
+            {result?.note || '这条由修复阶段标记为需人工拍板，请查看详情后选择下一步处理方式。'}
+          </div>
+          {onResolve && (
+            <div style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+              <input
+                type="text"
+                value={decisionNote}
+                disabled={busy}
+                onChange={(event) => setDecisionNote(event.target.value)}
+                placeholder="补充说明（可选：写明如何修复或不修理由，会记入清单与报告）"
+                aria-label="人工确认补充说明"
+                className="pt-input"
+                style={{ flex: '1 1 220px', padding: '5px 9px', fontSize: 11 }}
+              />
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => decide('unfixed', '人工确认要修', '人工确认：需要修复')}
+                style={{
+                  background: COLORS.primary,
+                  color: COLORS.onPrimary,
+                  border: 0,
+                  borderRadius: 6,
+                  padding: '5px 10px',
+                  fontSize: 11,
+                  fontWeight: 600,
+                  cursor: busy ? 'default' : 'pointer',
+                }}
+                title="退回待修复队列（仍未修复），附带说明并重新启用「开始修复」与「校验完成情况」"
+              >
+                确认要修
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => decide('fixed', '人工确认已解决', '人工确认：已解决')}
+                style={{
+                  background: 'transparent',
+                  color: COLORS.ok,
+                  border: `1px solid ${tint(COLORS.ok, 45)}`,
+                  borderRadius: 6,
+                  padding: '4px 10px',
+                  fontSize: 11,
+                  cursor: busy ? 'default' : 'pointer',
+                }}
+                title="标记为已修复，随后可通过「移除已修复」移出清单"
+              >
+                已解决
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => decide('wontfix', '人工确认不修', '人工确认：决定不修')}
+                style={{
+                  background: 'transparent',
+                  color: COLORS.muted,
+                  border: `1px solid ${COLORS.border}`,
+                  borderRadius: 6,
+                  padding: '4px 10px',
+                  fontSize: 11,
+                  cursor: busy ? 'default' : 'pointer',
+                }}
+                title="标记为不修（保留发现与证据，不再进入修复队列；展开卡片可随时重新打开）"
+              >
+                不修
+              </button>
+            </div>
+          )}
+        </div>
+      )}
       {open && (
-        <div style={{ marginTop: 8, fontSize: 12, lineHeight: 1.6 }}>
+        <div className="pt-finding-detail" style={{ marginTop: 14, fontSize: 12, lineHeight: 1.8 }}>
           {finding.repro.length > 0 && (
             <>
               <div style={{ color: COLORS.muted }}>复现</div>
@@ -184,10 +274,31 @@ export function FindingCard({
             <span style={{ color: COLORS.muted }}>根因：</span>
             {finding.cause}
           </div>
-          {result?.note && (
+          {result?.note && !needsManual && (
             <div style={{ marginTop: 4 }}>
               <span style={{ color: COLORS.muted }}>复核说明：</span>
               {result.note}
+            </div>
+          )}
+          {canReopen && onResolve && (
+            <div style={{ marginTop: 6 }}>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onResolve({ status: 'open' })}
+                style={{
+                  background: 'transparent',
+                  color: COLORS.muted,
+                  border: `1px solid ${COLORS.border}`,
+                  borderRadius: 6,
+                  padding: '3px 9px',
+                  fontSize: 11,
+                  cursor: busy ? 'default' : 'pointer',
+                }}
+                title="清除当前归宿结论，放回「待检查」队列以重新修复或校验"
+              >
+                重新打开
+              </button>
             </div>
           )}
           {own.length > 0 && (
@@ -203,7 +314,7 @@ export function FindingCard({
           {checking && (
             <div style={{ marginTop: 6, color: COLORS.accent, fontSize: 11 }}>
               正在核验这条（任务 {checkTaskId || '—'}）：复核任务在按当时的证据重跑一遍，只回答"还在不在"——
-              它跑了什么命令去「过程」看，结论落定后会自动写进上面的状态。
+              它跑了什么命令去「时间线」看，结论落定后会自动写进上面的状态。
             </div>
           )}
           {checkFailed && (

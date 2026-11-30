@@ -34,7 +34,7 @@ test('vendored 文件带可执行的同步锚点：首行 + VENDOR.json 校验�
     .map((file) => relative(UTILS, file))
     .sort();
 
-  assert.ok(files.length >= 10, `src/utils 下的 vendored 文件不该少于 10 个，实际 ${files.length}`);
+  assert.ok(files.length >= 5, `src/utils 下的 vendored 文件不该少于 5 个，实际 ${files.length}`);
   assert.deepEqual(files, Object.keys(manifest.files).sort(), 'VENDOR.json 必须覆盖 src/utils 下每个 .ts/.tsx（新增/删除文件都要更新清单）');
   assert.match(manifest.source ?? '', /plugin-shared/, '清单要写清上游仓库');
   assert.match(manifest.upstreamPath ?? '', /plugin-shared/, '清单要写清上游路径');

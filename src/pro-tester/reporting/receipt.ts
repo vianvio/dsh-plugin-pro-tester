@@ -61,7 +61,9 @@ export function formatReportReceipt(run: Run, file: Delivered): string {
   // 用例覆盖：报告的硬指标是"用真实用例证明"，回执要让它一眼看见。
   lines.push(`- 用例：${cases.runnable} 条带可执行用例，跑过 ${cases.ran} 条（抓住现象 ${cases.caught} / 通过 ${cases.passing} / 超时 ${cases.timeout} / 没跑起来 ${cases.notRun}）${cases.missing ? `；**${cases.missing} 条只有一句话**` : ''}`);
   lines.push(`- 待检查项：${checks.total} 条（待检查 ${checks.open} / 已修复 ${checks.fixed} / 仍未修复 ${checks.unfixed} / 说不清 ${checks.unclear}${checks.obsolete ? ` / 场景已变 ${checks.obsolete}` : ''}）`);
-  lines.push(`- 测试方案：单测 ${plans.unit} 条 + 端到端 ${plans.e2e} 条，其中 ${plans.runnable} 条带可执行代码`);
+  if (plans.unit + plans.e2e > 0) {
+    lines.push(`- 测试方案：单测 ${plans.unit} 条 + 端到端 ${plans.e2e} 条，其中 ${plans.runnable} 条带可执行代码`);
+  }
 
   const uncovered = strategySummary(run).filter((item) => !item.custom && !item.covered);
   if (uncovered.length) {

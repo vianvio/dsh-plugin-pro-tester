@@ -30,15 +30,15 @@ test('跑用例：代码真落盘、真跑、输出按证据归档；**失败 = 
   assert.equal(result.ok, true, result.reason ?? '');
   assert.notEqual(result.exitCode, 0, '断言的是正确行为：它失败就是现象还在');
   assert.equal(result.reproduced, true, '回话要说清"现象被抓住了"');
-  // 路径**带引号**：仓库路径含空格/中文时裸路径会被拆成两个参数（真发现：默认命令在含空格的仓库里必然
-  // 报 "Cannot find module"）。默认规则的正文在 dispatch/run-case.ts，这里钉的是它真的长这样。
-  assert.equal(result.command, `node --test ".pro-tester/${findingId}.test.mjs"`, '没给命令就用按扩展名分流的默认（这里是 .mjs → node --test）');
-  assert.equal(readFileSync(join(repo, `.pro-tester/${findingId}.test.mjs`), 'utf8'), FAILING, '没给 target 就落到 .pro-tester/<发现 id>.test.mjs');
+  const expectedTarget = `.pro-tester/tmp/${runId}/${findingId}.test.mjs`;
+  const expectedCmd = `node --test --test-timeout=30000 '${expectedTarget}'`;
+  assert.equal(result.command, expectedCmd, '没给命令就用按扩展名分流的默认（.mjs → node --test --test-timeout=30000）');
+  assert.equal(readFileSync(join(repo, expectedTarget), 'utf8'), FAILING, '没给 target 就落到 .pro-tester/tmp/<runId>/<发现 id>.test.mjs');
   assert.match(result.output ?? '', /故意失败/, '失败输出要留着（照着它能排查）');
 
   const run = store.current()!;
   assert.equal(run.evidence.length, 1, '输出归档成证据');
-  assert.match(run.evidence[0]!.command, /^cd ".*" && node --test "\.pro-tester\/.*\.test\.mjs"$/, '证据里留着真跑的命令（带引号，换个含空格的仓库照着重跑还能跑）');
+  assert.match(run.evidence[0]!.command, /^cd '.*' && node --test --test-timeout=30000 '\.pro-tester\/tmp\/.*\.test\.mjs'$/, '证据里留着真跑的命令（POSIX 单引号，防路径空格与注入）');
   assert.equal(run.evidence[0]!.source, `case:${findingId}`, '来源指回这条发现');
   assert.equal(run.evidence[0]!.exitCode, result.exitCode);
 
@@ -56,7 +56,7 @@ test('跑用例：代码真落盘、真跑、输出按证据归档；**失败 = 
   const start = logs.find((line) => line.message === '跑用例：开始');
   assert.equal(start?.data?.runId, runId);
   assert.equal(start?.data?.finding, findingId);
-  assert.equal(start?.data?.command, `node --test ".pro-tester/${findingId}.test.mjs"`);
+  assert.equal(start?.data?.command, expectedCmd);
   assert.equal(start?.data?.cwd, repo);
   const finish = logs.find((line) => line.message === '跑用例：结束');
   assert.equal(finish?.data?.exitCode, result.exitCode);
@@ -85,20 +85,39 @@ test('默认规则只有一份：.mjs 走 node --test、.ts 走 node --import ts
   const logs: LogLine[] = [];
 
   const mjs = storeWithCase({ code: PASSING }, repo);
+  const mjsRunId = mjs.current()!.id;
   const mjsId = mjs.current()!.findings[0]!.id;
-  const first = await runFindingCase(mjs, mjs.current()!.id, mjsId, caseDeps(logs));
-  assert.equal(first.command, `node --test ".pro-tester/${mjsId}.test.mjs"`, '.mjs/.js → node --test');
+  const first = await runFindingCase(mjs, mjsRunId, mjsId, caseDeps(logs));
+  const mjsExpected = `node --test --test-timeout=30000 '.pro-tester/tmp/${mjsRunId}/${mjsId}.test.mjs'`;
+  assert.equal(first.command, mjsExpected, '.mjs/.js → node --test --test-timeout=30000');
   assert.equal(first.exitCode, 0, first.output ?? '');
 
-  const ts = storeWithCase({ code: TS_PASSING, target: 'test/计划.test.ts' }, repo);
+  const ts = storeWithCase({ code: TS_PASSING, target: '.pro-tester/tmp/计划.test.ts' }, repo);
   const tsId = ts.current()!.findings[0]!.id;
   const second = await runFindingCase(ts, ts.current()!.id, tsId, caseDeps(logs));
-  assert.equal(second.command, 'node --import tsx --test "test/计划.test.ts"', '.ts/.tsx → node --import tsx --test');
+  const tsExpected = "node --import tsx --test --test-timeout=30000 '.pro-tester/tmp/计划.test.ts'";
+  assert.equal(second.command, tsExpected, '.ts/.tsx → node --import tsx --test --test-timeout=30000');
   assert.equal(second.exitCode, 0, second.output ?? '');
-  assert.ok(existsSync(join(repo, 'test', '计划.test.ts')), '显式 target 就落到那个路径');
+  assert.ok(existsSync(join(repo, '.pro-tester', 'tmp', '计划.test.ts')), '显式 .pro-tester/ 内 target 就落到那个路径');
 
   const starts = logs.filter((line) => line.message === '跑用例：开始');
-  assert.deepEqual(starts.map((line) => line.data?.command), [`node --test ".pro-tester/${mjsId}.test.mjs"`, 'node --import tsx --test "test/计划.test.ts"']);
+  assert.deepEqual(starts.map((line) => line.data?.command), [mjsExpected, tsExpected]);
+});
+
+test('用例边界安全：拒绝越出 .pro-tester/ 的路径、路径穿越、绝对路径与符号链接逃逸', async () => {
+  const { symlinkSync } = await import('node:fs');
+  const repo = makeRepo();
+  const outside = mkdtempSync(join(tmpdir(), 'case-outside-'));
+  mkdirSync(join(repo, '.pro-tester'), { recursive: true });
+  symlinkSync(outside, join(repo, '.pro-tester', 'escape'));
+
+  for (const badTarget of ['test/outside.test.ts', '../outside.test.mjs', '/tmp/abs.test.mjs', '.pro-tester/escape/pwn.test.mjs']) {
+    const store = storeWithCase({ code: PASSING, target: badTarget }, repo);
+    const findingId = store.current()!.findings[0]!.id;
+    const res = await runFindingCase(store, store.current()!.id, findingId, caseDeps([]));
+    assert.equal(res.ok, false, `非法 target ${badTarget} 必须被拒绝`);
+    assert.match(res.reason ?? '', /越界|禁止|逃逸/);
+  }
 });
 
 test('超时是一个有名字的结局：exit 124、timedOut 落进日志与证据', async () => {
@@ -165,7 +184,7 @@ test('归档的复现命令带引号：仓库路径含空格时照着重跑还�
   const result = await runFindingCase(store, store.current()!.id, store.current()!.findings[0]!.id, caseDeps([]));
   assert.equal(result.exitCode, 0, result.output ?? '');
   const archived = store.current()!.evidence[0]!.command;
-  assert.match(archived, /cd ".*My Project" && node --test/, '归档命令里的路径必须被引号包住（它是给人照着跑的）');
+  assert.match(archived, /cd '.*My Project' && node --test --test-timeout=30000/, '归档命令里的路径必须被 POSIX 单引号包住');
 
   // 把归档的那条命令原样交给 bash：必须还能跑通（这就是"可复现"的意思）。
   const { execFileSync } = await import('node:child_process');

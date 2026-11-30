@@ -96,4 +96,4 @@ export function FindingCaseBlock({
 const when = (at: number): string => new Date(at).toLocaleTimeString();
 
 /** 「跑用例」按钮：与发现页的次要按钮同一族。 */
-const caseButtonStyle = { background: 'transparent', border: '1px solid #ffffff33', borderRadius: 6, padding: '2px 8px', fontSize: 11, color: COLORS.muted, marginTop: 4 } as const;
+const caseButtonStyle = { background: 'transparent', border: `1px solid ${COLORS.border}`, borderRadius: 6, padding: '2px 8px', fontSize: 11, color: COLORS.muted, marginTop: 4 } as const;

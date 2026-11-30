@@ -20,10 +20,8 @@ import { fileURLToPath } from 'node:url';
 const SRC = fileURLToPath(new URL('../src/', import.meta.url));
 const TYPES = join(SRC, 'types');
 
-/** 允许存在的垫片：路径 → 它为什么在（一句话，与文件头那句一致）。 */
-const ALLOWED: Record<string, string> = {
-  '@deepseek-ai/dsh-atomic-write/index.d.ts': '上游产物缺 lib/types/index.d.ts（package.json 里声明了但没打进包）',
-};
+/** 允许存在的垫片：路径 → 它为什么在（一句话，与文件头那句一致）。上游已补齐类型后保持空表。 */
+const ALLOWED: Record<string, string> = {};
 
 function declarationFiles(dir: string): string[] {
   if (!existsSync(dir)) return [];
@@ -34,11 +32,25 @@ function declarationFiles(dir: string): string[] {
   });
 }
 
-test('src/types/ 下的类型垫片是一份白名单：每个都要说清为什么在、什么时候能删', () => {
+test('src/types/ 下的类型垫片是一份白名单：每个都要说清为什么在、什么时候能删，且上游补齐后必须移除', () => {
   const present = declarationFiles(TYPES).sort();
   assert.deepEqual(present, Object.keys(ALLOWED).sort(), `src/types/ 下的垫片变了，先登记理由与删除条件：\n${present.join('\n')}`);
 
+  const repoRoot = join(SRC, '..');
   for (const file of present) {
+    const pkgDir = file.replace(/\/index\.d\.ts$/, '');
+    const pkgJson = join(repoRoot, 'node_modules', pkgDir, 'package.json');
+    if (existsSync(pkgJson)) {
+      const meta = JSON.parse(readFileSync(pkgJson, 'utf8')) as { types?: string; typings?: string };
+      const declared = meta.types ?? meta.typings;
+      if (declared) {
+        assert.equal(
+          existsSync(join(repoRoot, 'node_modules', pkgDir, declared)),
+          false,
+          `${file} 对应的上游包已提供 ${declared}，触发删除条件：请移除本地类型垫片与 ALLOWED 条目`,
+        );
+      }
+    }
     const head = readFileSync(join(TYPES, file), 'utf8').slice(0, 2000);
     // 删除条件必须写在文件里：没有它，上游补齐之后没人知道这份东西可以删了。
     assert.match(head, /什么时候删掉/, `${file} 要写清"什么时候删掉"（上游补齐类型之后就该删）——${ALLOWED[file]}`);

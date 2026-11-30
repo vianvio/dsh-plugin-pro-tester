@@ -32,6 +32,7 @@ import { isSourceFile, isTestPath, listFilesUnder, showPath } from '../fs.js';
 import { bundleEntries, type BundleEntry } from '../entries.js';
 import { countAsserts, countCases, createSourceAccess, type SourceAccess } from '../imports.js';
 import { unreadableLines } from '../report.js';
+import { managedCasesForSources } from '../suite-scan.js';
 import type { Fact, FactProvider } from '../types.js';
 
 const MAX_LINES = 60;
@@ -89,6 +90,20 @@ export const testFacts: FactProvider = {
       ? `按源码 import 图 + 构建产物入口：测试里加载了 ${loaded.map((entry) => entry.output).join('、')}，它入口（${[...new Set(loaded.map((entry) => showPath(scope.repoRoot, entry.source)))].join('、')}）可达的源码也算被引用`
       : '按源码 import 图；没有发现测试加载构建产物（构建入口的可达性不在本份事实里）';
 
+    const managedMap = managedCasesForSources(scope.repoRoot, sources, source);
+    const managedFact: Fact[] = managedMap.length
+      ? [
+          {
+            command: 'pro-tester:facts/tests（本次范围源码在 .pro-tester/cases/ 中已有的规范用例归属——合并优先，勿新建碎片文件）',
+            output: managedMap
+              .slice(0, 30)
+              .map(({ source: src, cases }) => `${src} ← ${cases.map((c) => `${c.path}（${c.tests}用例/${c.lines}行）`).join('、')}`)
+              .join('\n'),
+            exitCode: 0,
+          },
+        ]
+      : [];
+
     return [
       {
         command: 'pro-tester:facts/tests（测试清单：文件 / 用例数 / 断言数；只在代码上数，字符串夹具与注释不算）',
@@ -111,6 +126,7 @@ export const testFacts: FactProvider = {
         ].join('\n'),
         exitCode: 0,
       },
+      ...managedFact,
     ];
   },
 };

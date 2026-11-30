@@ -43,16 +43,17 @@ test('新建 = 开跑：新建之后探针已经在跑，不需要再点一次',
   assert.equal(created.ok, true, created.error?.message ?? '');
   const value = created.value as { run: { tasks: { strategy?: string; state: string }[] }; autoDispatch: { started: boolean; tasks?: number } };
 
+  const { PROBE_STRATEGIES } = await import('../src/pro-tester/domain/strategy.js');
   assert.equal(value.autoDispatch.started, true, '新建的那一刻就该把探针放出去');
-  assert.equal(value.autoDispatch.tasks, STRATEGY_IDS.length, '默认每个方向都跑');
+  assert.equal(value.autoDispatch.tasks, PROBE_STRATEGIES.length, '默认每个代码探测方向都跑');
   assert.deepEqual(
     value.run.tasks.map((task) => task.strategy).sort(),
-    [...STRATEGY_IDS].sort(),
+    [...PROBE_STRATEGIES].sort(),
     '面板上立刻就能看到每个方向的探针',
   );
   // 探针真的被派出去了（假缝真的收到了提示词），不是只写了几行状态。
   for (let tick = 0; tick < 200 && store.current()!.tasks.some((task) => task.state !== 'ok'); tick += 1) await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.equal(fake.prompts.length, STRATEGY_IDS.length);
+  assert.equal(fake.prompts.length, PROBE_STRATEGIES.length);
   assert.equal(store.current()!.tasks.every((task) => task.state === 'ok'), true);
 });
 

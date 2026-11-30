@@ -11,6 +11,7 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import './helpers/scratch.js';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

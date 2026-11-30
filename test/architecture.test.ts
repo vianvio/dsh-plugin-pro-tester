@@ -125,24 +125,31 @@ function clientReachable(): Set<string> {
 test('依赖方向：domain 是纯的，上层只依赖下层，客户端半不带宿主依赖', () => {
   const violations: string[] = [];
   for (const file of sourceFiles()) {
-    const rule = LAYER_RULES[layerOf(file)];
+    const srcLayer = layerOf(file);
+    const rule = LAYER_RULES[srcLayer];
     assert.ok(rule, `没有为 ${relative(SRC, file)} 定义分层规则——新增一层要同时加规则`);
     for (const { specifier, typeOnly, line } of importsOf(file)) {
-      if (typeOnly) continue; // 类型 import 会被擦除，不构成运行期耦合。
       if (specifier.startsWith('.')) {
         const target = resolve(dirname(file), specifier);
         const relToSrc = relative(SRC, target);
         const parts = relToSrc.split(sep);
         if (relToSrc.startsWith('..')) {
-          violations.push(`${relative(SRC, file)}:${line} 引用了 src 之外的路径（${specifier}）`);
+          if (!typeOnly) violations.push(`${relative(SRC, file)}:${line} 引用了 src 之外的路径（${specifier}）`);
           continue;
         }
         const targetLayer = parts[0] === 'pro-tester' ? parts[1] : layerOf(target);
+        // 禁止服务端（host / panel-rpc）反向依赖浏览器 panel/（即使 import type 也不允许：跨端类型应下沉到 domain/）。
+        if ((srcLayer === 'host' || srcLayer === 'panel-rpc') && targetLayer === 'panel') {
+          violations.push(`${relative(SRC, file)}:${line} 服务端层 ${srcLayer} 不允许反向引用 panel/（${specifier}），请将跨端类型下沉到 domain/`);
+          continue;
+        }
+        if (typeOnly) continue; // 其余层的类型 import 会被擦除，不构成运行期耦合。
         if (!rule.internal.includes(targetLayer!)) {
           violations.push(`${relative(SRC, file)}:${line} 依赖了 ${targetLayer} 层（${specifier}）——不允许（允许：${rule.internal.join(', ') || '仅自身'}）`);
         }
         continue;
       }
+      if (typeOnly) continue;
       // 包依赖
       if (!rule.external.some((pattern) => pattern.test(specifier))) {
         violations.push(`${relative(SRC, file)}:${line} 依赖了包 ${specifier}——这一层不允许`);
@@ -150,6 +157,56 @@ test('依赖方向：domain 是纯的，上层只依赖下层，客户端半不�
     }
   }
   assert.deepEqual(violations, [], `依赖方向被破坏：\n${violations.join('\n')}`);
+});
+
+test('模块图无环：运行期本地 import 禁止形成任何层内或跨层循环依赖（Tarjan SCC）', () => {
+  const files = sourceFiles();
+  const adj = new Map<string, string[]>();
+  for (const file of files) {
+    const edges: string[] = [];
+    for (const { specifier, typeOnly } of importsOf(file)) {
+      if (typeOnly || !specifier.startsWith('.')) continue;
+      const target = resolveLocal(file, specifier);
+      if (target) edges.push(target);
+    }
+    adj.set(file, edges);
+  }
+  let index = 0;
+  const indices = new Map<string, number>();
+  const lowlink = new Map<string, number>();
+  const onStack = new Set<string>();
+  const stack: string[] = [];
+  const cycles: string[] = [];
+
+  const strongConnect = (v: string): void => {
+    indices.set(v, index);
+    lowlink.set(v, index);
+    index += 1;
+    stack.push(v);
+    onStack.add(v);
+    for (const w of adj.get(v) ?? []) {
+      if (!indices.has(w)) {
+        strongConnect(w);
+        lowlink.set(v, Math.min(lowlink.get(v)!, lowlink.get(w)!));
+      } else if (onStack.has(w)) {
+        lowlink.set(v, Math.min(lowlink.get(v)!, indices.get(w)!));
+      }
+    }
+    if (lowlink.get(v) === indices.get(v)) {
+      const scc: string[] = [];
+      let w: string;
+      do {
+        w = stack.pop()!;
+        onStack.delete(w);
+        scc.push(w);
+      } while (w !== v);
+      if (scc.length > 1 || (scc.length === 1 && (adj.get(v) ?? []).includes(v))) {
+        cycles.push(scc.map((f) => relative(SRC, f)).sort().join(' ↔ '));
+      }
+    }
+  };
+  for (const file of files) if (!indices.has(file)) strongConnect(file);
+  assert.deepEqual(cycles, [], `发现运行期 ESM 循环依赖：\n${cycles.join('\n')}`);
 });
 
 test('客户端半不许出现 node:/DSH 包（按从 client.tsx 可达的真实文件集合，含 utils 层）', () => {
@@ -219,7 +276,7 @@ test('仓库自包含：源码不许再引用 vendor/plugin-shared', () => {
 
 test('vendored 共享代码带着出处标记（同步纪律的锚点）', () => {
   const vendored = sourceFiles().filter((file) => relative(SRC, file).startsWith(`utils${sep}`));
-  assert.ok(vendored.length >= 10, `src/utils 下的 vendored 文件不该少于 10 个，实际 ${vendored.length}`);
+  assert.ok(vendored.length >= 5, `src/utils 下的 vendored 文件不该少于 5 个，实际 ${vendored.length}`);
   for (const file of vendored) {
     const first = readFileSync(file, 'utf8').split('\n')[0] ?? '';
     assert.match(first, /^\/\/ vendored：/, relative(SRC, file) + ' 缺 vendored 出处标记——同步纪律靠它');

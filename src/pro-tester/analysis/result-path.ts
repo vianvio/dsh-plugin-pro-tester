@@ -54,13 +54,13 @@ export function resultPathOf(text: string | undefined): ResultPathParts | undefi
   // `grep x.pro-tester/results/…`（"目录名恰好长这样"）不算路径。
   const at = raw.indexOf(marker);
   if (at !== 0 && !(at > 0 && raw[at - 1] === '/')) return undefined;
+  // 整条路径任何位置都不允许出现 `..`、反斜杠或控制字符（防止 `.pro-tester/results/../../run_x/f.json` 绕过）。
+  if (/[\x00-\x1f\x7f\\]/.test(raw) || raw.split('/').includes('..')) return undefined;
   const segments = raw.slice(at + marker.length).split('/');
-  const file = segments.at(-1) ?? '';
-  const scope = segments.at(-2) ?? '';
-  // 名字只要求"是一段普通路径片段"（非空、不是 `.`/`..`、没有反斜杠），**不是**"全是字母数字"：
-  // 真实文件名里有 `-`、`_`、`.`（`probe-1.json`、`check-f_1a2b.json`）。
+  if (segments.length !== 2) return undefined;
+  const [scope = '', file = ''] = segments;
   const plain = (part: string): boolean => part !== '' && part !== '.' && part !== '..' && !part.includes('\\');
-  if (!file.endsWith('.json') || segments.length < 2 || !plain(file) || !plain(scope)) return undefined;
+  if (!file.endsWith('.json') || !plain(file) || !plain(scope)) return undefined;
   return { raw, scope, file };
 }
 
@@ -76,7 +76,10 @@ export function isResultPathFor(parts: ResultPathParts | undefined, runId: strin
  * 去读任意文件、再把里面的 JSON 当成"这次的发现"回收进来。读盘这件事不接受"它说是就是"。
  */
 export function isDeliverablePath(runId: string, declared: string | undefined): boolean {
-  return declared !== undefined && isResultPathFor(resultPathOf(declared), runId);
+  if (declared === undefined) return false;
+  const trimmed = declared.trim();
+  const parts = resultPathOf(trimmed);
+  return parts !== undefined && parts.raw === trimmed && isResultPathFor(parts, runId);
 }
 
 /**

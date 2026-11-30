@@ -12,6 +12,7 @@ import { promisify } from 'node:util';
 import { statSync } from 'node:fs';
 import { showPath } from '../fs.js';
 import { createSourceAccess, type SourceAccess } from '../imports.js';
+import { loadRepoConfig } from '../repo-config.js';
 import type { Fact, FactProvider } from '../types.js';
 
 const run = promisify(execFile);
@@ -46,7 +47,9 @@ export const sizeFacts: FactProvider = {
       const truncated = readable.length > MAX_FILES ? `   # 范围内共 ${readable.length} 个文件，这里只统计前 ${MAX_FILES} 个` : '';
       try {
         const { stdout } = await run('wc', ['-l', ...rel], { cwd: scope.root, maxBuffer: 16 * 1024 * 1024 });
-        facts.push({ command: `wc -l ${rel.join(' ')}${truncated}`, output: stdout.trim(), exitCode: 0 });
+        const maxLines = loadRepoConfig(scope.repoRoot).config.maxFileLines;
+        const header = maxLines ? `（仓库配置关注阈值：>${maxLines} 行）` : '';
+        facts.push({ command: `wc -l ${rel.join(' ')}${truncated}${header}`, output: stdout.trim(), exitCode: 0 });
       } catch (error) {
         facts.push({ command: `wc -l ${rel.join(' ')}`, output: error instanceof Error ? error.message : String(error), exitCode: 1 });
       }

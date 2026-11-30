@@ -17,7 +17,8 @@ export function runTool(deps: ToolDeps) {
     description:
       '开一次新的测试（或者读回当前这次）。用真实跑出来的证据找出系统真正的问题：架构问题（抽象分层错误或缺失、设计模式错误、重复代码）、实现错误、测试缺口，并给出端到端与单测方案。**纪律：没有实际执行过的结论只能算"怀疑"，不会被记成 bug。** 开完接着用 tester_dispatch 并行派探针。',
     parameters: {
-      title: { type: 'string', description: '这次测什么，一句话（例：Agent Mesh 的换模型交接链路）。不带时按 targets/description 推。' },
+      mode: { type: 'string', enum: ['git', 'describe', 'governance'], description: '测试模式：git=按提交记录、describe=按描述、governance=治理 .pro-tester/cases/ 测试套件（默认按 targets/description 推）。' },
+      title: { type: 'string', description: '这次测什么，一句话（例：Agent Mesh 的换模型交接链路）。不带时按 mode/targets/description 推。' },
       description: { type: 'string', description: '一句话描述这次要测什么。**两种入口只用一种**：要么给 targets（按提交记录），要么用它（按描述）。都不给 = 你自行判断范围。' },
       targets: {
         type: 'array',
@@ -68,10 +69,13 @@ export function runTool(deps: ToolDeps) {
       const expanded = await expandSelectionInput(args.targets, cwd);
       // 范围 / 标题 / 开跑事件：与面板那条入口共用同一个用例（`dispatch/start-run.ts`）——
       // 从前两边各写一份，claim 与未知方向的判据真的分叉过。
+      const requestedMode = args.mode === 'git' || args.mode === 'describe' || args.mode === 'governance' ? args.mode : undefined;
       const { run } = await startRun(
         { store, log: deps.log },
         {
           cwd,
+          ...(requestedMode ? { mode: requestedMode } : {}),
+          sessionId: sessionOf(exec),
           targets: expanded,
           paths: args.paths ?? [],
           ...(args.title?.trim() ? { title: args.title.trim() } : {}),

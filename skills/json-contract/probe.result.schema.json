@@ -134,11 +134,11 @@
               },
               "target": {
                 "type": "string",
-                "description": "落到哪个文件（相对仓库根）。不给就落到 .pro-tester/<这条发现的 id>.test.mjs。"
+                "description": "落到哪个文件（相对仓库根，须在 .pro-tester/ 内）。不给就落到 .pro-tester/tmp/<runId>/<这条发现的 id>.test.mjs。"
               },
               "command": {
                 "type": "string",
-                "description": "跑它的命令。不给用默认：.mjs/.js → node --test <target>；.ts/.tsx → node --import tsx --test <target>。"
+                "description": "跑它的命令。不给用默认：.mjs/.js → node --test --test-timeout=30000 <target>；.ts/.tsx → node --import tsx --test --test-timeout=30000 <target>。"
               }
             }
           },

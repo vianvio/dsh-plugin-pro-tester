@@ -178,3 +178,39 @@ test('带会话 id 才有 run：不带就落进 __no-session__ 桶，永远回 n
   const withoutSession = await watchHandlers['pro-tester/watch']!({} as never, deps);
   assert.equal(withoutSession, null, '不带会话 id：落到 __no-session__ 桶 → null（段不会画）');
 });
+
+test('FixWatchMenu 与 FixWatchItem 展开：stopped 且 pending>0 不许误报「都已经有结论了」', async () => {
+  const { FixWatchMenu } = await import('../src/pro-tester/panel/watch-menu.js');
+  const noop = async () => null;
+  const watching = fixWatchSummary(runWith(startFixWatch({ at: 1 })))!;
+  const stoppedPending = { ...watching, state: 'stopped' as const, note: '已暂停（用户中断）' };
+  const finished = { ...watching, state: 'finished' as const, pending: 0, items: [], note: '全部有结论' };
+  const emptyList = { ...watching, state: 'stopped' as const, pending: 0, total: 0, items: [] };
+
+  // watching + pending > 0
+  const menuWatching = renderToStaticMarkup(createElement(FixWatchMenu, { call: noop, initial: watching }));
+  assert.match(menuWatching, /还没结论的 2 条/);
+  assert.match(menuWatching, /f_a/);
+  assert.doesNotMatch(menuWatching, /都已经有结论了/);
+
+  // stopped + pending > 0：绝不能误报「都已经有结论了」
+  const menuStopped = renderToStaticMarkup(createElement(FixWatchMenu, { call: noop, initial: stoppedPending }));
+  assert.match(menuStopped, /修复监督已暂停，还有 2 条未写回归宿/);
+  assert.match(menuStopped, /f_a/);
+  assert.doesNotMatch(menuStopped, /都已经有结论了/);
+
+  // pending === 0 且 total > 0
+  const menuDone = renderToStaticMarkup(createElement(FixWatchMenu, { call: noop, initial: finished }));
+  assert.match(menuDone, /清单里 3 条都已经有结论了/);
+
+  // total === 0 / loading / error
+  assert.match(renderToStaticMarkup(createElement(FixWatchMenu, { call: noop, initial: emptyList })), /还没有待修复清单/);
+  assert.match(renderToStaticMarkup(createElement(FixWatchMenu, { call: noop, initial: null })), /正在读/);
+  assert.match(renderToStaticMarkup(createElement(FixWatchMenu, { call: noop, initialError: 'RPC 不可用' })), /读不到修复进度：RPC 不可用/);
+
+  // FixWatchItem 展开与 finished 态不重复渲染「修复完成 修复完成」
+  const chipOpen = renderToStaticMarkup(createElement(FixWatchItem, { call: noop, initial: stoppedPending, initialOpen: true }));
+  assert.match(chipOpen, /修复监督已暂停，还有 2 条未写回归宿/);
+  const chipDone = renderToStaticMarkup(createElement(FixWatchItem, { call: noop, initial: finished }));
+  assert.equal((chipDone.match(/修复完成/g) ?? []).length, 1, '修复完成文案只出现一次，不重复拼接');
+});

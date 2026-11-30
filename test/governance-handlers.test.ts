@@ -35,7 +35,7 @@ async function seeded(): Promise<{ repo: string; state: GovernanceState; deps: R
   return { repo, state, deps: {} };
 }
 
-const call = async (endpoint: 'pro-tester/scenario' | 'pro-tester/govern', body: Record<string, unknown>, repo: string, extra: Record<string, unknown> = {}) =>
+const call = async (endpoint: 'pro-tester/scenario' | 'pro-tester/new', body: Record<string, unknown>, repo: string, extra: Record<string, unknown> = {}) =>
   panelHandlers[endpoint]!({ sessionId: 's', cwd: repo, ...body } as never, {
     storeFor: () => new RunStore(scratchPath(`gov-handlers-${Math.random().toString(36).slice(2)}.json`)),
     subagents: undefined,
@@ -63,21 +63,19 @@ test('场景标「不需要」= 删掉它，并淘汰它名下的用例（用户
   assert.equal(state.cases[0]!.status, 'dropped', '它名下的用例一起淘汰');
 });
 
-test('治理任务书投不出去时：没有通道 / 通道拒绝，都要如实报错', async () => {
+test('治理执行统一走 pro-tester/new（mode=governance）：自动落成治理模式并按治理三方向开跑', async () => {
   const { repo } = await seeded();
-  await assert.rejects(
-    () => call('pro-tester/govern', {}, repo),
-    /没接上主对话通道/,
-    '没有 notifyMainSession 就不许假装投了',
-  );
-  await assert.rejects(
-    () => call('pro-tester/govern', {}, repo, { notifyMainSession: () => ({ ok: false, reason: '会话不在内存里' }) }),
-    /会话不在内存里/,
-    '宿主给的理由要原样透出来',
-  );
-  const ok = (await call('pro-tester/govern', {}, repo, { notifyMainSession: () => ({ ok: true, woke: false }) })) as { woke: boolean; pending: number };
-  assert.equal(ok.woke, false, '没能唤醒也要如实回（面板会说清"它不会自己开始"）');
-  assert.equal(ok.pending, 1, '回执带上当时待确认的场景数');
+  const { fakeSubagents, findingsPayload } = await import('./helpers/subagents.js');
+  const fake = fakeSubagents(({ label }) => ({ structured: findingsPayload(label) }));
+  const store = new RunStore(scratchPath(`gov-new-${Math.random().toString(36).slice(2)}.json`));
+  const created = (await call('pro-tester/new', { mode: 'governance' }, repo, { storeFor: () => store, subagents: fake.seam })) as {
+    run: { title: string; scope: { mode: string }; tasks: { strategy?: string }[] };
+    autoDispatch: { started: boolean; tasks?: number };
+  };
+  assert.equal(created.run.scope.mode, 'governance');
+  assert.match(created.run.title, /测试套件治理/);
+  assert.equal(created.autoDispatch.started, true);
+  assert.deepEqual(created.run.tasks.map((t) => t.strategy).sort(), ['suite-consolidate', 'suite-coverage', 'suite-hygiene']);
 });
 
 test('tester_coverage：只把状态改成 confirmed，不许把 steps / expected 清空', async () => {

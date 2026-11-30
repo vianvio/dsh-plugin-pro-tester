@@ -11,13 +11,13 @@
  * 2. **回执带"来源"**：用户看到"文件里设的"还是"环境变量压着的"——否则会出现"我在面板上关了，
  *    怎么还开着"这种没法排查的现象（环境变量优先）。
  */
-import { CONFIG_FLAGS, configPath, flagSource, readConfig, writeConfigFlag } from '../persistence/config.js';
+import { CONFIG_FLAGS, configFlag, configPath, flagSource, lastConfigReadError, readConfig, writeConfigFlag } from '../persistence/config.js';
 import { goodTesterHome } from '../persistence/home.js';
 import { textOf, type HandlerDeps, type PanelBody, type PanelHandler } from './panel-deps.js';
-import type { HostBuildInfo } from '../panel/types.js';
+import type { HostBuildInfo } from '../domain/types.js';
 
 export interface SettingsSnapshot {
-  flags: { key: string; label: string; hint: string; value: boolean; source: 'env' | 'file' | 'default' }[];
+  flags: { key: string; env: string; label: string; hint: string; value: boolean; source: 'env' | 'file' | 'default' }[];
   paths: { home: string; configFile: string; runs: string };
   /** 面板那条路要用的信息：它在对话区的哪个 tab、宿主半是不是旧代码。 */
   panelHint: { where: string; hostBuild: HostBuildInfo | null };
@@ -25,14 +25,17 @@ export interface SettingsSnapshot {
 
 /** 当前设置（面板每次打开都现读：文件改了不用重启宿主）。 */
 export function settingsSnapshot(deps: HandlerDeps): SettingsSnapshot {
-  const config = readConfig();
+  readConfig();
+  const readErr = lastConfigReadError();
+  if (readErr) deps.logWarn?.('开关文件读取异常，已按默认值回退', readErr);
   return {
     flags: CONFIG_FLAGS.map((flag) => ({
       key: flag.key,
+      env: flag.env,
       label: flag.label,
       hint: flag.hint,
-      // 默认开的开关（`defaultOn`）在没有显式设置时也算"开"——面板显示的必须与真实行为一致。
-      value: typeof config[flag.key] === 'boolean' ? config[flag.key] === true : process.env[flag.env] === '1' || flag.defaultOn === true,
+      // 与运行期 `configFlag` 同一判据：环境变量优先，其次文件，再默认。
+      value: configFlag(flag.env, flag.key, flag.defaultOn === true),
       source: flagSource(flag.env, flag.key),
     })),
     paths: { home: goodTesterHome(), configFile: configPath(), runs: `${goodTesterHome()}/runs` },
@@ -52,7 +55,7 @@ export const settingsHandlers: Record<'pro-tester/settings' | 'pro-tester/settin
     if (!flag) throw new Error(`没有这个开关：${key || '（空）'}。这台插件认识的开关：${CONFIG_FLAGS.map((item) => item.key).join('、')}。`);
     const value = (body as { value?: unknown }).value;
     if (typeof value !== 'boolean') throw new Error(`开关 ${key} 只认真布尔（true / false），收到的是 ${JSON.stringify(value)}。`);
-    writeConfigFlag(key, value);
+    await writeConfigFlag(key, value);
     deps.log('设置已写入开关文件', { key, value, configFile: configPath() });
     return settingsSnapshot(deps);
   },

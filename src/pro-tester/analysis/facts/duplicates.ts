@@ -19,6 +19,7 @@
 import { createHash } from 'node:crypto';
 import { isTestPath, showPath } from '../fs.js';
 import { createSourceAccess, lineAt, type SourceAccess } from '../imports.js';
+import { loadRepoConfig } from '../repo-config.js';
 import { truncatedList, unreadableLines, withUnreadable } from '../report.js';
 import type { Fact, FactProvider } from '../types.js';
 
@@ -51,44 +52,43 @@ interface Range {
   start: number;
   end: number;
   line: number;
+  children: Range[];
 }
 
-/** 掩码文本上配平花括号，取每个对象字面量 `{…}` 的区间与行号（串/模板里的花括号已被掩掉）。 */
+function pushBucket<K, V>(map: Map<K, V[]>, key: K, value: V): void {
+  const bucket = map.get(key);
+  if (bucket) bucket.push(value);
+  else map.set(key, [value]);
+}
+
+/** 掩码文本上单趟栈配平花括号（O(R)），同时把直接子对象挂到父节点 `children`，消除 O(R²) 过滤。 */
 function objectRanges(code: string, starts: number[]): Range[] {
   const ranges: Range[] = [];
-  const stack: number[] = [];
+  const stack: Range[] = [];
   for (let index = 0; index < code.length; index += 1) {
     const char = code[index]!;
-    if (char === '{') stack.push(index);
-    else if (char === '}') {
-      const start = stack.pop();
-      if (start !== undefined) ranges.push({ start, end: index + 1, line: lineAt(starts, start) });
+    if (char === '{') {
+      stack.push({ start: index, end: -1, line: lineAt(starts, index), children: [] });
+    } else if (char === '}') {
+      const node = stack.pop();
+      if (node !== undefined) {
+        node.end = index + 1;
+        ranges.push(node);
+        const parent = stack[stack.length - 1];
+        if (parent) parent.children.push(node);
+      }
     }
   }
   return ranges;
 }
 
-/**
- * 把文件切成"映射块"：**每个对象字面量一块**，键集合至少 `MIN_MAP_KEYS` 个。
- *
- * 为什么按对象而不是按"连续 key: value 行"：同一个对象在 JSX 里内联时（`style={{ … }}`），
- * 前后相邻的行往往是别的 style 条目，按行拼块会把键集合稀释掉——于是逐字相同的 `card` 样式对象
- * 反而漏掉。按配平出来的对象取键集合，嵌在任意上下文里的同一份对象都能对上。
- *
- * 值**不只字符串**：`borderRadius: 8` / `enabled: true` / `mode: MODES.fast` 都是映射条目。
- * 裸标识符值加一道防线：行尾带 `;` 的行按类型注解处理（`id: string;` / `state: CheckState;`），
- * 不然两个接口重名就会冒充"重复的映射块"。
- */
 function mapBlocks(file: string, raw: string, code: string, starts: number[]): MapBlock[] {
   const ranges = objectRanges(code, starts);
   const blocks: MapBlock[] = [];
   for (const range of ranges) {
-    // 只数这个对象**自己**的顶层条目：嵌套对象里的键属于嵌套对象那一块。
-    // 区间按"挖掉所有嵌套对象"来切（只按子对象起点切会把子对象内容也算进来）。
-    const children = ranges.filter((child) => child.start > range.start && child.end < range.end).sort((left, right) => left.start - right.start);
     const intervals: { from: number; to: number }[] = [];
     let cursor = range.start;
-    for (const child of children) {
+    for (const child of range.children) {
       if (child.start > cursor) intervals.push({ from: cursor, to: child.start });
       cursor = Math.max(cursor, child.end);
     }
@@ -129,35 +129,51 @@ const significantLine = (line: string): boolean => line.length > 2 && !/^[)}\];,
  * 逐行窗口会互相重叠，所以命中后把覆盖区间记下来，同一个连续块的后续窗口不再重复报
  * （一个 9 行重复块只报一条，不是 4 条）。
  */
-function statementClones(files: { file: string; lines: string[] }[]): { label: string; lines: string[]; locations: CloneLoc[] }[] {
+function statementClones(files: { file: string; lines: string[] }[], windowSize = CLONE_WINDOW): { label: string; lines: string[]; locations: CloneLoc[] }[] {
+  const minSignificant = Math.min(MIN_CLONE_SIGNIFICANT, windowSize);
   const windows = new Map<string, CloneLoc[]>();
   for (const { file, lines } of files) {
-    for (let index = 0; index + CLONE_WINDOW <= lines.length; index += 1) {
-      const window = lines.slice(index, index + CLONE_WINDOW);
-      if (!window[0]!.length) continue; // 空行开头不报（`},` 开头可以：报告里指得出是哪一块）
-      if (window.filter(significantLine).length < MIN_CLONE_SIGNIFICANT) continue;
-      const signature = window.join('\n');
-      windows.set(signature, [...(windows.get(signature) ?? []), { file, line: index + 1 }]);
+    for (let index = 0; index + windowSize <= lines.length; index += 1) {
+      if (!lines[index]!.length) continue; // 空行开头不报
+      let sigCount = 0;
+      for (let offset = 0; offset < windowSize; offset += 1) {
+        if (significantLine(lines[index + offset]!)) sigCount += 1;
+      }
+      if (sigCount < minSignificant) continue;
+      const signature = lines.slice(index, index + windowSize).join('\n');
+      pushBucket(windows, signature, { file, line: index + 1 });
     }
   }
-  const groups = [...windows.entries()]
-    .map(([signature, locations]) => ({ lines: signature.split('\n'), locations: [...locations].sort((left, right) => left.file.localeCompare(right.file) || left.line - right.line) }))
-    .filter(({ locations }) => new Set(locations.map((location) => location.file)).size > 1)
-    .sort((left, right) => {
-      const production = (group: { locations: CloneLoc[] }): number => group.locations.filter((location) => !isTestPath(location.file)).length;
-      const files = new Set(right.locations.map((location) => location.file)).size - new Set(left.locations.map((location) => location.file)).size;
-      if (production(right) - production(left)) return production(right) - production(left);
-      if (files) return files;
-      return `${left.locations[0]!.file}:${left.locations[0]!.line}`.localeCompare(`${right.locations[0]!.file}:${right.locations[0]!.line}`);
+  const groups: { lines: string[]; locations: CloneLoc[]; prodCount: number; fileCount: number; sortKey: string }[] = [];
+  for (const [signature, rawLocations] of windows) {
+    if (rawLocations.length < 2) continue;
+    const distinctFiles = new Set<string>();
+    for (const loc of rawLocations) distinctFiles.add(loc.file);
+    if (distinctFiles.size < 2) continue;
+    const locations = [...rawLocations].sort((left, right) => left.file.localeCompare(right.file) || left.line - right.line);
+    let prodCount = 0;
+    for (const loc of locations) if (!isTestPath(loc.file)) prodCount += 1;
+    groups.push({
+      lines: signature.split('\n'),
+      locations,
+      prodCount,
+      fileCount: distinctFiles.size,
+      sortKey: `${locations[0]!.file}:${locations[0]!.line}`,
     });
+  }
+  groups.sort((left, right) =>
+    (right.prodCount - left.prodCount)
+    || (right.fileCount - left.fileCount)
+    || left.sortKey.localeCompare(right.sortKey),
+  );
 
   const covered = new Map<string, { start: number; end: number }[]>();
   const isCovered = (location: CloneLoc): boolean => (covered.get(location.file) ?? []).some((range) => location.line >= range.start && location.line < range.end);
   const claim = (location: CloneLoc): void => {
     const ranges = covered.get(location.file) ?? [];
     const range = ranges.find((item) => location.line >= item.start && location.line < item.end);
-    if (range) range.end = Math.max(range.end, location.line + CLONE_WINDOW);
-    else ranges.push({ start: location.line, end: location.line + CLONE_WINDOW });
+    if (range) range.end = Math.max(range.end, location.line + windowSize);
+    else ranges.push({ start: location.line, end: location.line + windowSize });
     covered.set(location.file, ranges);
   };
 
@@ -188,7 +204,7 @@ export const duplicateFacts: FactProvider = {
     const byHash = new Map<string, string[]>();
     for (const [file, entry] of texts) {
       const hash = createHash('sha1').update(entry.raw).digest('hex');
-      byHash.set(hash, [...(byHash.get(hash) ?? []), file]);
+      pushBucket(byHash, hash, file);
     }
     const identical = [...byHash.values()].filter((group) => group.length > 1).slice(0, MAX_GROUPS);
 
@@ -196,8 +212,7 @@ export const duplicateFacts: FactProvider = {
     const byKeys = new Map<string, MapBlock[]>();
     for (const [file, entry] of texts) {
       for (const block of mapBlocks(file, entry.raw, entry.code, entry.starts)) {
-        const signature = block.keys.join(',');
-        byKeys.set(signature, [...(byKeys.get(signature) ?? []), block]);
+        pushBucket(byKeys, block.keys.join(','), block);
       }
     }
     const sameMaps = [...byKeys.values()].filter((group) => group.length > 1).slice(0, MAX_GROUPS);
@@ -205,12 +220,14 @@ export const duplicateFacts: FactProvider = {
     // 3) 重名导出。
     const byExport = new Map<string, string[]>();
     for (const [file, entry] of texts) {
-      for (const match of entry.comments.matchAll(EXPORTED)) byExport.set(match[1]!, [...(byExport.get(match[1]!) ?? []), file]);
+      for (const match of entry.comments.matchAll(EXPORTED)) pushBucket(byExport, match[1]!, file);
     }
     const sameExports = [...byExport.entries()].filter(([, files]) => files.length > 1).slice(0, MAX_GROUPS);
 
-    // 4) 语句级克隆。
-    const clones = statementClones([...texts].map(([file, entry]) => ({ file, lines: entry.comments.split('\n').map(normalizeLine) })));
+    // 4) 语句级克隆（支持仓库配置 `.pro-tester/config.json` 覆盖窗口行数）。
+    const cloneWindow = loadRepoConfig(scope.repoRoot).config.duplicateMinLines ?? CLONE_WINDOW;
+    const minSig = Math.min(MIN_CLONE_SIGNIFICANT, cloneWindow);
+    const clones = statementClones([...texts].map(([file, entry]) => ({ file, lines: entry.comments.split('\n').map(normalizeLine) })), cloneWindow);
 
     return [
       {
@@ -234,7 +251,7 @@ export const duplicateFacts: FactProvider = {
         exitCode: 0,
       },
       {
-        command: `pro-tester:facts/duplicates（语句级克隆：连续 ${CLONE_WINDOW} 行归一化（空白/引号统一）后相同、其中至少 ${MIN_CLONE_SIGNIFICANT} 行有内容，出现在不止一个文件里）`,
+        command: `pro-tester:facts/duplicates（语句级克隆：连续 ${cloneWindow} 行归一化（空白/引号统一）后相同、其中至少 ${minSig} 行有内容，出现在不止一个文件里）`,
         output: withUnreadable(
           clones.length
             ? truncatedList(
@@ -243,7 +260,7 @@ export const duplicateFacts: FactProvider = {
                 MAX_CLONES,
                 (rest) => `…（还有 ${rest} 组未列出）`,
               )
-            : `没有跨文件的连续行块克隆（只查连续 ${CLONE_WINDOW} 行、≥${MIN_CLONE_SIGNIFICANT} 行有内容的逐字重复；键集合相同的对象字面量见上一条）`,
+            : `没有跨文件的连续行块克隆（只查连续 ${cloneWindow} 行、≥${minSig} 行有内容的逐字重复；键集合相同的对象字面量见上一条）`,
           unreadable,
         ),
         exitCode: 0,

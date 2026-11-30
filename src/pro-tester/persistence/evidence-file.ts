@@ -13,7 +13,8 @@
  * 2. **坏行不算错**：一行 JSON 解析不了就跳过并计数，让 `RunStore` 留一条日志——证据是数据，不是凭据；
  * 3. **清空 run 时一并清掉**：`clear()` 之后旁路文件里的旧证据不该在下次读盘时复活。
  */
-import { appendFile, readFile, unlink } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, unlink } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import type { Evidence, Run } from '../domain/types.js';
 
 /** 一份 run 的旁路证据文件路径（与 run 文件同级、同名加后缀）。 */
@@ -22,6 +23,7 @@ export const evidencePathOf = (runPath: string): string => `${runPath}.evidence.
 /** 追加证据（一行一条）。空数组不碰盘。 */
 export async function appendEvidence(path: string, items: Evidence[]): Promise<void> {
   if (!items.length) return;
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   await appendFile(path, `${items.map((item) => JSON.stringify(item)).join('\n')}\n`, { mode: 0o600 });
 }
 

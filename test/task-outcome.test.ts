@@ -16,7 +16,7 @@ import { strategySummary } from '../src/pro-tester/reporting/cluster.js';
 import { renderReport } from '../src/pro-tester/reporting/markdown.js';
 import { ProTesterPanel } from '../src/pro-tester/panel/index.js';
 import { ProcessTab } from '../src/pro-tester/panel/tabs/process.js';
-import { DirectionBar, ALL_DIRECTIONS } from '../src/pro-tester/panel/direction-bar.js';
+import { DirectionBar, ALL_DIRECTIONS, DEFAULT_PROBE_DIRECTIONS } from '../src/pro-tester/panel/direction-bar.js';
 import { STRATEGY_IDS } from '../src/pro-tester/domain/strategy.js';
 import type { Finding } from '../src/pro-tester/domain/types.js';
 
@@ -59,10 +59,10 @@ test('同一份 run：报告抬头、过程页、方向条都覆盖 aborted 且�
   const bar = renderToStaticMarkup(
     createElement(DirectionBar, { run, busy: false, act: async () => ({}) } as never),
   );
-  // 未执行 = 全部方向 - 这份 run 里落定的 3 个（已完成/失败/已中止各一）；**别手写数字**（加一个方向就烂）。
-  const undone = ALL_DIRECTIONS.length - 3;
+  // 未执行 = 当前模式目标方向数 - 这份 run 里落定的 3 个（已完成/失败/已中止各一）；**别手写数字**。
+  const undone = DEFAULT_PROBE_DIRECTIONS.length - 3;
   assert.match(bar, new RegExp(`方向：已完成 1 · 失败 1 · 已中止 1 · 执行中 0 · 未执行 ${undone}`), '方向条：aborted 有自己的状态');
-  assert.match(bar, new RegExp(`补跑未完成的（${ALL_DIRECTIONS.length - 1}）`), '未完成 = 未执行 + 失败 + 已中止（不含已完成）');
+  assert.match(bar, new RegExp(`补跑未完成的（${DEFAULT_PROBE_DIRECTIONS.length - 1}）`), '未完成 = 未执行 + 失败 + 已中止（不含已完成）');
 
   const panel = renderToStaticMarkup(createElement(ProTesterPanel, { call: async () => ({ run, parallelism: { available: false, providers: [] } }), state: { run, parallelism: { available: false, providers: [] } } } as never));
   assert.match(panel, new RegExp(`方向：已完成 1 · 失败 1 · 已中止 1 · 执行中 0 · 未执行 ${undone}`));

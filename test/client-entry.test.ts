@@ -22,7 +22,7 @@ const SRC = fileURLToPath(new URL('../src/', import.meta.url));
 const BUNDLE = fileURLToPath(new URL('../lib/client.js', import.meta.url));
 const require_ = createRequire(import.meta.url);
 
-type Config = { name: string; id: string; inject?: () => Record<string, unknown> };
+type Config = { name: string; id: string; inject?: (sessionId?: string) => Record<string, unknown> };
 type Register = (def: Config) => unknown;
 
 interface ClientModule {
@@ -36,6 +36,7 @@ function loadClient(): ClientModule | null {
   let spec: { id?: string; factory?: (req: (id: string) => unknown) => ClientModule } | undefined;
   scope.window = { __ModuleLoader__: { load: (loaded: typeof spec) => { spec = loaded; } } };
   try {
+    delete require_.cache[BUNDLE];
     require_(BUNDLE);
   } finally {
     delete scope.window;
@@ -66,23 +67,24 @@ function fakeCtx(snapshot: unknown = { current: 'session-1', byId: { 'session-1'
     sessions: { list: { getSnapshot: () => snapshot } },
     get: () => undefined,
   };
-  return { ctx, injects, registered, rpcCalls, reply: (value: unknown) => { reply = value; }, fail: (error: Error) => { thrown = error; } };
+  return { ctx, injects, registered, rpcCalls, select: (value: unknown) => { snapshot = value; }, reply: (value: unknown) => { reply = value; }, fail: (error: Error) => { thrown = error; } };
 }
 
 /**
- * 挂载点清单（**三个，各有各的职责**）：
+ * 挂载点清单（input.dock 的两个注册项各有职责）：
  *
  * * `conversation.view` —— 对话区「对话 / 轨迹」那一行多出来的「测试专家」tab，注册进去的组件就是视图本体（干活的界面）；
  * * `settings.section` —— 设置页里的**插件设置表单**（开关 + 只读信息；不是面板本体）；
  * * `conversation.input.dock` —— 输入框那条状态栏上的**修复监督芯片**（结构化状态 + 展开细节 + 手动停止）。
+ *   另一个 `pro-tester-new` 注册项只在空白新会话显示，排到输入框下方，打开测试表单。
  *
  * 右侧那根共享栏（`shell.overlay`）与头部右上角那颗开关，都已经删掉：面板不再住在窄栏里
  * （见 `src/client.tsx` 的文件头）。
  */
-const MOUNTS = ['conversation.view', 'conversation.input.dock', 'settings.section'];
-const IDS = ['pro-tester', 'pro-tester-watch', 'pro-tester'];
+const MOUNTS = ['conversation.view', 'conversation.input.dock', 'conversation.input.dock', 'settings.section'];
+const IDS = ['pro-tester', 'pro-tester-new', 'pro-tester-watch', 'pro-tester'];
 
-test('客户端半入口：两个挂载点与组件 id 一个不许少（加载真产物 lib/client.js）', async (t) => {
+test('客户端半入口：挂载点与组件 id 一个不许少（加载真产物 lib/client.js）', async (t) => {
   const client = loadClient();
   if (!client) return t.skip('还没跑 npm run build（npm test 会先构建）');
   const fake = fakeCtx();
@@ -98,9 +100,20 @@ test('客户端半入口：两个挂载点与组件 id 一个不许少（加载�
   assert.equal(typeof payload.call, 'function');
   assert.equal(payload.closeDetails, undefined);
   const session = (payload.session as () => unknown)();
-  assert.deepEqual(session, { id: 'session-1', cwd: '/work/ws' }, '当前会话是活读取（切会话要跟着切）');
+  assert.deepEqual(session, { id: 'session-1', cwd: '/work/ws' }, '面板固定自己的主会话');
   const value = await (payload.call as (endpoint: string, body?: unknown) => Promise<unknown>)('pro-tester/state', { sessionId: 'session-1' });
   assert.deepEqual(value, { hello: 1 });
+  assert.deepEqual(fake.rpcCalls.at(-1), ['/pro-tester', 'pro-tester/state', { sessionId: 'session-1' }]);
+  const launch = fake.registered.find((entry) => entry.id === 'pro-tester-new')!.inject!();
+  assert.deepEqual((launch.panelSession as () => unknown)(), session, '新会话入口与对话视图使用同一个当前会话');
+  fake.select({ current: 'session-2', byId: { 'session-1': { cwd: '/work/ws' }, 'session-2': { cwd: '/work/other' } } });
+  await (launch.call as (endpoint: string, body?: unknown) => Promise<unknown>)('pro-tester/fix', { sessionId: 'session-2' });
+  assert.deepEqual(fake.rpcCalls.at(-1), ['/pro-tester', 'pro-tester/fix', { sessionId: 'session-1' }], '切换界面后动作仍属于原诊断，payload 也不能改投主会话');
+  assert.deepEqual((launch.panelSession as () => unknown)(), { id: 'session-1', cwd: '/work/ws' });
+  const fixedSlot = fake.registered[0]!.inject!('session-1');
+  await (fixedSlot.call as (endpoint: string) => Promise<unknown>)('pro-tester/state');
+  assert.deepEqual(fake.rpcCalls.at(-1), ['/pro-tester', 'pro-tester/state', { sessionId: 'session-1' }], 'slot 明确传入的会话优先于当前屏幕的会话');
+  await (launch.call as (endpoint: string) => Promise<unknown>)('pro-tester/state');
   assert.deepEqual(fake.rpcCalls.at(-1), ['/pro-tester', 'pro-tester/state', { sessionId: 'session-1' }]);
 
   // **0.2.0 的形状**（真事故）：快照上没有 `current`，屏幕上的会话由 `retainedBy.mainView > 0` 表示。
@@ -115,7 +128,7 @@ test('客户端半入口：两个挂载点与组件 id 一个不许少（加载�
   client.apply(modern.ctx);
   modern.injects.forEach((entry) => entry.make());
   const modernSession = (modern.registered[0]!.inject!().session as () => unknown)();
-  assert.deepEqual(modernSession, { id: 'session-new', cwd: '/work/on-screen' }, '0.2.0：主视图持有的那个会话才是当前会话');
+  assert.deepEqual(modernSession, { id: 'session-new', cwd: '/work/on-screen' }, '0.2.0：没有 slot id 的旧调用从主视图捕获会话');
 
   // 失败翻译：通道没接住（HTTP 405）时必须给出"宿主半没上线"那句人话。
   const failing = fakeCtx();
@@ -159,4 +172,57 @@ test('面板里的端点名只认唯一名单：写错一个字母，这条就�
 test('端点名单与宿主实现表是同一份（不是两处各写一遍）', async () => {
   const router = await import('../src/pro-tester/panel-rpc/router.js');
   assert.deepEqual([...router.PANEL_ENDPOINTS].sort(), [...PANEL_ENDPOINTS].sort(), '客户端名单与宿主实现表必须逐条一致');
+});
+
+function clientLogs() {
+  return (globalThis as unknown as { __dshDiagLogs: Map<string, { clear(): void; list(): { level: string; scope: string; data?: Record<string, unknown> }[] }> }).__dshDiagLogs.get('pro-tester-client')!;
+}
+
+test('传输失败在共享入口留下脱敏错误、会话、端点及耗时，并保持抛错', async () => {
+  const client = loadClient();
+  assert.ok(client);
+  const host = fakeCtx();
+  host.fail(new Error('TRANSPORT_OFFLINE apiKey=very-secret-value'));
+  client.apply(host.ctx);
+  host.injects.forEach((entry) => entry.make());
+  const call = host.registered[0]!.inject!().call as (endpoint: string) => Promise<unknown>;
+  clientLogs().clear();
+  await assert.rejects(call('pro-tester/watch'), /TRANSPORT_OFFLINE/);
+  const entry = clientLogs().list().find((entry) => entry.level === 'warn' && entry.scope === 'rpc');
+  assert.ok(entry);
+  assert.equal(entry.data?.endpoint, 'pro-tester/watch');
+  assert.equal(entry.data?.sessionId, 'session-1');
+  assert.equal(typeof entry.data?.ms, 'number');
+  assert.equal(entry.data?.name, 'Error');
+  assert.match(String(entry.data?.stack), /TRANSPORT_OFFLINE/);
+  assert.match(String(entry.data?.error), /<redacted>/);
+  assert.ok(!JSON.stringify(clientLogs().list()).includes('very-secret-value'));
+});
+
+test('会话快照故障保留阶段证据并阻止会话级无身份 RPC；固定身份与全局设置页仍可用', async () => {
+  const client = loadClient();
+  assert.ok(client);
+  const host = fakeCtx();
+  client.apply(host.ctx);
+  host.injects.forEach((entry) => entry.make());
+  const pinned = host.registered[0]!.inject!().call as (endpoint: string) => Promise<unknown>;
+  const watchCall = host.registered.find((entry) => entry.id === 'pro-tester-watch')!.inject!().call as (endpoint: string) => Promise<unknown>;
+  const settings = host.registered.find((entry) => entry.name === 'settings.section')!.inject!().call as (endpoint: string) => Promise<unknown>;
+  host.ctx.sessions.list.getSnapshot = () => { throw new Error('SNAPSHOT_OFFLINE token=very-secret-value'); };
+  clientLogs().clear();
+  await assert.rejects(watchCall('pro-tester/watch'), /SNAPSHOT_OFFLINE/);
+  assert.equal(host.rpcCalls.length, 0);
+  assert.throws(() => host.registered[0]!.inject!(), /SNAPSHOT_OFFLINE/);
+  const entries = clientLogs().list();
+  assert.ok(entries.some((entry) => entry.level === 'warn' && entry.data?.stage === 'session-snapshot' && String(entry.data.error).includes('SNAPSHOT_OFFLINE') && String(entry.data.stack).includes('SNAPSHOT_OFFLINE')));
+  assert.ok(!JSON.stringify(entries).includes('very-secret-value'));
+  // 全局设置页使用基础 call，不耦合当前会话快照：即使快照异常也照常可用。
+  await settings('pro-tester/settings');
+  assert.deepEqual(host.rpcCalls.at(-1), ['/pro-tester', 'pro-tester/settings', {}]);
+  await pinned('pro-tester/state');
+  assert.deepEqual(host.rpcCalls.at(-1), ['/pro-tester', 'pro-tester/state', { sessionId: 'session-1' }]);
+  host.ctx.sessions.list.getSnapshot = () => ({});
+  clientLogs().clear();
+  await watchCall('pro-tester/watch');
+  assert.ok(!clientLogs().list().some((entry) => entry.scope === 'session'), '正常无会话不能误报快照故障');
 });

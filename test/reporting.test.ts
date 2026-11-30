@@ -6,7 +6,7 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { STRATEGY_IDS } from '../src/pro-tester/domain/strategy.js';
+import { PROBE_STRATEGIES } from '../src/pro-tester/domain/strategy.js';
 import { createRun, markReported, pushEvent, recordEvidence, recordFinding, settleTask, startTask } from '../src/pro-tester/persistence/mutations.js';
 import { clusterFindings, strategySummary } from '../src/pro-tester/reporting/cluster.js';
 import { detailOf } from '../src/pro-tester/reporting/detail.js';
@@ -155,7 +155,7 @@ test('跨方向汇总：同一处的发现聚成一簇，互相印证的排在�
   assert.equal(clusters[0]!.verified, 2, '两条都带证据 → 都算已验证');
 
   const summaries = strategySummary(run);
-  assert.equal(summaries.length, STRATEGY_IDS.length, '有方向跑过时，全部方向都要摆上桌（含没跑的）');
+  assert.equal(summaries.length, PROBE_STRATEGIES.length, '有方向跑过时，当前模式的全部方向都要摆上桌（含没跑的）');
   assert.equal(summaries.find((item) => item.strategy === 'architecture')?.findings, 1);
   assert.equal(summaries.find((item) => item.strategy === 'behavior')?.covered, false, '未执行的方向标成未覆盖');
 

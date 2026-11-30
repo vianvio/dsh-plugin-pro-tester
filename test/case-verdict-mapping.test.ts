@@ -69,6 +69,6 @@ test('真跑：超时是**有名字的结局**（exit 124），不是"失败"', 
   const archived = store.current()!.evidence[0]!;
   assert.equal(archived.exitCode, 124);
   assert.match(archived.output, /超时/, '证据里要写明"这是超时被终止前的输出"');
-  assert.equal(existsSync(`${repo}/.pro-tester/${run.findings[0]!.id}.test.mjs`), true, '用例本身照旧落在仓库里（能重跑）');
+  assert.equal(existsSync(`${repo}/.pro-tester/tmp/${run.id}/${run.findings[0]!.id}.test.mjs`), true, '用例本身照旧落在仓库 tmp 目录里（能重跑）');
   assert.deepEqual(logs.filter((line) => /结束/.test(line.message)).map((line) => line.data?.outcome), ['timeout'], '结束那一行也写同一个判词');
 });

@@ -47,8 +47,7 @@ export type NotifyResult = { ok: true; woke: boolean; messageId?: string } | { o
 
 export function notifyMainSession(ctx: Context, sessionId: string | undefined, text: string): NotifyResult {
   if (!agentsOf(ctx)) return { ok: false, reason: '这台宿主没有 agents 服务：无法把清单投进主对话。' };
-  // 这里允许"只有一个根 agent 就投给它"：投消息猜错只是投给了一个人；派探针猜错会跑错工作区，
-  // 所以那条路不猜（见 agents.ts）。
+  // 已绑定主会话必须精确命中；仅未提供 id 的旧调用可以退到唯一根 agent。
   const target = liveAgentFor(ctx, sessionId, { guessSoleRoot: true }) as DeliverySeam | undefined;
   if (!target) return { ok: false, reason: '主对话不在内存里：先打开要修复的那个会话，再从它的面板上点。' };
 

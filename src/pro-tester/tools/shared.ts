@@ -1,12 +1,14 @@
 /**
- * 十个工具共用的东西：依赖、输出契约、前置检查（张数与 `TOOL_NAMES` 一致，改张数时这里也要改）。
+ * 九个工具共用的东西：依赖、输出契约、前置检查（张数与 `TOOL_NAMES` 一致，改张数时这里也要改）。
  *
  * 每个工具的 `description` 都是**契约的一部分**：模型只看得到它，所以"没跑过的不算发现"
  * 这句纪律必须在 description 里出现一次，而不是只写在 skill 里（skill 可能没被加载）。
  */
 import type { Run } from '../domain/types.js';
+import type { CleanupReport, CleanupRequest } from '../domain/temp-files.js';
 import type { ContractKind } from '../method/contract-check.js';
 import type { ReportFileIo } from '../domain/report-file.js';
+import type { RunCaseResult } from '../dispatch/run-case.js';
 import type { SubagentSeam } from '../dispatch/seam.js';
 import type { RunStore } from '../persistence/run-store.js';
 
@@ -31,6 +33,10 @@ export interface ToolDeps {
   contractRecipe?: (input: { resultPath: string; kind: ContractKind }) => string;
   /** 读交付文件（宿主注入；见 `dispatch/seam.ts` 的 `DispatchDeps.readResultFile`）。 */
   readResultFile?: import('../dispatch/seam.js').DispatchDeps['readResultFile'];
+  /** 收尾清理（宿主注入，与面板共用）。 */
+  cleanup?: (request: CleanupRequest) => Promise<CleanupReport>;
+  /** 跑一条发现的可执行用例（宿主注入，供 `autoRunCases` 开关启用时与面板共用）。 */
+  runCase?: (store: RunStore, runId: string, findingId: string) => Promise<RunCaseResult>;
   /**
    * 报告文件的读写面（宿主注入；契约在 `domain/report-file.ts`，实现是 `host/report-io.ts`）。
    *
@@ -43,6 +49,8 @@ export interface ToolDeps {
   signalFor?: (sessionId?: string) => AbortSignal;
   /** 复用同一个子代理会话（宿主注入；见 `dispatch/seam.ts` 的 `DispatchDeps.reuse`）。 */
   reuse?: import('../dispatch/seam.js').DispatchDeps['reuse'];
+  /** 按当前调用会话动态构造复用接缝（避免启动时冻结 service/sessionId/开关）。 */
+  reuseFor?: (sessionId?: string) => import('../dispatch/seam.js').DispatchDeps['reuse'];
   trackChild?: (sessionId: string | undefined, child: { dispose(): Promise<void> }) => () => void;
   log: (message: string, data?: Record<string, unknown>) => void;
   /** 失败路径的留痕口（宿主接 `diag.warn`；见 `dispatch/seam.ts` 的说明）。没注入就退回 `log`。 */

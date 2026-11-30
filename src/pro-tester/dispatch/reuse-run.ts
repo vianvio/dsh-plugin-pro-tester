@@ -9,12 +9,12 @@
  * （续话式孩子只回 `{childId, messageId}`，它的产出只落在它自己的回合里）。
  */
 import { followupText, turnDraftPath, type ReuseKey } from '../domain/reuse.js';
-import { salvageStructured } from './salvage.js';
+import { parseContractFile } from './salvage.js';
 import type { DispatchDeps, DispatchTaskInput } from './seam.js';
 import type { Finding, Run } from '../domain/types.js';
 
-/** 等它把结果写出来的上限（分钟级任务里的一轮追问，通常远快于此）。 */
-const DRAFT_TIMEOUT_MS = 8 * 60 * 1000;
+/** 复用追问等结果文件的默认上限（与一次性探针总上限对齐，可由 `deps.probeTimeoutMs` 覆盖）。 */
+const DRAFT_TIMEOUT_MS = 30 * 60 * 1000;
 
 export interface ReusedResult {
   structured?: unknown;
@@ -25,14 +25,14 @@ export interface ReusedResult {
 }
 
 /**
- * 试着复用：命中名册 → 投追问 → 等结果文件 → 解析。
+ * 试着复用：命中名册 → 采样 since → 投追问 → 等结果文件 → 统一契约解析。
  *
- * 解析失败（文件里不是合法 JSON）**也算失败**：宁可新起一个，也不要把半截东西喂进回收链路。
+ * 任一步失败即从名册摘除并 drain 失效常驻孩子，回落新起，绝不反复撞同一个坏句柄。
  */
 export async function runViaReuse(deps: DispatchDeps, task: DispatchTaskInput, key: ReuseKey): Promise<ReusedResult | undefined> {
   const reuse = deps.reuse;
   if (!reuse?.enabled) return undefined;
-  const kept = reuse.take(key.key);
+  const kept = reuse.take(key.key, deps.parent);
   if (!kept) return undefined;
 
   const draftPath = turnDraftPath(deps.run.id, `turn-${task.label.slice(0, 24).replace(/[^\w\u4e00-\u9fff-]/g, '_')}-${Date.now().toString(36)}`);
@@ -43,33 +43,30 @@ export async function runViaReuse(deps: DispatchDeps, task: DispatchTaskInput, k
     ...(deps.targets?.trim() ? { delta: deps.targets.trim() } : {}),
     ...(key.kind === 'check' ? { previous: previousVerdictOf(deps.run, task.checkOf) } : { previousFindings: previousTitlesOf(deps.run, task.strategy) }),
   });
+  // 在投追问**之前**采样 since：避免同步或极快写出草稿时 mtime 早于 since 被判陈旧。
+  const since = Date.now();
   const sent = await reuse.followup(kept.childId, text);
   if (!sent.ok) {
-    (deps.logWarn ?? deps.log)?.(`复用失败（追问没投出去）：${sent.error ?? ''}——这次新起一个`, { task: task.label, childId: kept.childId });
+    (deps.logWarn ?? deps.log)?.(`复用失败（追问没投出去）：${sent.error ?? ''}——已摘除并改新起`, { task: task.label, childId: kept.childId });
+    await reuse.evict?.(key.key, deps.parent);
     return undefined;
   }
   deps.log?.('复用同一个子代理：已投追问', { task: task.label, childId: kept.childId });
 
-  const draft = await reuse.awaitDraft(draftPath, Date.now(), DRAFT_TIMEOUT_MS);
+  const draftTimeoutMs = deps.probeTimeoutMs && deps.probeTimeoutMs > 0 ? deps.probeTimeoutMs : DRAFT_TIMEOUT_MS;
+  const draft = await reuse.awaitDraft(draftPath, since, draftTimeoutMs, deps.run);
   if (!draft?.trim()) {
-    (deps.logWarn ?? deps.log)?.('复用失败（等不到结果文件）——这次新起一个', { task: task.label, childId: kept.childId });
+    (deps.logWarn ?? deps.log)?.('复用失败（等不到结果文件）——已摘除并改新起', { task: task.label, childId: kept.childId });
+    await reuse.evict?.(key.key, deps.parent);
     return undefined;
   }
-  const parsed = parseDraft(draft);
+  const parsed = parseContractFile(draft, key.kind === 'check' ? 'check' : 'probe');
   if (parsed === undefined) {
-    (deps.logWarn ?? deps.log)?.('复用失败（结果文件不是合法 JSON）——这次新起一个', { task: task.label });
+    (deps.logWarn ?? deps.log)?.('复用失败（结果文件不是合法契约 JSON）——已摘除并改新起', { task: task.label, childId: kept.childId });
+    await reuse.evict?.(key.key, deps.parent);
     return undefined;
   }
   return { structured: parsed, output: draft, childId: kept.childId, draftPath };
-}
-
-/** 结果文件里可能是纯 JSON，也可能是"叙述 + JSON"（与探针那条路同一套捞回判据）。 */
-function parseDraft(text: string): unknown {
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    return salvageStructured(text, 'probe') ?? undefined;
-  }
 }
 
 /** 上次这个方向报过哪些发现（让它别重复报，也提醒它哪些可能已经变了）。 */

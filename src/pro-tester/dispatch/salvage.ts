@@ -16,11 +16,26 @@
  */
 
 /** 契约的最小形状检查：不是完整 JSON Schema，只问"这是不是那条契约"（探针：`findings` 是数组；复核：`findingId` + `status`）。 */
-function looksLikeContract(value: unknown, kind: 'probe' | 'check'): boolean {
+export function looksLikeContract(value: unknown, kind: 'probe' | 'check'): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const payload = value as Record<string, unknown>;
   if (kind === 'check') return typeof payload.findingId === 'string' && typeof payload.status === 'string';
   return Array.isArray(payload.findings);
+}
+
+/**
+ * 交付/结果文件正文的**唯一权威解析口**（`delivery.ts`、`reuse-run.ts`、`worker.ts` 共用）：
+ * 优先按纯 JSON 解析并过 `looksLikeContract`（拒绝 `null`/原始值/非契约对象），不成立再走 `salvageStructured`。
+ */
+export function parseContractFile(text: string, kind: 'probe' | 'check'): unknown | undefined {
+  if (!text.trim()) return undefined;
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    if (looksLikeContract(parsed, kind)) return parsed;
+  } catch {
+    /* 不是纯 JSON：继续从叙述文本里捞 */
+  }
+  return salvageStructured(text, kind);
 }
 
 /** 裸对象（没套围栏）：一次前向扫描，记下每个顶层 `{…}` 的原文（字符串里的括号不算）。 */

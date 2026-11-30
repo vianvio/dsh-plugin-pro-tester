@@ -10,6 +10,7 @@
  * 不记住它，点完的第一条"用户消息"就会把监督关掉（见 `domain/fix-loop.ts` 的 `ignoreMessageId`）。
  */
 import { startFixWatch } from '../domain/fix-loop.js';
+import { sessionIdForRun } from '../domain/run-session.js';
 import { fixRequestText } from '../domain/fix-request.js';
 import { fixTargets } from '../domain/checklist.js';
 import { pushEvent } from '../persistence/mutations.js';
@@ -28,7 +29,7 @@ export const fixHandlers: Record<'pro-tester/fix' | 'pro-tester/clear', PanelHan
     if (!items.length) throw new Error('没有要处理的条目：清单为空，或全部都复核成"已修复 / 说不清"了。');
     if (!deps.notifyMainSession) throw new Error('这台宿主没接上主对话通道（agents 服务），无法把清单投进去。');
     if (!deps.reportFile) throw new Error('这台宿主没有报告落盘面（reportFile），工单指不到报告文件——先修好装配再试。');
-    const sessionId = textOf(body, 'sessionId');
+    const sessionId = sessionIdForRun(run, textOf(body, 'sessionId'));
 
     // 1) 先出报告（与 `tester_report` 同一个编排）：工单里"细节在哪儿"必须是真的。
     //    阶段留给 `tester_report`（工单本身不是"出报告"）；写不出来就如实拒绝，不投没路径的工单。

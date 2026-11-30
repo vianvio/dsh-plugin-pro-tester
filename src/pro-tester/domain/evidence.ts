@@ -10,7 +10,7 @@
  *
  * 整个文件是纯函数：不读文件、不碰运行期的 run，所以能被单测直接钉住。
  */
-import { MAX_OUTPUT_CHARS, type Evidence, type EvidenceLevel, type Finding } from './types.js';
+import { MAX_OUTPUT_CHARS, type Evidence, type EvidenceLevel, type EvidenceStrength, type Finding } from './types.js';
 
 export interface EvidenceInput {
   command?: string;
@@ -33,6 +33,139 @@ export function evidenceLevelOf(input: EvidenceInput): EvidenceLevel {
   const output = (input.output ?? '').trim();
   return command.length > 0 && output.length > 0 ? 'verified' : 'static';
 }
+
+/** 只读检索/查看类命令（不含执行测试/脚本/构建的命令）。 */
+const READONLY_BIN = /^(?:grep|egrep|fgrep|rg|ag|ack|cat|head|tail|sed|awk|wc|ls|find|stat|file|tree|cut|sort|uniq|tr|nl|less|more|pwd|which|echo|printf)$/;
+const READONLY_GIT_SUBCOMMANDS = new Set([
+  'status', 'log', 'diff', 'show', 'blame', 'ls-files', 'rev-parse', 'branch', 'tag', 'check-ignore', 'grep',
+]);
+const GIT_GLOBAL_VALUE_FLAGS = new Set([
+  '-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env', '--exec-path',
+]);
+const GIT_GLOBAL_BOOL_FLAGS = new Set([
+  '-p', '--paginate', '-P', '--no-pager', '--bare', '--no-replace-objects', '--literal-pathspecs',
+  '--glob-pathspecs', '--noglob-pathspecs', '--icase-pathspecs', '--no-optional-locks', '--no-advice',
+]);
+
+/** 按 shell 单双引号与反斜杠转义切分命令串联/管道段（忽略引号内的 `|`、`||`、`&&`、`;`）。 */
+function splitShellSegments(command: string): string[] {
+  const segments: string[] = [];
+  let current = '';
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+  const flush = (): void => {
+    const trimmed = current.trim();
+    if (trimmed) segments.push(trimmed);
+    current = '';
+  };
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i]!;
+    if (escaped) { current += ch; escaped = false; continue; }
+    if (quote === "'") {
+      current += ch;
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (ch === '\\') { current += ch; escaped = true; continue; }
+    if (quote === '"') {
+      current += ch;
+      if (ch === '"') quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') { quote = ch; current += ch; continue; }
+    if (ch === ';') { flush(); continue; }
+    if (ch === '|') {
+      flush();
+      if (command[i + 1] === '|') i += 1;
+      continue;
+    }
+    if (ch === '&' && command[i + 1] === '&') {
+      flush();
+      i += 1;
+      continue;
+    }
+    current += ch;
+  }
+  flush();
+  return segments;
+}
+
+/** 按 shell 引号规则切出单个命令段的词元（仅用于解析环境变量前缀、程序名与 git 全局选项）。 */
+function splitShellWords(segment: string): string[] {
+  const words: string[] = [];
+  let current = '';
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+  for (let i = 0; i < segment.length; i += 1) {
+    const ch = segment[i]!;
+    if (escaped) { current += ch; escaped = false; continue; }
+    if (quote === "'") { if (ch === "'") quote = null; else current += ch; continue; }
+    if (ch === '\\') { escaped = true; continue; }
+    if (quote === '"') { if (ch === '"') quote = null; else current += ch; continue; }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (/\s/.test(ch)) {
+      if (current) { words.push(current); current = ''; }
+      continue;
+    }
+    current += ch;
+  }
+  if (current) words.push(current);
+  return words;
+}
+
+function isReadonlyGit(words: string[]): boolean {
+  let i = 1;
+  while (i < words.length) {
+    const tok = words[i]!;
+    if (GIT_GLOBAL_BOOL_FLAGS.has(tok)) { i += 1; continue; }
+    if (GIT_GLOBAL_VALUE_FLAGS.has(tok)) { i += 2; continue; }
+    if (/^--(?:git-dir|work-tree|namespace|super-prefix|config-env|exec-path)=/.test(tok)) { i += 1; continue; }
+    if (/^-[Cc].+/.test(tok)) { i += 1; continue; }
+    break;
+  }
+  const sub = words[i];
+  return Boolean(sub && READONLY_GIT_SUBCOMMANDS.has(sub));
+}
+
+/**
+ * 判断一条命令属于「动态复现」还是「静态只读核查」：
+ * 管道或串联命令里只要有一段是可执行命令（跑测试、跑脚本、构建、请求接口等），就算 `reproduced`；
+ * 全部段都是只读查看/检索命令，则归为 `observed`。
+ */
+export function classifyCommandStrength(command: string): 'reproduced' | 'observed' {
+  const segments = splitShellSegments(command);
+  if (!segments.length) return 'observed';
+  for (const seg of segments) {
+    const words = splitShellWords(seg);
+    let idx = 0;
+    while (idx < words.length && /^[A-Za-z_]\w*=/.test(words[idx]!)) idx += 1;
+    const cmdWords = words.slice(idx);
+    if (!cmdWords.length) continue;
+    const bin = cmdWords[0]!.replace(/^.*\//, '');
+    if (bin === 'cd') continue;
+    if (bin === 'git') {
+      if (isReadonlyGit(cmdWords)) continue;
+      return 'reproduced';
+    }
+    if (bin === 'sed' && cmdWords.slice(1).some((w) => w === '-i' || /^-i/.test(w) || w === '--in-place' || w.startsWith('--in-place='))) {
+      return 'reproduced';
+    }
+    if (!READONLY_BIN.test(bin)) return 'reproduced';
+  }
+  return 'observed';
+}
+
+/** 证据硬度细分：先过 `evidenceLevelOf`，再区分动态复现与只读核查。 */
+export function evidenceStrengthOf(input: EvidenceInput): EvidenceStrength {
+  if (evidenceLevelOf(input) === 'static') return 'static';
+  return classifyCommandStrength(input.command ?? '');
+}
+
+export const EVIDENCE_STRENGTH_LABEL: Record<EvidenceStrength, string> = {
+  reproduced: '动态复现',
+  observed: '静态核查',
+  static: '仅静态',
+};
 
 /**
  * 一条证据在判据上算不算"决定性"的：有命令、有输出。

@@ -44,8 +44,8 @@ import { FindingCard } from '../finding-card.js';
 import { ChecklistActions } from '../checklist-actions.js';
 import { FindingsHelp } from '../findings-help.js';
 import { useFindingDetail } from '../use-detail.js';
-import { COLORS } from '../theme.js';
-import { caseReplyNote, runCaseRequest, type PanelEndpoint, type RunCaseReply } from '../../domain/panel-endpoints.js';
+import { COLORS, tint } from '../theme.js';
+import { caseReplyNote, resolveCheckRequest, runCaseRequest, type PanelEndpoint, type PanelResolveStatus, type RunCaseReply } from '../../domain/panel-endpoints.js';
 import type { Finding, FindingKind } from '../../domain/types.js';
 import type { Run } from '../types.js';
 
@@ -152,6 +152,20 @@ export function FindingsTab({ run, sessionId, busy, mainWorking, error, act, ope
     // 文案由判词决定（`caseReplyNote`，纯函数、单测钉着）：抓住现象 / 通过 / 超时 / 没跑起来各有各的说法。
     setCaseNotes((current) => ({ ...current, [finding.id]: caseReplyNote(reply, label) }));
   };
+  const resolveItem = async (findingId: string, status: PanelResolveStatus, noteText?: string) => {
+    const reply = await act('pro-tester/resolve', resolveCheckRequest(sessionId, findingId, status, noteText));
+    if (!reply) {
+      say('没能保存这条裁决：见下面这条报错。', true);
+      return;
+    }
+    const messages: Record<PanelResolveStatus, string> = {
+      unfixed: '已确认要修（已放回待修复清单）：可点上方「开始修复」交给模型处理，或点「校验完成情况」。',
+      fixed: '已标为「已修复」：可点上方「移除已修复」移出清单。',
+      wontfix: '已标为「不修」：不再进入修复队列（展开卡片可随时「重新打开」）。',
+      open: '已重新打开（待检查）：已放回修复与校验队列。',
+    };
+    say(messages[status]);
+  };
   /** 三个按钮共用的"现在在干活"：面板动作在飞、复核在跑、主对话在干（见 checklist-actions.tsx）。 */
   const working = busy || stats.checking > 0 || Boolean(mainWorking);
   /** 一条都没有时说的话：清单空但有已移除的，要说清它们在哪、怎么调出来。 */
@@ -209,12 +223,12 @@ export function FindingsTab({ run, sessionId, busy, mainWorking, error, act, ope
       )}
       {/* 宿主的报错只要在，就原样显示（刷新成功后 `error` 会被清掉，不会积着）。 */}
       {error && (
-        <div style={{ fontSize: 11, color: COLORS.bad, marginBottom: 6, padding: '4px 6px', border: `1px solid ${COLORS.bad}66`, borderRadius: 6 }}>
+        <div style={{ fontSize: 11, color: COLORS.bad, marginBottom: 6, padding: '4px 6px', border: `1px solid ${tint(COLORS.bad, 40)}`, borderRadius: 6 }}>
           宿主说：{error}
         </div>
       )}
 
-      {shown.length === 0 && <div style={{ color: COLORS.muted, fontSize: 12 }}>{emptyText}</div>}
+      {shown.length === 0 && <div className="pt-empty">{emptyText}</div>}
       {shown.map((item) => (
         <FindingCard
           key={item.finding.id}
@@ -236,6 +250,7 @@ export function FindingsTab({ run, sessionId, busy, mainWorking, error, act, ope
             say(undo ? '已放回清单。' : '已移除 1 条：点上面那颗「已移除」能调出来恢复。');
             void act('pro-tester/dismiss', { ids: [item.finding.id], undo, sessionId });
           }}
+          onResolve={({ status: nextStatus, note: nextNote }) => void resolveItem(item.finding.id, nextStatus, nextNote)}
           detailLine={openFinding === item.finding.id ? detail : null}
           onRunCase={() => void runCase(item.finding)}
           {...(caseRunning === item.finding.id ? { runningCase: true } : {})}

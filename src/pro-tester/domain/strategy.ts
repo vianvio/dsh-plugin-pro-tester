@@ -13,7 +13,24 @@
  * 注意：静态分析（比如依赖方向）只是**事实之一**——它给的是参考信息，不是架构结论。
  */
 
-export const STRATEGY_IDS = ['architecture', 'pattern', 'duplication', 'test-gap', 'behavior', 'logging', 'performance', 'deletable', 'lifecycle', 'security', 'contract'] as const;
+import type { RunMode } from './scope.js';
+
+export const STRATEGY_IDS = [
+  'architecture',
+  'pattern',
+  'duplication',
+  'test-gap',
+  'behavior',
+  'logging',
+  'performance',
+  'deletable',
+  'lifecycle',
+  'security',
+  'contract',
+  'suite-consolidate',
+  'suite-coverage',
+  'suite-hygiene',
+] as const;
 export type StrategyId = (typeof STRATEGY_IDS)[number];
 
 /**
@@ -43,7 +60,7 @@ export function strategyIdOf(raw: string | undefined): StrategyId | undefined {
  * 答得上来，加方向也只能凭直觉。分组之后：报告与面板按组显示覆盖（"行为与契约 2/3"），
  * 新方向该不该加、往哪加，判据是"哪个组空着"。
  */
-export const STRATEGY_GROUPS = ['structure', 'behavior', 'assurance', 'attribute'] as const;
+export const STRATEGY_GROUPS = ['structure', 'behavior', 'assurance', 'attribute', 'governance'] as const;
 export type StrategyGroup = (typeof STRATEGY_GROUPS)[number];
 
 /** 每个组问的是什么问题（面板与报告的组标题用它，别处不再各写一份）。 */
@@ -52,6 +69,7 @@ export const STRATEGY_GROUP_META: Record<StrategyGroup, { label: string; questio
   behavior: { label: '行为与契约', question: '真跑起来：行为与声称一致吗、注册与释放成对吗、对外承诺与消费者对不对得上' },
   assurance: { label: '保障能力', question: '出事之前能不能发现（测试面），出事之后能不能查（日志与排查链路）' },
   attribute: { label: '非功能属性', question: '代价与风险：性能损耗、安全（秘密、注入、危险默认值）' },
+  governance: { label: '测试治理与规范', question: '.pro-tester/cases/ 下的用例有没有重复碎片、核心业务场景与覆盖率达不达标、规范与临时残留是否干净' },
 };
 
 /** 一个方向的**元数据**：显示名、属于哪条轴、什么时候用它（没有方法论正文）。 */
@@ -126,10 +144,56 @@ export const STRATEGY_META: Record<StrategyId, StrategyMeta> = {
     label: '可删减：死代码 / 空转闭环 / 过度抽象',
     whenToUse: '要确认"哪些代码没有任何运行期路径用到它、哪些抽象只有一个实现者、哪里留着痕迹"时。',
   },
+  'suite-consolidate': {
+    group: 'governance',
+    label: '用例整合与去重',
+    whenToUse: '要盘点 `.pro-tester/cases/`（及与仓库既有测试的重叠）：把测同一模块的碎片文件合拢、消除重复断言与冗余测试时。',
+  },
+  'suite-coverage': {
+    group: 'governance',
+    label: '场景闭环与覆盖率',
+    whenToUse: '要核对已确认的核心业务场景是否都有真实 `.pro-tester/cases/e2e/` 覆盖、实跑并验收端到端 ≥70% / 总覆盖 ≥85% 时。',
+  },
+  'suite-hygiene': {
+    group: 'governance',
+    label: '规范、有效性与清理',
+    whenToUse: '要检查 `.pro-tester/cases/` 是否符合规范（`e2e/` 与 `unit/` 分区、`@purpose` 头）、清理零断言/失效用例与 `.pro-tester/` 野生残留时。',
+  },
 };
 
 /** 元数据清单（按 `STRATEGY_IDS` 的顺序）：面板画方向标签、报告汇总都取它。 */
 export const STRATEGY_META_LIST: (StrategyMeta & { id: StrategyId })[] = STRATEGY_IDS.map((id) => ({ id, ...STRATEGY_META[id] }));
+
+/** 代码与行为探测默认方向（不含套件治理组，日常提交/描述模式默认跑它们）。 */
+export const PROBE_STRATEGIES: readonly StrategyId[] = STRATEGY_IDS.filter((id) => STRATEGY_META[id].group !== 'governance');
+
+/** 测试套件治理方向（治理 `.pro-tester/cases/` 时默认跑它们）。 */
+export const GOVERNANCE_STRATEGIES: readonly StrategyId[] = STRATEGY_IDS.filter((id) => STRATEGY_META[id].group === 'governance');
+
+/** 新建测试步骤 2 的预设组合（面板与工具共用同一份判据）。 */
+export const STRATEGY_PRESETS = {
+  probe: { label: '代码与行为探测', strategies: PROBE_STRATEGIES },
+  governance: { label: '测试套件治理', strategies: GOVERNANCE_STRATEGIES },
+  all: { label: '全部方向', strategies: STRATEGY_IDS },
+} as const;
+
+/** 按测试模式推默认方向集合（唯一真相：面板预设、`pool.ts` 分派、方向条与报告汇总都读它）。 */
+export function defaultStrategiesForMode(mode?: RunMode): readonly StrategyId[] {
+  return mode === 'governance' ? GOVERNANCE_STRATEGIES : PROBE_STRATEGIES;
+}
+
+/** 一次 run 应当纳入「方向覆盖」统计的目标方向集合（避免治理 run 报 11 个代码方向未执行，反之亦然）。 */
+export function intendedStrategiesOf(run: { scope?: { mode?: RunMode; strategies?: string[] }; tasks?: { strategy?: string }[] }): StrategyId[] {
+  const base = run.scope?.strategies?.length
+    ? run.scope.strategies.map((id) => strategyIdOf(id)).filter((id): id is StrategyId => Boolean(id))
+    : [...defaultStrategiesForMode(run.scope?.mode)];
+  const set = new Set<StrategyId>(base);
+  for (const task of run.tasks ?? []) {
+    const resolved = strategyIdOf(task.strategy);
+    if (resolved) set.add(resolved);
+  }
+  return STRATEGY_IDS.filter((id) => set.has(id));
+}
 
 /** 一个方向的方法论文本（纯数据；事实提供方在 `analysis/registry.ts` 里绑定）。 */
 export interface StrategyText extends StrategyMeta {

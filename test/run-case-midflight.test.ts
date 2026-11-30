@@ -35,13 +35,15 @@ test('面板「跑用例」途中用户点了「新建」：端点必须如实�
 
   // 跑动期间用户新建了一次测试（面板「新建」/「清空」，或同会话里重开 tester_run）：当前 run 的 id 变了。
   let ran = false;
+  const fakeRun = async (): Promise<{ exitCode: number; output: string; timedOut: boolean; started: boolean }> => {
+    ran = true;
+    store.set(EMPTY_RUN('run_new', '新的一次测试', buildScope({ cwd: repo, repo })));
+    return { exitCode: 1, output: '故意失败', timedOut: false, started: true };
+  };
   const io = {
     ...caseIo,
-    run: async (): Promise<{ exitCode: number; output: string; timedOut: boolean; started: boolean }> => {
-      ran = true;
-      store.set(EMPTY_RUN('run_new', '新的一次测试', buildScope({ cwd: repo, repo })));
-      return { exitCode: 1, output: '故意失败', timedOut: false, started: true };
-    },
+    run: fakeRun,
+    runArgv: fakeRun,
   };
   const deps = {
     storeFor: () => store,

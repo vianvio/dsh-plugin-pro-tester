@@ -16,6 +16,16 @@
 
 /** 探针临时文件的根目录名（在**被测仓库**里，不是插件自己的目录）。 */
 export const TEMP_DIR = '.pro-tester';
+/** 探针一次性临时脚本的唯一隔离目录：与正式 `.pro-tester/cases/` 彻底分开，按 runId 一锅端清理。 */
+export const TEMP_RUNS_SUBDIR = 'tmp';
+/** `.pro-tester/` 根下允许存在的受管顶层槽位（唯一权威清单，suite-scan 与 temp-clean 共用）。 */
+export const MANAGED_ROOT_ENTRIES = ['config.json', 'governance.json', 'cases', 'reports', 'tmp', 'results'] as const;
+
+/** 一次 run 的临时隔离目录（相对仓库根）：`.pro-tester/tmp/<runId>`。 */
+export function tmpRunDirOf(runId: string): string {
+  const safe = runId.replace(/[^a-zA-Z0-9._-]+/g, '_') || 'run';
+  return `${TEMP_DIR}/${TEMP_RUNS_SUBDIR}/${safe}`;
+}
 
 /** 一次清理要处理的东西：删除请求（判据在 domain，IO 在 host）。 */
 export interface CleanupRequest {
@@ -25,6 +35,8 @@ export interface CleanupRequest {
   runId: string;
   /** 这个 run 用过的探针会话 id（删掉 `<DSH_HOME>` 会话目录下属于它的那一个）。 */
   probeSessionIds?: string[];
+  /** 删 `.pro-tester/results/<id>/`（默认 true；本批存在失败任务时批次收尾传 false 保留排查现场，清空时照旧全清）。 */
+  resultFiles?: boolean;
   /** 跑用例落盘的用例文件也一并删（同一个 `.pro-tester/` 命名空间下的 `*.test.mjs`）。 */
   caseFiles?: boolean;
   /**
@@ -50,9 +62,6 @@ export interface CleanupReport {
   /** 跳过没做的（环境变量让保留、或找不到目录），以及为什么。 */
   skipped: string[];
 }
-
-/** 空的清理结果（没有可清理的东西时用它，避免调用方各写一份）。 */
-export const EMPTY_CLEANUP: CleanupReport = { removed: [], removedSessions: [], bytes: 0, errors: [], skipped: [] };
 
 /** 把一次清理结果说成一句话（时间线与报告共用，免得两处各写一遍）。 */
 export function describeCleanup(report: CleanupReport): string {

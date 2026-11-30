@@ -6,7 +6,15 @@
  * 判据只有这一份——面板、工具、注入主对话的任务书读的都是它。
  */
 import { isRunnable } from './case.js';
-import { managedCases, normalizeCaseItem, type CaseItem } from './governance-cases.js';
+import {
+  GOVERNANCE_DIR,
+  caseTargetOf,
+  isManagedCaseTarget,
+  managedCases,
+  normalizeCaseItem,
+  type CaseItem,
+  type SuiteScan,
+} from './governance-cases.js';
 
 /** 覆盖率下限（用户拍的）：端到端场景验证后 70%，加上单测 85%。 */
 export const COVERAGE_TARGETS = { e2e: 0.7, total: 0.85 } as const;
@@ -62,9 +70,6 @@ export interface GovernanceState {
 
 /** 治理目录（在**项目目录**里，可入库、可 review）：场景与用例代码的规范落点。 */
 export const EMPTY_GOVERNANCE = (repo: string): GovernanceState => ({ repo, scenarios: [], cases: [], updatedAt: 0 });
-
-/** 老数据 / 半截对象 → 结构化用例（没目的或缺代码的丢掉：清单里不留说不清的条目）。 */
-export { governanceVerdicts, type TargetVerdict } from './governance-verdicts.js';
 
 export const SCENARIO_STATUS_LABEL: Record<ScenarioStatus, string> = {
   proposed: '待确认',
@@ -143,11 +148,12 @@ export function normalizeMeasurement(raw: unknown): CoverageMeasurement | undefi
   const item = raw as Partial<CoverageMeasurement>;
   const e2e = normalizeRate(item.e2e);
   const total = normalizeRate(item.total);
-  if (e2e === undefined || total === undefined) return undefined;
+  const command = typeof item.command === 'string' ? item.command.trim() : '';
+  if (e2e === undefined || total === undefined || !command) return undefined;
   return {
     e2e,
     total,
-    command: typeof item.command === 'string' ? item.command : '',
+    command,
     output: typeof item.output === 'string' ? item.output : '',
     at: typeof item.at === 'number' ? item.at : 0,
   };
@@ -173,20 +179,70 @@ export interface ScenarioStats {
   pending: Scenario[];
 }
 
-/** 场景覆盖的现状（面板的数字行、工具的回执、治理正文读的都是它）。 */
-export function scenarioStats(state: GovernanceState): ScenarioStats {
+/** 面板/接口拿到的实时治理快照：持久化基线（场景 + 覆盖率）+ 实时磁盘盘点（`.pro-tester/cases/`）。 */
+export interface GovernanceSnapshot extends GovernanceState {
+  suite?: SuiteScan;
+  cwdSource?: string;
+  note?: string;
+}
+
+/**
+ * 某条场景被哪些正式用例覆盖（单一真相：同时供 `scenarioStats`、工具回执与面板卡片消费）。
+ *
+ * 优先认 `.pro-tester/cases/` 磁盘扫描出的 `@scenario` 绑定，兼容 `GovernanceState.cases` 与旧 `coveredBy`。
+ */
+export function scenarioCoverRefs(
+  scenario: Scenario,
+  cases: readonly { scenarioId?: string; status?: string; target?: string; path?: string; command?: string }[],
+): string[] {
+  const refs = new Set<string>();
+  for (const item of cases) {
+    if (item.status === 'dropped') continue;
+    if (item.scenarioId === scenario.id) {
+      const ref = item.path ?? item.target ?? item.command;
+      if (ref) refs.add(ref);
+    }
+  }
+  for (const legacy of scenario.coveredBy ?? []) {
+    if (legacy.trim()) refs.add(legacy.trim());
+  }
+  return [...refs];
+}
+
+/** 某条场景有没有被覆盖（单一判据：彻底消除"顶部显示 100%、卡片标缺口"的分叉）。 */
+export function isScenarioCovered(
+  scenario: Scenario,
+  cases: readonly { scenarioId?: string; status?: string; target?: string; path?: string; command?: string }[],
+): boolean {
+  return scenarioCoverRefs(scenario, cases).length > 0;
+}
+
+/**
+ * 计算场景覆盖判据的有效用例池（单一真相）：
+ * 一旦传入了 `.pro-tester/cases/` 的实时磁盘盘点 `diskCases`，所有落点位于 `.pro-tester/` 内的
+ * 历史 `state.cases` 记录都让位于磁盘真相，只保留仓库既有 `test/` 等外部登记项，彻底消除"删盘后仍报 100% 达标"。
+ */
+export function effectiveCoverPool(
+  state: GovernanceState,
+  diskCases?: readonly { scenarioId?: string; path?: string; command?: string }[],
+): readonly { scenarioId?: string; status?: string; target?: string; path?: string; command?: string }[] {
+  if (!diskCases) return managedCases(state);
+  const external = managedCases(state).filter((item) => {
+    const target = (item.target ?? caseTargetOf(item)).replace(/^\.\//, '');
+    return !isManagedCaseTarget(target) && !target.startsWith(`${GOVERNANCE_DIR}/`);
+  });
+  return [...diskCases, ...external];
+}
+
+/** 场景覆盖的现状（面板的数字行、工具的回执、探针事实读的都是它）。 */
+export function scenarioStats(
+  state: GovernanceState,
+  diskCases?: readonly { scenarioId?: string; path?: string; command?: string }[],
+): ScenarioStats {
   const scenarios = state.scenarios;
   const confirmed = scenarios.filter((item) => item.status === 'confirmed');
-  /**
-   * **覆盖只认用例清单**：某条场景有没有被覆盖，看的是清单里有没有挂到它的用例
-   * （`CaseItem.scenarioId`）——不再在场景上另存一份 `coveredBy`。
-   *
-   * 真事故：两处各存一份时立刻分叉（用例登记进清单了，缺口却还报 7 条）。场景上的 `coveredBy`
-   * 只作为老数据的兼容读法。判据只有这一处，面板、工具、注入主对话的任务书读的都是它。
-   */
-  const coveredIds = new Set(managedCases(state).filter((item) => item.scenarioId).map((item) => item.scenarioId));
-  const isCovered = (item: Scenario): boolean => coveredIds.has(item.id) || (item.coveredBy?.length ?? 0) > 0;
-  const covered = confirmed.filter(isCovered);
+  const pool = effectiveCoverPool(state, diskCases);
+  const covered = confirmed.filter((item) => isScenarioCovered(item, pool));
   return {
     total: scenarios.length,
     proposed: scenarios.filter((item) => item.status === 'proposed').length,
@@ -194,7 +250,7 @@ export function scenarioStats(state: GovernanceState): ScenarioStats {
     rejected: scenarios.filter((item) => item.status === 'rejected').length,
     covered: covered.length,
     ...(confirmed.length ? { rate: covered.length / confirmed.length } : {}),
-    gaps: confirmed.filter((item) => !isCovered(item)),
+    gaps: confirmed.filter((item) => !isScenarioCovered(item, pool)),
     pending: scenarios.filter((item) => item.status === 'proposed'),
   };
 }
@@ -209,9 +265,22 @@ export interface GovernanceSummary {
   runnableCases: number;
 }
 
-export function governanceSummary(state: GovernanceState): GovernanceSummary {
-  const stats = scenarioStats(state);
+export function governanceSummary(
+  state: GovernanceState,
+  diskCases?: readonly { scenarioId?: string; path?: string; command?: string }[],
+): GovernanceSummary {
+  const stats = scenarioStats(state, diskCases);
   const measured = normalizeMeasurement(state.coverage);
+  if (diskCases) {
+    return {
+      scenarioCount: stats.total,
+      confirmed: stats.confirmed,
+      ...(stats.rate === undefined ? {} : { scenarioRate: stats.rate }),
+      cases: diskCases.length,
+      runnableCases: diskCases.length,
+      ...(measured ? { e2e: measured.e2e, total: measured.total } : {}),
+    };
+  }
   const cases = managedCases(state);
   // "能跑"看的是**落点与跑法**：既有测试文件（只登记、无内联代码）照样能跑，不能只数带代码的那些。
   return {

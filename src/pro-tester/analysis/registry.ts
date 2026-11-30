@@ -18,6 +18,7 @@ import { perfFacts } from './facts/perf.js';
 import { safetyFacts } from './facts/safety.js';
 import { sizeFacts } from './facts/size.js';
 import { structureFacts } from './facts/structure.js';
+import { suiteFacts } from './facts/suite.js';
 import { testFacts } from './facts/tests.js';
 import type { FactProvider } from './types.js';
 
@@ -28,6 +29,7 @@ export const FACT_PROVIDERS: Record<string, FactProvider> = {
   [duplicateFacts.id]: duplicateFacts,
   [patternFacts.id]: patternFacts,
   [testFacts.id]: testFacts,
+  [suiteFacts.id]: suiteFacts,
   [logFacts.id]: logFacts,
   [structureFacts.id]: structureFacts,
   [perfFacts.id]: perfFacts,
@@ -58,6 +60,10 @@ const FACTS_OF: Record<StrategyId, string[]> = {
   security: ['safety'],
   // 对外契约：包的对外面 + 公开导出面 + 协议定义点（版本范围与实装版本要对得上）
   contract: ['contracts'],
+  // 测试套件治理三方向：基于 .pro-tester/cases/ 真实盘点、场景覆盖与规范卫生
+  'suite-consolidate': ['suite'],
+  'suite-coverage': ['suite', 'tests'],
+  'suite-hygiene': ['suite'],
 };
 
 export const STRATEGIES: Record<StrategyId, Strategy> = Object.fromEntries(

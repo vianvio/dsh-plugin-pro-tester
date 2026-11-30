@@ -42,7 +42,7 @@ test('超时：连同孙进程一起收掉（它没机会在被测仓库里留�
   // 等到孙进程本来该落盘的那一刻之后再看：它没机会了。
   await wait(2_600);
   assert.equal(existsSync(marker), false, `孙进程活过了超时（它落下了 ${marker}）——超时必须对整组发信号，不能只杀直接子进程`);
-  assert.equal(existsSync(join(repo, '.pro-tester', `${run.findings[0]!.id}.test.mjs`)), true, '用例本身留着（重跑/缩小范围再看都能用）');
+  assert.equal(existsSync(join(repo, '.pro-tester', 'tmp', run.id, `${run.findings[0]!.id}.test.mjs`)), true, '用例本身留着（重跑/缩小范围再看都能用）');
   const archived = store.current()!.evidence[0]!;
   assert.equal(archived.exitCode, 124, '证据里的退出码与判词同一档');
   assert.match(archived.output, /超时/, '证据里写明这是超时被终止前的输出');

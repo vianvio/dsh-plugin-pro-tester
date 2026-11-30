@@ -59,8 +59,13 @@ export function FindingsHelp({ stats, staticCount, fixable }: { stats: Checklist
       {fixable > 0 && line(<>还要动手的 {fixable} 条（{open} / {unfixed} / {obsolete}）——「开始修复」投的就是这批。</>)}
       {line(
         <>
+          标为「{checkStatusLabel('manual')}」的条目会在卡片里直接给出<strong>确认要修 / 已解决 / 不修</strong>操作（可附补充说明）：选「确认要修」会放回修复与校验队列，选「已解决」可用上方「移除已修复」清理；已标「{checkStatusLabel('wontfix')} / {checkStatusLabel('unclear')} / {checkStatusLabel('fixed')}」的卡片展开后可点「重新打开」放回待检查。
+        </>,
+      )}
+      {line(
+        <>
           抬头是<strong>四行筛选标签</strong>，数字就是"点它只剩这一批"：<strong>状态</strong>是这条到哪一步了（清单 / {open} / {checkStatusLabel('fixed')} / {unfixed} /
-          {checkStatusLabel('unclear')} / {checkStatusLabel('obsolete')} / 已移除）；<strong>证据</strong>是这条有多硬（已验证 / 仅静态 / 有用例 / 抓住）；
+          {checkStatusLabel('unclear')} / {checkStatusLabel('obsolete')} / {checkStatusLabel('wontfix')} / {checkStatusLabel('manual')} / 已移除）；<strong>证据</strong>是这条有多硬（已验证 / 仅静态 / 有用例 / 抓住）；
           <strong>类别</strong>是问题的种类（卡上那个 chip，点哪颗标签都会在卡上找到同名标签）；<strong>方向</strong>是哪个探针找出来的——
           一个方向可以找出任何类别的问题。四根轴各筛各的、可以叠加，点同一颗标签（或它那行的「全部」）回到不筛；
           每一行上的数都只算其余三根轴筛剩下的那批。

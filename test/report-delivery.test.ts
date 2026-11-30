@@ -134,16 +134,6 @@ test('tester_report：回执只给路径与量级，报告正文落进文件；�
     output: '/tmp',
     case: { code: "test('抓住它', () => { assert.equal(1 + 1, 3); });" },
   });
-  const planned = JSON.parse(
-    await call('tester_plan', {
-      unit: [{ title: '断言首轮带交接块', code: "test('首轮带交接块', () => { assert.ok(true); });", target: 'test/handoff.test.ts' }],
-      e2e: [{ title: '真机切一次模型', code: "test('切换后仍能继续', async () => { assert.equal(await realSwitch(), true); });" }],
-    }),
-  );
-  assert.equal(planned.unit, 1);
-  assert.equal(planned.e2e, 1);
-  assert.equal(planned.added.length, 2, '回执里要指名道姓：新加了哪几条（便于随后逐条运行）');
-
   const receipt = await call('tester_report');
   // **回执，不是报告正文**：整份报告落进文件（三万多个 token 贴进对话会把上下文吃干）。
   assert.match(receipt, /报告写完了/);
@@ -163,7 +153,7 @@ test('tester_report：回执只给路径与量级，报告正文落进文件；�
   // 落盘的报告里必须有正文（回执省下来的东西都在这里）。
   const written = readFileSync(run.reportPath!, 'utf8');
   assert.match(written, /一条已跑的/);
-  assert.match(written, /断言首轮带交接块/);
+  assert.match(written, /抓住它/);
   assert.equal(written, renderReport(run), '面板「复制报告」拿到的是同一份渲染');
   // 抬头那份时间 = 这次写盘的时刻（记在 run 上，此后重复渲染逐字节相同）。
   assert.match(written, /- 生成时间：/);
@@ -194,9 +184,10 @@ test('再出一次报告：落点不变、不重复记时间线（"报告是哪�
   assert.equal(second.reportPath, path, '落点不变（同一个 run 一份报告）');
   assert.equal(second.reportAt, first.reportAt, '内容没变：不改"报告是哪一刻生成的"');
   assert.equal(second.events.filter((event) => event.message.startsWith('生成了报告')).length, 1, '不重复往时间线里记');
-  assert.match(logs.at(-1)?.message ?? '', /报告交付/);
+  const lastDeliver = [...logs].reverse().find((entry) => /报告交付/.test(entry.message));
+  assert.ok(lastDeliver, '必须有报告交付日志');
   // 而且**第二遍连写都没写**：抬头时间钉在 run 上（`reportWrittenAt`），同一份 run 的两次渲染逐字节相同。
-  assert.equal(logs.at(-1)?.data?.unchanged, true, '内容一样：不重写文件、不重复记时间线');
+  assert.equal(lastDeliver?.data?.unchanged, true, '内容一样：不重写文件、不重复记时间线');
 
   // 内容变了之后：如实说"覆盖了上一版"。**第一版自己写的那一遍不算覆盖**（回执说的是"盘上原本有没有一版"）。
   await call('tester_finding', { title: '新的一条', kind: 'bug', severity: 'major', area: 'a', cause: 'c', command: 'pwd', output: '/tmp' });

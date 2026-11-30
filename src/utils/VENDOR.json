@@ -1,20 +1,11 @@
 {
   "source": "plugin-shared（agent-mesh 桌面插件的公共源码；本机没有上游副本，基线是这份清单）",
   "upstreamPath": "src/utils（共享仓库 plugin-shared）",
-  "generatedAt": "2026-10-10T08:02:46.903Z",
+  "generatedAt": "2026-11-28T14:01:22.855Z",
   "note": "sha256 是基线；改了 vendored 文件就要先同步上游、再重新生成这份清单（test/vendored.test.ts 会强制）。",
   "files": {
     "diag.ts": {
-      "sha256": "b4d5448128acef37335cc897962d0e2e5d80f674a82310aefb16cdca5e3069f6"
-    },
-    "dock/dock-layout.ts": {
-      "sha256": "7d988e9485ad895e9b276be47f231d075ac6e21a15ce3eafb2a6a18945a3d0d0"
-    },
-    "dock/dock-store.ts": {
-      "sha256": "27a1aa6e6c3256ada79a6bd7d0e512cd569e1989b10da3546e94a18dea0cb421"
-    },
-    "dock/dock.tsx": {
-      "sha256": "6cdc89385475a9b567f019479460ff874473aadc26bba5c664a0a8d2b6360846"
+      "sha256": "fd4187e14ab751c9053ed415a26100d88148b82c2257e78a7b1835da71eec1bc"
     },
     "host-build.ts": {
       "sha256": "34fdeaf00c12a272aa3c6c4af065c60fe44d984d5e08cd22aa3fba77206fb6c3"
@@ -22,17 +13,11 @@
     "host-scope.ts": {
       "sha256": "9d65a475ef2ea72cf32c9bd729d0c751e0330cc35608a8963601ccd14b940b28"
     },
-    "right-panel.ts": {
-      "sha256": "506db1b71219f90baf08e2111b441a4f0dfdfb9f8baec752d35897362f246a31"
-    },
     "rpc-channel.ts": {
-      "sha256": "653c874c85570073b1ba2ca401c9e7710bbc4ec5c6c7bd6484ff95736519a4c8"
+      "sha256": "7b34bde6448618aea58ab55acd933fa3ef0e78d2e1162ec911f76490e32cd9fd"
     },
     "rpc-error.ts": {
       "sha256": "1af54e5d8688207c3c217f4dcab648092d1530707ae2aaf3660dbe1287aa2f67"
-    },
-    "theme.ts": {
-      "sha256": "931e3106f0cb9e4319f17ec49601f8fa16110b3aa8ddb09c2c59e70d00dd547c"
     }
   }
 }

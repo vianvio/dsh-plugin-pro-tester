@@ -8,33 +8,17 @@
  * 带进浏览器。
  */
 import type { PanelEndpoint } from '../domain/panel-endpoints.js';
-import type { Run, TargetSelection } from '../domain/types.js';
+import type { HostBuildInfo, Run, TargetSelection } from '../domain/types.js';
 import type { RepoScan } from '../git/parse.js';
 import type { Parallelism } from '../dispatch/provider.js';
 
-export type { Run, RepoScan, Parallelism };
+export type { HostBuildInfo, Run, RepoScan, Parallelism };
 
 /** 面板调用宿主的那条 RPC：端点名只认唯一名单（写错一个字母，测试与类型检查都会红）。 */
 export type Call = (endpoint: PanelEndpoint, payload?: unknown) => Promise<any>;
 
 /** 一个被勾选的测试目标。 */
 export type Selection = TargetSelection;
-
-/**
- * 「我现在跑的是哪一份宿主代码」——宿主半每次读状态时给（算它的是 `utils/host-build.ts`）。
- *
- * 客户端半有 HMR、宿主半没有：改了宿主代码不重启 DSH，面板就会对着**旧行为**显示"新面板"。
- * 这件事必须在界面上能直接读出来（`stale`），而不是靠记自己上次几点启动的。
- */
-export interface HostBuildInfo {
-  marker: string;
-  loadedAt: number;
-  bundlePath: string;
-  loadedMtime: number | null;
-  diskMtime: number | null;
-  /** 磁盘上的产物比宿主加载时更新：宿主的改动要**重启 DSH** 才生效。 */
-  stale: boolean;
-}
 
 export interface PanelState {
   /**
@@ -62,7 +46,10 @@ export interface PanelState {
   main?: { status: string | null } | null;
 }
 
-export type PanelTab = 'process' | 'findings';
+export type PanelTab = 'directions' | 'findings' | 'process';
+
+/** 新建测试的三种统一范围来源：按提交记录 / 按描述 / 治理 .pro-tester/cases/ 测试套件。 */
+export type NewRunMode = 'git' | 'describe' | 'governance';
 
 export interface PanelProps {
   call: Call;
@@ -74,11 +61,14 @@ export interface PanelProps {
    * undefined 之类）恰恰是这类面板最常见的故障。
    */
   state?: PanelState | null;
-  /** 打开时停在哪个页签（默认"过程"）；截图与静态渲染用它看别的页签。 */
+  /** 打开时停在哪个页签（默认"分析方向"）；截图与静态渲染用它看别的页签。 */
   initialTab?: PanelTab;
-  /** 打开哪项能力（默认探测；治理那一页由它自己的入口切过去）。 */
-  initialCapability?: 'probe' | 'governance';
-  /** **活读取**当前会话：面板每次渲染现取，所以切会话时它跟着切（`cwd`/`sessionId` 是静态回退）。 */
+  /** 打开时是否展开顶栏的「场景与套件基线」抽屉（静态渲染/测试用）。 */
+  initialBaselineOpen?: boolean;
+  /** 新建向导初始范围模式与步骤（静态渲染/测试用）。 */
+  initialMode?: NewRunMode;
+  initialStep?: 0 | 1;
+  /** 所属主会话：入口固定 id / 工作区，不能随界面的当前会话漂移。 */
   session?: () => PanelSession;
   /** 当前会话的工作区：找仓库要按它找，不能按宿主进程的 cwd（那常常是 app 自己的目录）。 */
   cwd?: string;

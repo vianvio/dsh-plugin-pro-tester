@@ -11,9 +11,10 @@
  * `pushEvent` 在这里 re-export，调用方不用改 import 路径。
  */
 import { randomUUID } from 'node:crypto';
+import { parseWhereLocation } from '../domain/finding.js';
 import { redactSecrets } from '../domain/redact.js';
 import { EMPTY_RUN, isTaskActive, syncPhase } from '../domain/run.js';
-import { evidenceLevelOf, isDecisive, clipOutput } from '../domain/evidence.js';
+import { evidenceLevelOf, evidenceStrengthOf, isDecisive, clipOutput } from '../domain/evidence.js';
 import { mergeCase, normalizeCase } from '../domain/case.js';
 import { evictEvidence } from './evict.js';
 import {
@@ -27,9 +28,6 @@ export { pushEvent } from './events.js';
 export { markReported, rememberReport } from './report-state.js';
 
 const newId = (prefix: string): string => `${prefix}_${randomUUID().slice(0, 8)}`;
-
-/** 方案条目 id。工具层不许 import `node:crypto`（架构守卫），所以 id 在这里生。 */
-export const planItemId = (): string => newId('plan');
 
 /** 建一个新的 run（不落盘；由调用方决定什么时候写）。 */
 export function createRun(title: string, scope: Run['scope']): Run {
@@ -85,6 +83,28 @@ export interface RecordFindingInput {
   evidence?: { command?: string; cwd?: string; exitCode?: number; output?: string };
   /** 已经有归档证据时直接引用。 */
   evidenceIds?: string[];
+  /** 宿主证据闸门强制降级为仅静态的原因（例如锚点在 `.gitignore` 忽略路径上）。 */
+  forceStaticReason?: string;
+  /** 宿主确定性闸门的核验备注（fail-open 不删发现）。 */
+  gateNotes?: string[];
+}
+
+const STRENGTH_RANK = { static: 0, observed: 1, reproduced: 2 } as const;
+
+/** 同文件相近行号（默认 ±15 行）的发现互相建立关联，便于跨探针去重与聚合查看。 */
+function linkNearbyFindings(run: Run, finding: Finding, lineWindow = 15): void {
+  const loc = parseWhereLocation(finding.where);
+  if (!loc) return;
+  for (const other of run.findings) {
+    if (other.id === finding.id) continue;
+    const otherLoc = parseWhereLocation(other.where);
+    if (!otherLoc || otherLoc.file !== loc.file) continue;
+    if (loc.line !== undefined && otherLoc.line !== undefined && Math.abs(loc.line - otherLoc.line) > lineWindow) continue;
+    if (!finding.relatedFindingIds) finding.relatedFindingIds = [];
+    if (!finding.relatedFindingIds.includes(other.id)) finding.relatedFindingIds.push(other.id);
+    if (!other.relatedFindingIds) other.relatedFindingIds = [];
+    if (!other.relatedFindingIds.includes(finding.id)) other.relatedFindingIds.push(finding.id);
+  }
 }
 
 /**
@@ -114,24 +134,45 @@ export function recordFinding(run: Run, input: RecordFindingInput, now = Date.no
     evidenceIds.push(inlineArchived.id);
   }
   // **判据只看证据本身**，不看它这次是新带的还是引用的（并行分派那条路：命令先归档、发现再指过去）。
-  const decisive = [inlineArchived, ...evidenceIds.map((id) => run.evidence.find((item) => item.id === id))]
-    .find((item): item is Evidence => item !== undefined && isDecisive(item));
+  // 但若宿主证据闸门已判定证据不合格（如锚在 `.gitignore` 忽略路径），则强制降级为 `static`。
+  const decisive = input.forceStaticReason
+    ? undefined
+    : [inlineArchived, ...evidenceIds.map((id) => run.evidence.find((item) => item.id === id))]
+        .find((item): item is Evidence => item !== undefined && isDecisive(item));
   const level = evidenceLevelOf({ executed: decisive !== undefined, command: decisive?.command, output: decisive?.output });
+  const strength = evidenceStrengthOf({ executed: decisive !== undefined, command: decisive?.command, output: decisive?.output });
+  const gateNotes = [...new Set([...(input.forceStaticReason ? [input.forceStaticReason] : []), ...(input.gateNotes ?? [])].map((s) => s.trim()).filter(Boolean))];
 
-  const item = normalizeCase(input.case);
-  const existing = run.findings.find((finding) => finding.title === title && finding.where === input.where);
+  const rawCase = normalizeCase(input.case);
+  const item = rawCase
+    ? {
+        ...rawCase,
+        code: redactSecrets(rawCase.code),
+        ...(rawCase.command ? { command: redactSecrets(rawCase.command) } : {}),
+      }
+    : undefined;
+  const safeTitle = redactSecrets(title);
+  const safeRepro = (input.repro ?? []).map((step) => redactSecrets(step.trim())).filter(Boolean);
+  const safeExpected = input.expected ? redactSecrets(input.expected) : undefined;
+  const safeObserved = input.observed ? redactSecrets(input.observed) : undefined;
+  const safeCause = redactSecrets(input.cause.trim());
+  const safeFix = input.fix ? redactSecrets(input.fix) : undefined;
+  const safeTest = input.test ? redactSecrets(input.test) : undefined;
+  const existing = run.findings.find((finding) => finding.title === safeTitle && finding.where === input.where);
   if (existing) {
-    // 重述一遍时把新证据并进去，并**只升级不降级**：先记成"仅静态"、后来真跑过一遍，
-    // 那它现在就是已验证的。
     for (const id of evidenceIds) if (!existing.evidenceIds.includes(id)) existing.evidenceIds.push(id);
-    // 用例同理**只补不覆盖**（判据在 `domain/case.ts` 的 `mergeCase`）：重述补上的 `target`/`command`
-    // 补进来，已经记下的代码与已经跑出来的结论都不许被擦掉。
     if (item) existing.case = mergeCase(existing.case, item);
     if (level === 'verified' && existing.evidenceLevel === 'static') {
       existing.evidenceLevel = 'verified';
-      existing.repro = input.repro?.length ? input.repro : existing.repro;
-      if (input.observed) existing.observed = input.observed;
+      existing.repro = safeRepro.length ? safeRepro : existing.repro;
+      if (safeObserved) existing.observed = safeObserved;
       if (input.evidence?.exitCode !== undefined) existing.at = now;
+    }
+    if (!existing.evidenceStrength || STRENGTH_RANK[strength] > STRENGTH_RANK[existing.evidenceStrength]) {
+      existing.evidenceStrength = strength;
+    }
+    if (gateNotes.length) {
+      existing.gateNotes = [...new Set([...(existing.gateNotes ?? []), ...gateNotes])];
     }
     run.updatedAt = now;
     syncPhase(run);
@@ -140,23 +181,26 @@ export function recordFinding(run: Run, input: RecordFindingInput, now = Date.no
 
   const finding: Finding = {
     id: newId('f'),
-    title,
+    title: safeTitle,
     kind: input.kind,
     severity: input.severity,
-    area: input.area.trim() || '未分类',
+    area: redactSecrets(input.area.trim() || '未分类'),
     ...(input.where ? { where: input.where } : {}),
     evidenceLevel: level,
-    repro: (input.repro ?? []).map((step) => step.trim()).filter(Boolean),
-    ...(input.expected ? { expected: input.expected } : {}),
-    ...(input.observed ? { observed: input.observed } : {}),
-    cause: input.cause.trim(),
-    ...(input.fix ? { fix: input.fix } : {}),
-    ...(input.test ? { test: input.test } : {}),
+    evidenceStrength: strength,
+    ...(gateNotes.length ? { gateNotes } : {}),
+    repro: safeRepro,
+    ...(safeExpected ? { expected: safeExpected } : {}),
+    ...(safeObserved ? { observed: safeObserved } : {}),
+    cause: safeCause,
+    ...(safeFix ? { fix: safeFix } : {}),
+    ...(safeTest ? { test: safeTest } : {}),
     ...(item ? { case: item } : {}),
     evidenceIds,
     source: input.source,
     at: now,
   };
+  linkNearbyFindings(run, finding);
   run.findings.push(finding);
   run.updatedAt = now;
   syncPhase(run);
@@ -221,6 +265,17 @@ export function recordCheckResult(run: Run, findingId: string, result: { status:
   };
   checklist.checkedAt = Date.now();
   run.updatedAt = Date.now();
+}
+
+/** 清除一条待检查项的复核/归宿结论（恢复为「待检查」open，不动发现与证据）。 */
+export function clearCheckResult(run: Run, findingId: string): boolean {
+  const results = run.checklist?.results;
+  if (!results || !(findingId in results)) return false;
+  const next = { ...results };
+  delete next[findingId];
+  run.checklist!.results = next;
+  run.updatedAt = Date.now();
+  return true;
 }
 
 /** 从清单里删除（或恢复）若干条目：只动清单，不动发现与证据。 */

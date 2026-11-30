@@ -24,6 +24,9 @@ const fail = (message: string): PanelReply => ({ ok: false, error: { code: 'pro-
 
 export async function handlePanelEndpoint(endpoint: string, payload: unknown, deps: RouterDeps): Promise<PanelReply> {
   const body = payload && typeof payload === 'object' && !Array.isArray(payload) ? (payload as Record<string, unknown>) : {};
+  if (endpoint === 'pro-tester/govern') {
+    return fail('端点 pro-tester/govern 已合并到 pro-tester/new（mode: "governance"）；若界面仍发起旧请求，请刷新面板或重启 DSH。');
+  }
   if (!(endpoint in panelHandlers)) return fail(`Unknown Pro Tester endpoint: ${endpoint}`);
   try {
     const handler = panelHandlers[endpoint as keyof typeof panelHandlers];

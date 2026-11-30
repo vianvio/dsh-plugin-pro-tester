@@ -12,12 +12,13 @@
  * 两种入口（工具 / 面板）写出来的形状只有一种——这就是那份定义。
  */
 /**
- * 这次测的是什么。两种来源，**必须是其中一种**：
+ * 这次测的是什么。三种来源，**必须是其中一种**：
  *
  * * `git` —— 用户（或模型）从提交记录里点出来的：未提交改动 / 某次提交 / 某条分支；
- * * `describe` —— 一句话描述；描述为空就是"模型自行判断"（这时运行记录里要如实说）。
+ * * `describe` —— 一句话描述；描述为空就是"模型自行判断"（这时运行记录里要如实说）；
+ * * `governance` —— 针对当前仓库 `.pro-tester/cases/` 测试套件与场景基线的统一治理与整合。
  */
-export type RunMode = 'git' | 'describe';
+export type RunMode = 'git' | 'describe' | 'governance';
 
 export type TargetKind = 'uncommitted' | 'commit' | 'branch';
 
@@ -74,6 +75,10 @@ export function describeScope(scope: RunScope): string {
       target.error ? `${target.label || `仓库 ${target.name}`}（展开失败：${target.error}）` : target.label || `仓库 ${target.name}`,
     );
     return `${parts.join('；')}${scope.paths.length ? ` · 另看 ${scope.paths.join('、')}` : ''}`;
+  }
+  if (scope.mode === 'governance') {
+    const focus = scope.claim?.trim();
+    return focus ? `测试套件治理（.pro-tester/cases/）：${focus}` : '测试套件治理（.pro-tester/cases/）';
   }
   if (scope.paths.length) return scope.paths.join(' · ');
   // 按描述那条路：描述就是范围（它比"工作区根在哪"更说明这次要干什么）；留空才是"模型自行判断"。

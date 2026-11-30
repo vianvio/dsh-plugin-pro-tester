@@ -19,15 +19,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createRequire } from 'node:module';
+import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { handlePanelEndpoint } from '../src/pro-tester/panel-rpc/router.js';
 import { RunStores } from '../src/pro-tester/persistence/stores.js';
 import { startFixWatch } from '../src/pro-tester/domain/fix-loop.js';
-import { createRun, pushEvent } from '../src/pro-tester/persistence/mutations.js';
+import { createRun } from '../src/pro-tester/persistence/mutations.js';
 import { testWebRecipe } from './helpers/web-recipe.js';
 import { fakeParent } from './helpers/subagents.js';
-import { scratchPath } from './helpers/scratch.js';
 
 const BUNDLE = fileURLToPath(new URL('../lib/client.js', import.meta.url));
 const require_ = createRequire(import.meta.url);
@@ -59,7 +59,7 @@ interface Segment {
 }
 
 /** 假 ctx：把 RPC 路由到**真**端点；`inputStatusBar` 假装是状态条容器。 */
-function fakeHost(input: { stores: RunStores; sessionId: string | undefined; container?: boolean }) {
+function fakeHost(input: { stores: RunStores; sessionId: string | undefined; container?: boolean; watchResponse?: Promise<unknown> }) {
   const rpcCalls: { endpoint: string; payload: Record<string, unknown> }[] = [];
   const segments: Segment[] = [];
   const slots: { name: string; id: string }[] = [];
@@ -109,6 +109,7 @@ function fakeHost(input: { stores: RunStores; sessionId: string | undefined; con
       rpc: {
         call: async (_channel: string, endpoint: string, payload: Record<string, unknown>) => {
           rpcCalls.push({ endpoint, payload });
+          if (endpoint === 'pro-tester/watch' && input.watchResponse) return input.watchResponse;
           return handlePanelEndpoint(endpoint, payload, deps);
         },
       },
@@ -127,6 +128,7 @@ function fakeHost(input: { stores: RunStores; sessionId: string | undefined; con
   const dispose = (): void => {
     for (const off of effects) off();
     effects.length = 0;
+    assert.equal(segments.length, 0, '卸载后状态条段必须归零');
   };
   return { ctx, rpcCalls, segments, slots, updates, dispose };
 }
@@ -137,16 +139,6 @@ function viewCallOf(ctx: unknown): { call: (endpoint: string, payload?: unknown)
   const call = registered?.inject?.().call;
   return typeof call === 'function' ? { call: call as (endpoint: string, payload?: unknown) => Promise<unknown> } : undefined;
 }
-
-const depsOf = (stores: RunStores) =>
-  ({
-    storeFor: (sessionId?: string) => stores.for(sessionId),
-    subagents: undefined,
-    resolveParent: () => fakeParent(),
-    webRecipe: testWebRecipe,
-    log: () => undefined,
-    logWarn: () => undefined,
-  }) as never;
 
 test('端到端：客户端真的向宿主问到了"修复中"，并注册成状态条的一段（带 sessionId）', async (t) => {
   const client = loadClient();
@@ -234,4 +226,66 @@ test('端到端：**每个**按会话取数的客户端请求都带 sessionId（
   for (const call of sessionScoped) {
     assert.equal(call.payload.sessionId, 'session-1', `${call.endpoint} 的请求体里必须有 sessionId`);
   }
+});
+
+for (const delayed of [false, true]) test(`端到端：卸载撤段且忽略迟到 watch 响应 delayed=${delayed}`, async (t) => {
+  const client = loadClient();
+  assert.ok(client, '必须先构建客户端');
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  let resolve!: (value: unknown) => void;
+  const watchResponse = new Promise((done) => { resolve = done; });
+  const host = fakeHost({ stores: new RunStores({ log: () => undefined }), sessionId: 's', container: true, watchResponse });
+  t.after(host.dispose);
+  const finish = async () => {
+    resolve({ ok: true, value: { state: 'watching', pending: 1, total: 1, items: [], since: 1, nudges: 0 } });
+    await new Promise(setImmediate);
+  };
+  client.apply(host.ctx);
+  if (!delayed) {
+    await finish();
+    assert.equal(host.segments.length, 1);
+  }
+  host.dispose();
+  if (delayed) await finish();
+  assert.equal(host.segments.length, 0);
+  const calls = host.rpcCalls.length;
+  t.mock.timers.tick(10000);
+  await new Promise(setImmediate);
+  assert.equal(host.rpcCalls.length, calls, '卸载后不能继续轮询');
+  host.dispose();
+});
+
+test('端到端：卸载真实客户端后子进程自然退出', async () => {
+  const source = `
+    const assert = require('node:assert/strict');
+    let spec;
+    globalThis.window = { __ModuleLoader__: { load: value => { spec = value; } } };
+    require(${JSON.stringify(BUNDLE)});
+    delete globalThis.window;
+    const effects = [], segments = new Map();
+    const api = { register(item) { segments.set(item.id, item); return () => segments.delete(item.id); }, update() { return true; } };
+    spec.factory(require).apply({
+      slots: { inject: (_name, make) => make(), register: () => () => {} },
+      sessions: { list: { getSnapshot: () => ({ current: 's', byId: { s: {} } }) } },
+      connection: { rpc: { call: async () => ({ ok: true, value: { state: 'watching', pending: 1, total: 1, items: [], since: 1, nudges: 0 } }) } },
+      get: () => api,
+      effect: make => { const off = make(); if (typeof off === 'function') effects.push(off); },
+    });
+    setImmediate(() => {
+      assert.equal(segments.size, 1);
+      effects.forEach(off => off());
+      assert.equal(segments.size, 0);
+    });
+  `;
+  const result = await new Promise<{ code: number | null; signal: string | null; output: string }>((resolve, reject) => {
+    const child = spawn(process.execPath, ['-e', source], { stdio: 'pipe' });
+    let output = '';
+    child.stdout.on('data', (chunk) => { output += chunk; });
+    child.stderr.on('data', (chunk) => { output += chunk; });
+    const timer = setTimeout(() => child.kill('SIGKILL'), 5500);
+    child.on('error', (error) => { clearTimeout(timer); reject(error); });
+    child.on('close', (code, signal) => { clearTimeout(timer); resolve({ code, signal, output }); });
+  });
+  assert.equal(result.signal, null, result.output);
+  assert.equal(result.code, 0, result.output);
 });

@@ -5,10 +5,62 @@
  * 真的带着命令与输出、并且这条发现指到了其中一条，才可能落成"已验证"；没指到（或指了不存在的
  * 序号）就落成"仅静态"——`recordFinding` 的判据会自动做出这个决定，这里不替它开口子。
  */
-import { recordCheckResult, recordEvidence, recordFinding, pushEvent } from '../persistence/mutations.js';
+import { recordCheckResult, recordEvidence, recordFinding, pushEvent, type RecordFindingInput } from '../persistence/mutations.js';
+import { createGitIgnoreChecker, type GitIgnoreChecker } from '../analysis/gitignore.js';
+import { verifyFindingLocation } from '../analysis/location-gate.js';
 import { normalizeCase } from '../domain/case.js';
 import { checkStatusLabel } from '../domain/checklist.js';
-import { CHECK_VERDICTS, FINDING_KINDS, SEVERITIES, type CheckStatus, type FindingKind, type Run, type Severity, type Task } from '../domain/types.js';
+import { parseWhereLocation } from '../domain/finding.js';
+import { sessionIdForRun } from '../domain/run-session.js';
+import { CHECK_VERDICTS, FINDING_KINDS, SEVERITIES, type CheckStatus, type Finding, type FindingKind, type Run, type Severity, type Task } from '../domain/types.js';
+
+export interface IngestFindingOptions {
+  /** 可选会话归属校验（工具入口必传，保证跨会话写入被拒绝）。 */
+  sessionId?: string;
+  /** 批量回收时复用同一个 `.gitignore` 检查器，避免逐条起 git 子进程。 */
+  ignoreChecker?: GitIgnoreChecker;
+  /** 批量回收时复用已读文件的行数缓存。 */
+  lineCountCache?: Map<string, number>;
+  /** 附在时间线事件上的任务 id。 */
+  taskId?: string;
+}
+
+/**
+ * 发现入库的**唯一统一用例入口**（`dispatch/absorb.ts` 与 `tools/finding.ts` 共用）：
+ * 会话归属校验 → `.gitignore` 忽略路径降级闸门 → `location-gate` 确定性核验（fail-open） → `recordFinding`。
+ */
+export function ingestFinding(
+  run: Run,
+  input: RecordFindingInput,
+  options: IngestFindingOptions = {},
+): { finding: Finding; duplicate: boolean; forceStaticReason?: string; gateNotes: string[] } {
+  if (options.sessionId !== undefined) sessionIdForRun(run, options.sessionId);
+  const repoRoot = run.scope.repo ?? run.scope.targets?.[0]?.repo;
+  const where = input.where;
+  const loc = parseWhereLocation(where);
+  let forceStaticReason = input.forceStaticReason;
+  if (!forceStaticReason && repoRoot && loc) {
+    const checker = options.ignoreChecker ?? createGitIgnoreChecker(repoRoot);
+    if (checker.isIgnored(loc.file)) {
+      forceStaticReason = `锚点 ${where} 位于 .gitignore 忽略路径，不能作为被测代码的已验证证据`;
+    }
+  }
+  const locationCheck = verifyFindingLocation(repoRoot, where, undefined, options.lineCountCache);
+  const mergedNotes = [...new Set([...(input.gateNotes ?? []), ...locationCheck.notes])];
+  const { finding, duplicate } = recordFinding(run, {
+    ...input,
+    ...(forceStaticReason ? { forceStaticReason } : {}),
+    ...(mergedNotes.length ? { gateNotes: mergedNotes } : {}),
+  });
+  const meta = { ...(options.taskId ? { task: options.taskId } : {}), finding: finding.id, ...(where ? { where } : {}) };
+  if (forceStaticReason) {
+    pushEvent(run, 'note', `发现「${finding.title}」已降级为仅静态：${forceStaticReason}`, meta);
+  }
+  if (locationCheck.notes.length) {
+    pushEvent(run, 'note', `确定性闸门提示（${finding.title}）：${locationCheck.notes.join('；')}`, meta);
+  }
+  return { finding, duplicate, ...(forceStaticReason ? { forceStaticReason } : {}), gateNotes: locationCheck.notes };
+}
 
 /** 子代理自由文本（没有结构化回传时的兜底：留一句摘要，状态记 failed）。 */
 export function extractText(output: unknown): string {
@@ -34,6 +86,16 @@ export function absorbChildResult(run: Run, task: Task, structured: unknown): { 
 
   const findings = Array.isArray(payload.findings) ? payload.findings : [];
   const findingIds: string[] = [];
+  const repoRoot = run.scope.repo ?? run.scope.targets?.[0]?.repo;
+  // 整批发现共用 1 个 `.gitignore` 检查器并先批量 filterPaths，彻底消除 N 次 git 子进程调用。
+  const ignoreChecker = repoRoot ? createGitIgnoreChecker(repoRoot) : undefined;
+  if (ignoreChecker) {
+    const batchFiles = findings
+      .map((entry) => (entry && typeof entry === 'object' ? parseWhereLocation(typeof (entry as Record<string, unknown>).where === 'string' ? (entry as Record<string, unknown>).where as string : undefined)?.file : undefined))
+      .filter((file): file is string => Boolean(file));
+    if (batchFiles.length) ignoreChecker.filterPaths(batchFiles);
+  }
+  const lineCountCache = new Map<string, number>();
   /** 被拒绝的那些（缺标题/缺根因）：**条数与原因都要说出来**——见下面的留痕。 */
   const refused: string[] = [];
   for (const entry of findings) {
@@ -41,31 +103,33 @@ export function absorbChildResult(run: Run, task: Task, structured: unknown): { 
     const record = entry as Record<string, unknown>;
     const kind = FINDING_KINDS.includes(record.kind as FindingKind) ? (record.kind as FindingKind) : 'risk';
     const severity = SEVERITIES.includes(record.severity as Severity) ? (record.severity as Severity) : 'minor';
-    // `evidenceIndex` 指的是**子代理自己 commandsRun 数组里的第几条**。中间只要有一条空记录被跳过，
-    // "有效证据数组"的下标就和它对不上了——有命令有输出的发现会被错指、甚至落空降级成"仅静态"。
     const index = typeof record.evidenceIndex === 'number' ? record.evidenceIndex : -1;
     const pointed = index >= 0 && index < evidenceIds.length ? evidenceIds[index] : undefined;
     const own = pointed ? [pointed] : [];
     const observed = typeof record.observed === 'string' ? record.observed : undefined;
-    // 探针给的用例：形状不对（缺 code、只有半截）就当作没给——面板上一条"跑不了的用例"比没有更糟。
+    const where = typeof record.where === 'string' ? record.where : undefined;
     const item = normalizeCase(record.case);
     try {
-      const { finding } = recordFinding(run, {
-        title: typeof record.title === 'string' ? record.title : '',
-        kind,
-        severity,
-        area: typeof record.area === 'string' ? record.area : task.area,
-        ...(typeof record.where === 'string' ? { where: record.where } : {}),
-        repro: Array.isArray(record.repro) ? record.repro.filter((step): step is string => typeof step === 'string') : [],
-        ...(typeof record.expected === 'string' ? { expected: record.expected } : {}),
-        ...(observed ? { observed } : {}),
-        cause: typeof record.cause === 'string' ? record.cause : '',
-        ...(typeof record.fix === 'string' ? { fix: record.fix } : {}),
-        ...(typeof record.test === 'string' ? { test: record.test } : {}),
-        ...(item ? { case: item } : {}),
-        evidenceIds: own,
-        source: task.id,
-      });
+      const { finding } = ingestFinding(
+        run,
+        {
+          title: typeof record.title === 'string' ? record.title : '',
+          kind,
+          severity,
+          area: typeof record.area === 'string' ? record.area : task.area,
+          ...(where ? { where } : {}),
+          repro: Array.isArray(record.repro) ? record.repro.filter((step): step is string => typeof step === 'string') : [],
+          ...(typeof record.expected === 'string' ? { expected: record.expected } : {}),
+          ...(observed ? { observed } : {}),
+          cause: typeof record.cause === 'string' ? record.cause : '',
+          ...(typeof record.fix === 'string' ? { fix: record.fix } : {}),
+          ...(typeof record.test === 'string' ? { test: record.test } : {}),
+          ...(item ? { case: item } : {}),
+          evidenceIds: own,
+          source: task.id,
+        },
+        { ignoreChecker, lineCountCache, taskId: task.id },
+      );
       if (!findingIds.includes(finding.id)) findingIds.push(finding.id);
       if (!task.findingIds.includes(finding.id)) task.findingIds.push(finding.id);
     } catch (error) {

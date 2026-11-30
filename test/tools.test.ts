@@ -1,5 +1,5 @@
 /**
- * 工具层单测：十个工具的契约、两种入口、记录纪律、方案与报告、分派的降级路径。
+ * 工具层单测：九个工具的契约、两种入口、记录纪律、方案与报告、分派的降级路径。
  *
  * 工具是**模型唯一看得见的接口**，所以这里断言的是返回值（模型读到的 JSON），不是内部实现。
  */
@@ -44,7 +44,7 @@ function harness(subagents?: SubagentSeam) {
 test('工具的名字与清单是契约（模型按名字调）', () => {
   const { tools } = harness();
   assert.deepEqual([...tools.keys()], [...TOOL_NAMES]);
-  assert.deepEqual([...tools.keys()].sort(), ['tester_coverage', 'tester_dispatch', 'tester_finding', 'tester_plan', 'tester_report', 'tester_resolve', 'tester_run', 'tester_status', 'tester_strategies', 'tester_targets']);
+  assert.deepEqual([...tools.keys()].sort(), ['tester_coverage', 'tester_dispatch', 'tester_finding', 'tester_report', 'tester_resolve', 'tester_run', 'tester_status', 'tester_strategies', 'tester_targets']);
 });
 
 test('tester_run 接受方向意图：这次要跑哪些方向写进 run', async () => {
@@ -233,4 +233,40 @@ test('tester_dispatch 与面板一样拒未知方向：不静默丢，也不回"
   // schema 的错误文案不回声那个坏值，所以入口那行必须带着它——"被拒的是哪个 id"要查得到。
   const entry = logs.find((line) => line.message === 'tester_dispatch：调用');
   assert.match(JSON.stringify(entry?.data?.args), /not-a-real-strategy/);
+});
+
+test('tester_resolve：正常写回 fixed/wontfix/manual 归宿，且拦截空数组、未知 id、非法状态与缺 note', async () => {
+  const { store, call } = harness();
+  await assert.rejects(() => call('tester_resolve', { outcomes: [{ id: 'f_1', status: 'fixed' }] }), /还没有 run|先开一次测试/);
+
+  await call('tester_run', { title: '归宿写回' });
+  const f1 = JSON.parse(await call('tester_finding', { title: '条目 1', kind: 'bug', severity: 'major', area: 'a', cause: 'a.ts:1', command: 'pwd', output: '/tmp' })) as { id: string };
+  const f2 = JSON.parse(await call('tester_finding', { title: '条目 2', kind: 'risk', severity: 'minor', area: 'b', cause: 'b.ts:2', command: 'pwd', output: '/tmp' })) as { id: string };
+  const f3 = JSON.parse(await call('tester_finding', { title: '条目 3', kind: 'bug', severity: 'blocker', area: 'c', cause: 'c.ts:3', command: 'pwd', output: '/tmp' })) as { id: string };
+
+  // 异常入参全部如实拒绝
+  await assert.rejects(() => call('tester_resolve', { outcomes: [] }), /没有给 outcomes|至少/);
+  await assert.rejects(() => call('tester_resolve', { outcomes: [{ id: '', status: 'fixed' }] }), /没给 id/);
+  await assert.rejects(() => call('tester_resolve', { outcomes: [{ id: 'f_unknown', status: 'fixed' }] }), /清单里没有这条发现/);
+  await assert.rejects(() => call('tester_resolve', { outcomes: [{ id: f1.id, status: 'bogus' }] }), /fixed|wontfix|manual|must be one of/);
+  await assert.rejects(() => call('tester_resolve', { outcomes: [{ id: f2.id, status: 'wontfix' }] }), /必须写理由|note/);
+  await assert.rejects(() => call('tester_resolve', { outcomes: [{ id: f3.id, status: 'manual', note: '   ' }] }), /必须写理由|note/);
+
+  // 正常写回三种归宿
+  const resolved = JSON.parse(
+    await call('tester_resolve', {
+      outcomes: [
+        { id: f1.id, status: 'fixed' },
+        { id: f2.id, status: 'wontfix', note: '刻意保留行为' },
+        { id: f3.id, status: 'manual', note: '请确认 c.ts:3 策略' },
+      ],
+    }),
+  ) as { written: { id: string; status: string }[] };
+  assert.equal(resolved.written.length, 3);
+  const results = store.current()!.checklist?.results ?? {};
+  assert.equal(results[f1.id]?.status, 'fixed');
+  assert.equal(results[f2.id]?.status, 'wontfix');
+  assert.equal(results[f2.id]?.note, '刻意保留行为');
+  assert.equal(results[f3.id]?.status, 'manual');
+  assert.equal(results[f3.id]?.note, '请确认 c.ts:3 策略');
 });

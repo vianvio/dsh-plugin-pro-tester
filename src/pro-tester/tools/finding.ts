@@ -5,7 +5,8 @@
  * 的调用会被记成"仅静态"，并落进报告里单独那一区。
  */
 import { defineTool } from '@deepseek-ai/dsh-tools';
-import { FindingRefused, recordFinding } from '../persistence/mutations.js';
+import { ingestFinding } from '../dispatch/absorb.js';
+import { FindingRefused } from '../persistence/mutations.js';
 import { isRunnable } from '../domain/case.js';
 import { FINDING_KINDS, SEVERITIES, type FindingKind, type Severity } from '../domain/types.js';
 import { nextActions } from '../reporting/status.js';
@@ -55,24 +56,28 @@ export function findingTool(deps: ToolDeps) {
       const severity = (SEVERITIES as readonly string[]).includes(args.severity) ? (args.severity as Severity) : 'minor';
       try {
         return await store.mutate((current) => {
-          const { finding: recorded, duplicate } = recordFinding(current, {
-            title: args.title,
-            kind,
-            severity,
-            area: args.area,
-            ...(args.where ? { where: args.where } : {}),
-            ...(args.repro ? { repro: args.repro } : {}),
-            ...(args.expected ? { expected: args.expected } : {}),
-            ...(args.observed ? { observed: args.observed } : {}),
-            cause: args.cause,
-            ...(args.fix ? { fix: args.fix } : {}),
-            ...(args.test ? { test: args.test } : {}),
-            ...(args.case ? { case: { code: String(args.case.code ?? ''), ...(args.case.target ? { target: args.case.target } : {}), ...(args.case.command ? { command: args.case.command } : {}) } } : {}),
-            source: 'host',
-            ...(args.command || args.output
-              ? { evidence: { ...(args.command ? { command: args.command } : {}), ...(args.output ? { output: args.output } : {}), ...(args.cwd ? { cwd: args.cwd } : {}), ...(args.exitCode === undefined ? {} : { exitCode: args.exitCode }) } }
-              : {}),
-          });
+          const { finding: recorded, duplicate } = ingestFinding(
+            current,
+            {
+              title: args.title,
+              kind,
+              severity,
+              area: args.area,
+              ...(args.where ? { where: args.where } : {}),
+              ...(args.repro ? { repro: args.repro } : {}),
+              ...(args.expected ? { expected: args.expected } : {}),
+              ...(args.observed ? { observed: args.observed } : {}),
+              cause: args.cause,
+              ...(args.fix ? { fix: args.fix } : {}),
+              ...(args.test ? { test: args.test } : {}),
+              ...(args.case ? { case: { code: String(args.case.code ?? ''), ...(args.case.target ? { target: args.case.target } : {}), ...(args.case.command ? { command: args.case.command } : {}) } } : {}),
+              source: 'host',
+              ...(args.command || args.output
+                ? { evidence: { ...(args.command ? { command: args.command } : {}), ...(args.output ? { output: args.output } : {}), ...(args.cwd ? { cwd: args.cwd } : {}), ...(args.exitCode === undefined ? {} : { exitCode: args.exitCode }) } }
+                : {}),
+            },
+            { sessionId: sessionOf(exec) },
+          );
           // 记下了什么也要留痕（等级由证据推，日志里能对上"它凭什么算已验证"）。
           deps.log('tester_finding：记下一条', { sessionId: sessionOf(exec), runId: current.id, findingId: recorded.id, evidenceLevel: recorded.evidenceLevel, duplicate });
           return JSON.stringify(

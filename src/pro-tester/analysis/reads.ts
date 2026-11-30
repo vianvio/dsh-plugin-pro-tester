@@ -13,7 +13,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { MAX_FILE_BYTES, isOversized } from './fs.js';
-import { codeMask, lineAt, lineStarts, specifiersIn, stripComments } from './tokenize.js';
+import { lineAt, lineStarts, scanLanguageOf, scanSource, specifiersFromScan, type ScanResult } from './tokenize.js';
 
 /** 读一份文件的结果：读不到时**必须**带原因，不许压成空串。 */
 export type ReadResult = { ok: true; text: string } | { ok: false; reason: string };
@@ -40,17 +40,6 @@ export function readSource(file: string): ReadResult {
     const reason = error instanceof Error && error.message ? error.message : String(error);
     return { ok: false, reason };
   }
-}
-
-/**
- * 读一份文件；读不了当空。
- *
- * @deprecated 只留给还没迁过来的调用方。事实提供方一律用 `readSource` / `SourceAccess`——
- * "读不了"与"文件是空的"压成同一个值，会让一个读不动的文件在所有事实里静默消失。
- */
-export function readText(file: string): string {
-  const source = readSource(file);
-  return source.ok ? source.text : '';
 }
 
 /**
@@ -102,13 +91,6 @@ function resolvePythonModule(fromFile: string, specifier: string): string | null
   return null;
 }
 
-/** 一份文件里所有**落在磁盘上**的相对依赖。 */
-export function relativeDepsOf(file: string): string[] {
-  return specifiersIn(readText(file))
-    .map((specifier) => resolveModule(file, specifier))
-    .filter((target): target is string => target !== null);
-}
-
 /** 一次采集内共享的源码读取（见文件头）。 */
 export interface SourceAccess {
   read(file: string): ReadResult;
@@ -137,8 +119,7 @@ export interface SourceAccess {
 /** 建一个共享的源码读取（传进 `collectFacts` / `provider.collect`）。 */
 export function createSourceAccess(): SourceAccess {
   const reads = new Map<string, ReadResult>();
-  const commentCache = new Map<string, string>();
-  const codeCache = new Map<string, string>();
+  const scanCache = new Map<string, ScanResult>();
   const specifierCache = new Map<string, string[]>();
   const depCache = new Map<string, string[]>();
   const resolveCache = new Map<string, string | null>();
@@ -157,24 +138,19 @@ export function createSourceAccess(): SourceAccess {
     const result = read(file);
     return result.ok ? result.text : '';
   };
-  const comments = (file: string): string => {
-    const known = commentCache.get(file);
-    if (known !== undefined) return known;
-    const result = stripComments(text(file));
-    commentCache.set(file, result);
+  const scanFor = (file: string): ScanResult => {
+    const known = scanCache.get(file);
+    if (known) return known;
+    const result = scanSource(text(file), scanLanguageOf(file));
+    scanCache.set(file, result);
     return result;
   };
-  const code = (file: string): string => {
-    const known = codeCache.get(file);
-    if (known !== undefined) return known;
-    const result = codeMask(text(file));
-    codeCache.set(file, result);
-    return result;
-  };
+  const comments = (file: string): string => scanFor(file).comments;
+  const code = (file: string): string => scanFor(file).code;
   const specifiers = (file: string): string[] => {
     const known = specifierCache.get(file);
     if (known !== undefined) return known;
-    const result = specifiersIn(text(file));
+    const result = specifiersFromScan(scanFor(file), scanLanguageOf(file));
     specifierCache.set(file, result);
     return result;
   };

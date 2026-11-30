@@ -76,6 +76,18 @@ export function installRpcChannel(input: {
   const {ctx, channel, dispatch, label, log} = input;
   let live = false;
   let via: 'own' | 'connection' | 'none' = 'none';
+  let watchdog: ReturnType<typeof setTimeout> | undefined;
+  const clearWatchdog = (): void => {
+    if (!watchdog) return;
+    clearTimeout(watchdog);
+    watchdog = undefined;
+  };
+  const registerEffect = (scope: unknown, cleanup: () => void, desc: string): void => {
+    const target = typeof (scope as {effect?: unknown})?.effect === 'function'
+      ? (scope as {effect: (fn: () => () => void, label?: string) => unknown})
+      : (ctx as {effect?: (fn: () => () => void, label?: string) => unknown});
+    target.effect?.(() => cleanup, desc);
+  };
 
   /**
    * 先直接读插件自己的 ctx。
@@ -92,7 +104,7 @@ export function installRpcChannel(input: {
     webServer: readDirect(() => direct.webServer),
     connection: readDirect(() => direct.connection),
   };
-  const tryRegister = (scope: Scope): boolean => {
+  const tryRegister = (scope: Scope, owner: unknown): boolean => {
     // **不要把方法拆出来单独调用**：`register` 内部要读 `this.prefixes`，拆出来 `this` 就丢了
     // （第一版就是这么错的，真 DSH 上回 `Cannot read properties of undefined (reading 'prefixes')`）。
     const webServer = scope.webServer;
@@ -105,47 +117,59 @@ export function installRpcChannel(input: {
       return false;
     }
     try {
-      webServer.register({kind: 'prefix', path: channel, handler: makeOwnHandler({channel, dispatch, label, fence, connection, log})});
+      const disposeRoute = webServer.register({kind: 'prefix', path: channel, handler: makeOwnHandler({channel, dispatch, label, fence, connection, log})});
+      if (typeof disposeRoute === 'function') {
+        registerEffect(owner, () => { (disposeRoute as () => void)(); }, `${label}: unregister ${channel} route`);
+      }
       log.info('rpc', `${channel} 已注册（插件自己的路由）`);
       live = true; via = 'own';
+      clearWatchdog();
       return true;
     } catch (error) {
       const text = error instanceof Error ? error.message : String(error);
-      // 已有别的实例挂过同一条路径：那也是"这条通道在"，不是失败。
-      if (/duplicate/i.test(text)) { log.info('rpc', `${channel} 已由其他实例注册`, {detail: text}); live = true; via = 'own'; return true; }
+      if (/duplicate/i.test(text)) {
+        log.error('rpc', `${channel} 路由重复注册（旧实例未卸载，当前实例不可用）`, {detail: text});
+        return false;
+      }
       log.warn('rpc', `${channel} 自己挂路由失败`, {error: text});
       return false;
     }
   };
 
   // 1) 插件自己的 ctx（顶层 inject 声明过，DSH 自己的前端插件也是这么读的）。
-  if (tryRegister(directScope)) { finish(); return; }
+  if (tryRegister(directScope, ctx)) { return; }
 
   // 2) 再试声明了服务的子作用域（旧版本 cordis 上它才是可行的那条路）。
   input.scopedToServices(ctx, ['connection', 'webServer'], (scoped) => {
-    if (tryRegister(scoped as Scope)) return;
+    if (tryRegister(scoped as Scope, scoped)) return;
     // 3) 都挂不上 → 退回 DSH 的规范路径。
     try {
-      (scoped as Scope).connection?.rpc?.handle(channel, dispatch);
+      const disposeHandle = (scoped as Scope).connection?.rpc?.handle(channel, dispatch);
+      if (typeof disposeHandle === 'function') {
+        registerEffect(scoped, () => { (disposeHandle as () => void)(); }, `${label}: unregister ${channel} rpc`);
+      }
       log.info('rpc', `${channel} 已注册（DSH connection）`);
       live = true; via = 'connection';
+      clearWatchdog();
     } catch (error) {
       log.error('rpc', `${channel} 三种注册方式都失败`, {error: error instanceof Error ? error.message : String(error), hint: '客户端会看到 HTTP 405'});
     }
   });
   finish();
 
-  /** 收尾：看门狗（真正的失败判据）。 */
+  /** 收尾：看门狗（真正的失败判据）；同步已注册成功时不启动，插件卸载时自动清理。 */
   function finish(): void {
-
+    if (live) return;
     /** 看门狗：服务没到时回调根本不会跑，日志里什么都不会出现——那正是最难查的状态。 */
-    const watchdog = setTimeout(() => {
+    watchdog = setTimeout(() => {
+      watchdog = undefined;
       if (live) return;
       const reason = '注册未完成：connection/webServer 至少缺一个，或几种注册方式都失败（详见 rpc 日志行）';
       log.error('rpc', `${channel} 超时仍未注册成功（客户端会看到 HTTP 405）`, {afterMs: watchdogMs()});
       input.onFailure?.(reason);
     }, watchdogMs());
     (watchdog as unknown as {unref?: () => void}).unref?.();
+    registerEffect(ctx, clearWatchdog, `${label}: clear ${channel} watchdog`);
   }
 }
 

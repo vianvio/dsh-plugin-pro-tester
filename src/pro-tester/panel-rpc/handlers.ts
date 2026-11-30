@@ -5,7 +5,7 @@
  * 没有发生的空间——两边读的是同一份 run。
  */
 import { startFixWatch } from '../domain/fix-loop.js';
-import { dismissChecks, pushEvent } from '../persistence/mutations.js';
+import { clearCheckResult, dismissChecks, pushEvent, recordCheckResult } from '../persistence/mutations.js';
 import { readHandlers } from './read-handlers.js';
 import type { RunStore } from '../persistence/run-store.js';
 // 「新建」的回话也走**面板读侧那条契约**（只送画得出来的字段）：它带的 run 刚派完探针，
@@ -21,17 +21,23 @@ import { settingsHandlers } from './settings-handlers.js';
 import { watchHandlers } from './watch-handlers.js';
 import { runControlHandlers } from './run-control-handlers.js';
 import { splitStrategies, startRun } from '../dispatch/start-run.js';
-import { fixTargets, verifyTargets } from '../domain/checklist.js';
+import { checkStatusLabel, fixTargets, verifyTargets } from '../domain/checklist.js';
 import { fixRequestText } from '../domain/fix-request.js';
 import { describeCleanup } from '../domain/temp-files.js';
-import { PANEL_ENDPOINTS, RUN_CASE_KEYS, type PanelEndpoint, type RunCaseReply } from '../domain/panel-endpoints.js';
+import {
+  PANEL_ENDPOINTS,
+  PANEL_RESOLVE_STATUSES,
+  RUN_CASE_KEYS,
+  type PanelEndpoint,
+  type PanelResolveStatus,
+  type RunCaseReply,
+} from '../domain/panel-endpoints.js';
 import { STRATEGY_IDS } from '../domain/strategy.js';
 import { expandTargets } from '../git/targets.js';
 import type { SubagentSeam } from '../dispatch/seam.js';
 import type { ReportDelivered } from '../domain/report-file.js';
-import type { HostBuildInfo } from '../panel/types.js';
+import type { HostBuildInfo, Run } from '../domain/types.js';
 import type { RunCaseResult } from '../dispatch/run-case.js';
-import type { Run } from '../domain/types.js';
 
 
 export const panelHandlers: Record<PanelEndpoint, PanelHandler> = {
@@ -54,11 +60,14 @@ export const panelHandlers: Record<PanelEndpoint, PanelHandler> = {
     const requested = Array.isArray(body.strategies) ? body.strategies.filter((id): id is string => typeof id === 'string') : [];
     const { strategies, unknown } = splitStrategies(requested, STRATEGY_IDS);
     if (unknown.length) throw new Error(`没有登记这些分析方向：${unknown.join('、')}。这台宿主上的方向：${STRATEGY_IDS.join('、')}。`);
+    const mode = body.mode === 'governance' ? 'governance' : body.mode === 'git' ? 'git' : body.mode === 'describe' ? 'describe' : undefined;
     // 范围 / 标题 / 开跑事件：与工具那条入口共用同一个用例（`dispatch/start-run.ts`）。
     const { run } = await startRun(
       { store, log: (message, data) => deps.log(message, data) },
       {
         cwd,
+        ...(mode ? { mode } : {}),
+        sessionId: textOf(body, 'sessionId'),
         targets,
         paths: Array.isArray(body.paths) ? body.paths.filter((path): path is string => typeof path === 'string') : [],
         ...(typeof body.repo === 'string' && body.repo ? { repo: body.repo } : {}),
@@ -160,6 +169,37 @@ export const panelHandlers: Record<PanelEndpoint, PanelHandler> = {
     await store.persist();
     deps.log(undo ? '面板恢复了待检查项' : '面板删除了待检查项', { count: ids.length });
     return { dismissed: run.checklist?.dismissed?.length ?? 0 };
+  },
+
+  /** 面板人工裁决单条发现的清单状态（确认要修 / 已解决 / 不修 / 重新打开）：只改清单结论，不动发现与证据。 */
+  'pro-tester/resolve': async (body: PanelBody, deps: HandlerDeps) => {
+    const sessionId = textOf(body, 'sessionId');
+    const store = deps.storeFor(sessionId);
+    await store.load();
+    const run = store.current();
+    if (!run) throw new Error('还没有 run。');
+    const id = textOf(body, 'id');
+    if (!id) throw new Error('要裁决哪一条发现？没给 id。');
+    const finding = run.findings.find((item) => item.id === id);
+    if (!finding) throw new Error(`清单里没有这条发现：${id}。`);
+    const status = textOf(body, 'status') as PanelResolveStatus | undefined;
+    if (!status || !(PANEL_RESOLVE_STATUSES as readonly string[]).includes(status)) {
+      throw new Error(`面板裁决状态只能是 ${PANEL_RESOLVE_STATUSES.join(' / ')}，收到的是 ${JSON.stringify(body.status)}。`);
+    }
+    const note = textOf(body, 'note')?.slice(0, 500);
+    await store.mutate((current) => {
+      if (status === 'open') {
+        clearCheckResult(current, id);
+      } else {
+        const fallbackNote =
+          status === 'unfixed' ? '人工确认：需要修复' : status === 'fixed' ? '人工确认：已解决' : '人工确认：决定不修';
+        recordCheckResult(current, id, { status, note: note || fallbackNote });
+      }
+      const label = checkStatusLabel(status);
+      pushEvent(current, 'note', `人工裁决「${finding.title.slice(0, 40)}」→ ${label}${note ? `（${note}）` : ''}`, { finding: id, status });
+    });
+    deps.log('面板人工裁决了待检查项', { sessionId, runId: run.id, finding: id, status });
+    return { id, status };
   },
 
   /**

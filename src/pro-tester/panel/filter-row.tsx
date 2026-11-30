@@ -8,7 +8,6 @@
  * 取值是**泛型**：每根轴有自己的取值类型（状态的 `StateValue`、类别的 `FindingKind`…），
  * 这样 `active` / `onPick` 跟着取值走，调用点不用 `as` 回回都转一次。
  */
-import { COLORS } from './theme.js';
 
 export interface FilterEntry<V extends string = string> {
   /** 这一项筛的值（原始值，例如 `kind` 的 `duplication`）。 */
@@ -48,23 +47,15 @@ export function FilterRow<V extends string>({
       type="button"
       onClick={onClick}
       aria-pressed={selected}
-      style={{
-        background: selected ? `${COLORS.accent}22` : 'transparent',
-        border: `1px solid ${selected ? COLORS.accent : '#ffffff33'}`,
-        color: selected ? COLORS.accent : COLORS.muted,
-        borderRadius: 999,
-        padding: '1px 8px',
-        fontSize: 11,
-        cursor: 'pointer',
-      }}
+      className="pt-filter-pill"
     >
       {label} {count}
     </button>
   );
 
   return (
-    <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginBottom: 4, alignItems: 'center' }}>
-      <span style={{ fontSize: 11, color: COLORS.muted, minWidth: 68 }}>{axis}</span>
+    <div className="pt-filter-row" role="group" aria-label={axis}>
+      <span>{axis}</span>
       {showAll && pill('__all__', '全部', total, active === null, () => onPick(null))}
       {entries.map((entry) => pill(entry.value, entry.label, entry.count, active === entry.value, () => onPick(active === entry.value ? null : entry.value)))}
     </div>

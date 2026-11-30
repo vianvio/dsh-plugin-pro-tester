@@ -12,12 +12,7 @@
 | `host-build.ts` | 构建指纹（产物路径 + mtime） | `host/diagnostics.ts` |
 | `rpc-channel.ts` | 面板 RPC 通道的注册（POST 路由 + 信封） | `host/install.ts` |
 | `host-scope.ts` | 在声明了服务的 cordis 作用域里注册通道 | `host/install.ts` |
-| `right-panel.ts` | 让出右侧栏（DSH 版本间能力探测） | `client.tsx` |
 | `rpc-error.ts` | 把"宿主半没上线（HTTP 405）"翻译成可照做的提示 | `client.tsx` |
-| `theme.ts` | DSH 主题变量（带备选名与 `inherit` 兜底） | `dock/dock-layout.ts` |
-| `dock/dock-store.ts` | 多个插件共用的右侧 dock 面板注册表 | `panel/toggle.tsx` |
-| `dock/dock-layout.ts` | dock 落在网格哪一行（纯函数） | `dock/dock.tsx` |
-| `dock/dock.tsx` | dock 容器（`DockHost`） | `client.tsx` |
 
 **没有复制**的：`panel-boundary.tsx` 等本插件没用到的文件。
 

@@ -34,20 +34,17 @@ import type { Run } from './types.js';
 export function fixRequestText(run: Run): string {
   const items = fixTargets(run);
   const obsolete = items.filter((item) => item.status === 'obsolete').length;
+  const isGovernance = run.scope.mode === 'governance';
+  const suiteLine = isGovernance
+    ? '套件治理：合并优先于新增，统一归位到 .pro-tester/cases/（e2e/、unit/，带 @purpose/@scenario 头），复跑全绿且覆盖不降并用 tester_coverage 更新基线。'
+    : '回归用例优先合并进 .pro-tester/cases/ 对应模块文件，勿新建碎片文件。';
   return [
     `【测试专家】「${run.title}」有 ${items.length} 条要处理的条目${obsolete ? `（其中 ${obsolete} 条已复核为「场景已变」）` : ''}，想细报告：${run.reportPath ?? '（这份 run 还没出过报告——先 `tester_report` 落一份）'}`,
     '',
-    // 这条消息是**给模型干活的工单**：只留"干什么、别自吹"。复核怎么走是用户自己在面板上的操作，
-    // 不该塞进模型的任务里（真反馈：后半句多余）。也不用 markdown（这条消息以纯文本呈现）。
-    // 还有一条真反馈：多条问题常常共享同一个改动点（同一处判据 / 同一张表 / 同一段编排），
-    // 逐条打补丁的结果往往是同一规则又写一份——所以先归组、共享点只改一次，并说清覆盖了哪几条。
-    '请逐条修复。',
-    '动手前先归组：多条问题可能共享同一个改动点（同一处判据 / 同一张表 / 同一段编排）。先按根因归类，把共享点改一次，别逐条打补丁——逐条补出来的，往往就是同一规则的第二份实现。',
-    '改完对照每条的来源与复现，说清这次改动覆盖（或牵连）了哪几条，没动的单独列出来；被牵连到的条目要回去确认没有回退。',
-    // 每条都要有归宿：这是"修复监督"（domain/fix-loop.ts）的终止条件，必须从一开始就说清，
-    // 否则监督会一直催一件模型以为"已经说过了"的事（它的判断写在回复里，回复不进清单）。
-    // 这条消息是**纯文本**呈现的（真反馈：里面出现 markdown 加粗会原样显示），所以强调靠措辞不靠星号。
-    '每条都要有归宿，并用 tester_resolve 写回清单：修掉的写 fixed；决定不修的写 wontfix，理由要说具体（为什么这条不值得修、代价在哪）；要人拍板的写 manual，写清要人做什么决定、看哪个文件哪一行。留在"待检查/仍未修复/场景已变"上不算有归宿。',
+    isGovernance ? '请逐条落地治理项。' : '请逐条修复。',
+    '动手前先归组：多条问题可能共享同一个改动点，先按根因归类改一次，别逐条打补丁；改完说清覆盖（或牵连）了哪几条并核对无回退。',
+    suiteLine,
+    '每条用 tester_resolve 写回归宿：fixed / wontfix（写具体理由）/ manual（写清要拍板什么及文件行号）。',
     '修完不要自己宣布通过。',
   ].join('\n');
 }

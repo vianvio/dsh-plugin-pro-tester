@@ -48,16 +48,29 @@ const MAX_ENTRIES = 2000;
  */
 export function redactSecrets(text: string): string {
   return text
-    // **先处理 Bearer**：`authorization: Bearer <token>` 里如果先跑 key 规则，`Bearer` 这个词会被
-    // 当成"值"吃掉，后面那句 Bearer 规则就再也匹配不到，**令牌反而原样留下**。
-    .replace(/\bBearer\s+[A-Za-z0-9._-]{8,}/gi, 'Bearer <redacted>')
-    // key 名要连变形一起认：`x-api-key`、`api_key`、`apikey`、`access_token`、`authorization`
-    // 都是同一种东西的不同拼法。判据不写在调用点，只在这里——它是**兜底**，而兜底漏一种写法
-    // 就等于没兜（真发现：`curl -H "x-api-key: …"` 原样进了报告）。
-    .replace(/([\w-]*(?:password|passwd|api[-_]?key|authorization|credential|token|secret)[\w-]*"?[ \t]*[:=][ \t]*"?)([^"\s,}]{4,})/gi, '$1<redacted>')
+    .replace(/\b(Bearer|Basic|Token|Digest|ApiKey)\s+[A-Za-z0-9._+/=-]{8,}/gi, '$1 <redacted>')
+    .replace(/(https?:\/\/[^:/\s@]+:)([^@\s]+)(@)/gi, '$1<redacted>$3')
+    .replace(/\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g, '<redacted>')
+    .replace(/([\w-]*(?:password|passwd|api[-_]?key|authorization|credential|token|secret)[\w-]*['"]?[ \t]*[:=][ \t]*['"]?)([^'"\s,}]{4,})/gi, '$1<redacted>')
     .replace(/\bendpoint_[A-Za-z0-9._-]{8,}\b/g, 'endpoint_<redacted>')
     .replace(/(sup_[a-z0-9]{6,32})/g, (match) => match) // 供给 id 是公开标识，留着好对账
     .replace(/(dsh-auth-[A-Za-z0-9]+=[^\s;]+)/g, 'dsh-auth-<redacted>');
+}
+
+const SENSITIVE_KEY_RE = /(?:password|passwd|api[-_]?key|authorization|credential|token|secret)/i;
+
+function redactValue(value: unknown, depth = 0): unknown {
+  if (depth > 6) return value;
+  if (typeof value === 'string') return redactSecrets(value);
+  if (Array.isArray(value)) return value.map((item) => redactValue(item, depth + 1));
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = SENSITIVE_KEY_RE.test(k) && typeof v === 'string' && v.length >= 4 ? '<redacted>' : redactValue(v, depth + 1);
+    }
+    return out;
+  }
+  return value;
 }
 
 /** 一条日志，附带一份人读的报告文本。 */
@@ -65,17 +78,27 @@ export class DiagLog {
   private entries: DiagEntry[] = [];
   /** 限流状态：key → {上次记录时间, 期间累计次数}。 */
   private throttle = new Map<string, {at: number; suppressed: number}>();
+  /** 持久落盘/转发出口（如宿主 JSONL 文件 sink 与 ctx.logger 转发）。 */
+  private sinks = new Set<(entry: DiagEntry) => void>();
   readonly source: string;
   constructor(source: string) { this.source = source; }
 
+  /** 注册一个持久或外部日志出口；返回注销函数（配合卸载清理）。 */
+  addSink(sink: (entry: DiagEntry) => void): () => void {
+    this.sinks.add(sink);
+    return () => { this.sinks.delete(sink); };
+  }
+
   private push(level: DiagEntry['level'], scope: string, message: string, data?: Record<string, unknown>): DiagEntry {
-    const entry: DiagEntry = { at: Date.now(), level, scope, message, ...(data && Object.keys(data).length ? { data } : {}) };
+    const safeMessage = redactSecrets(message);
+    const safeData = data && Object.keys(data).length ? (redactValue(data) as Record<string, unknown>) : undefined;
+    const entry: DiagEntry = { at: Date.now(), level, scope, message: safeMessage, ...(safeData ? { data: safeData } : {}) };
     this.entries.push(entry);
     if (this.entries.length > MAX_ENTRIES) this.entries.splice(0, this.entries.length - MAX_ENTRIES);
-    // 控制台那一份保持在：应用日志（DSH Desktop 自己的日志文件）是另一个入口，两边都要有。
-    // **级别走对应的 console 通道**（error → console.error、warn → console.warn、info → console.info）：
-    // 从前三条都写 console.warn，级别只存在于内存条目里，出了进程就只剩一个字符，下游没法按级别分流。
-    const line = redactSecrets(`[${this.source}] ${scope}: ${message}${data ? ` ${JSON.stringify(data)}` : ''}`);
+    for (const sink of this.sinks) {
+      try { sink(entry); } catch { /* 外部出口异常不影响主路径 */ }
+    }
+    const line = `[${this.source}] ${scope}: ${safeMessage}${safeData ? ` ${JSON.stringify(safeData)}` : ''}`;
     if (level === 'error') console.error(`✖ ${line}`);
     else if (level === 'warn') console.warn(`⚠ ${line}`);
     else console.info(line);
@@ -118,10 +141,12 @@ export class DiagLog {
     const seen = new Set(this.entries.map(entry => keyOf(entry.at, entry.scope, entry.message)));
     for (const entry of entries) {
       const scope = source ? `${source}/${entry.scope}` : entry.scope;
-      const key = keyOf(entry.at, scope, entry.message);
+      const safeMessage = redactSecrets(entry.message);
+      const safeData = entry.data ? (redactValue(entry.data) as Record<string, unknown>) : undefined;
+      const key = keyOf(entry.at, scope, safeMessage);
       if (seen.has(key)) continue;
       seen.add(key);
-      this.entries.push({ ...entry, scope });
+      this.entries.push({ ...entry, scope, message: safeMessage, ...(safeData ? { data: safeData } : {}) });
     }
     this.entries.sort((left, right) => left.at - right.at);
     if (this.entries.length > MAX_ENTRIES) this.entries.splice(0, this.entries.length - MAX_ENTRIES);
@@ -154,12 +179,21 @@ export function sharedLog(source: string): DiagLog {
  *
  * 另外**不再单独记"开始"**：一次调用一行，成功那行带耗时；失败那行带原因。
  */
-export function logRpc(log: DiagLog, endpoint: string, outcome: {ok: boolean; ms: number; error?: string}) {
+export function logRpc(
+  log: DiagLog,
+  endpoint: string,
+  outcome: { ok: boolean; ms: number; error?: string; sessionId?: string; runId?: string; code?: string },
+) {
+  const ctx = {
+    ...(outcome.sessionId ? { sessionId: outcome.sessionId } : {}),
+    ...(outcome.runId ? { runId: outcome.runId } : {}),
+    ...(outcome.code ? { code: outcome.code } : {}),
+  };
   if (outcome.ok) {
-    log.infoThrottled(`rpc:${endpoint}`, 'rpc', `${endpoint} ok`, {ms: outcome.ms});
+    log.infoThrottled(`rpc:${endpoint}`, 'rpc', `${endpoint} ok`, { ms: outcome.ms, ...ctx });
     return;
   }
-  log.warn('rpc', `${endpoint} 失败`, {ms: outcome.ms, error: outcome.error ?? '（没有错误信息）'});
+  log.warn('rpc', `${endpoint} 失败`, { ms: outcome.ms, ...ctx, error: outcome.error ?? '（没有错误信息）' });
 }
 
 /** consumer 端 id 存在这里：与宿主半无关，宿主半没上线时它照样在。 */

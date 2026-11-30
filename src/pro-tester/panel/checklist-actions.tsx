@@ -57,11 +57,11 @@ export function ChecklistActions({ fixIds, verifyIds, fixedIds, sessionId, run, 
       style={{
         display: 'inline-flex',
         alignItems: 'center',
-        background: variant === 'primary' ? COLORS.accent : COLORS.neutral,
+        background: variant === 'primary' ? COLORS.primary : COLORS.neutral,
         border: 0,
-        color: variant === 'primary' ? '#0b1220' : COLORS.color,
+        color: variant === 'primary' ? COLORS.onPrimary : COLORS.color,
         borderRadius: 6,
-        padding: '4px 10px',
+        padding: '7px 11px',
         fontSize: 11,
         fontWeight: variant === 'primary' ? 600 : 400,
         cursor: disabled ? 'default' : 'pointer',
@@ -130,7 +130,7 @@ export function ChecklistActions({ fixIds, verifyIds, fixedIds, sessionId, run, 
   // 否则用户分不清"没拦"是因为做完了、还是因为根本没生效（判据在 domain/fix-loop.ts）。
   const loopLabel = run ? fixLoopLabel(run) : undefined;
   return (
-    <div style={{ marginBottom: 6 }}>
+    <div className="pt-actions" style={{ marginBottom: 6 }}>
     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
       {action('开始修复', () => void startFix(), 'primary', working || fixIds.length === 0, working)}
       {action('校验完成情况', () => void startVerify(), 'secondary', working || verifyIds.length === 0, working)}
@@ -140,7 +140,7 @@ export function ChecklistActions({ fixIds, verifyIds, fixedIds, sessionId, run, 
       <HelpTip defaultOpen={initialHelp}>{help}</HelpTip>
     </div>
     {loopLabel ? (
-      <div style={{ color: run?.fixLoop?.state === 'watching' ? '#e8a33d' : '#9aa0a6', marginTop: 6 }}>{loopLabel}</div>
+      <div style={{ color: run?.fixLoop?.state === 'watching' ? COLORS.warn : COLORS.muted, marginTop: 6 }}>{loopLabel}</div>
     ) : null}
     </div>
   );

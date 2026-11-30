@@ -12,6 +12,11 @@ import type { ScopeTarget, TargetKind, TargetSelection } from '../domain/types.j
 
 const TARGET_KINDS: readonly TargetKind[] = ['uncommitted', 'commit', 'branch'];
 
+/** 校验单个 git 引用（提交 SHA / 分支名）：禁止以 `-` 开头（防 `--output=` 选项注入）、空白、控制字符或 `..` 范围。 */
+export function isSafeGitRef(ref: string): boolean {
+  return Boolean(ref) && !ref.startsWith('-') && !/[\s\x00-\x1f\x7f]/.test(ref) && !ref.includes('..');
+}
+
 /** 一条不合法的勾选：**不静默丢**，连原因一起交回调用方。 */
 export interface SelectionProblem {
   index: number;
@@ -50,6 +55,10 @@ export function parseSelections(raw: unknown): { selections: TargetSelection[]; 
     }
     if (!TARGET_KINDS.includes(kind as TargetKind)) {
       items.push({ problem: { index, kind, ...(ref ? { ref } : {}), error: `targets[${index}] 的 kind 不认识：${kind || '(空)'}（只支持 uncommitted / commit / branch）。` } });
+      return;
+    }
+    if (ref && !isSafeGitRef(ref)) {
+      items.push({ problem: { index, kind, ref, error: `targets[${index}] 的 ref 不合法（禁止以 - 开头、空白、控制字符或 ..）：${ref}` } });
       return;
     }
     const selection: TargetSelection = { repo, kind: kind as TargetKind, ...(ref ? { ref } : {}) };

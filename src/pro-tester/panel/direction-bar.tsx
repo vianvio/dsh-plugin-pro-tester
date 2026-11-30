@@ -16,16 +16,27 @@
  *
  * 状态读的还是 `latestAttempts` + 任务状态（与报告里的方向覆盖、面板其它地方同一份判据）。
  */
-import { card } from './parts.js';
 import { taskColor } from './labels.js';
 import { latestAttempts, taskOutcome, type LatestAttempt } from '../domain/run.js';
-import { STRATEGY_GROUPS, STRATEGY_GROUP_META, STRATEGY_META, STRATEGY_META_LIST, strategyIdOf } from '../domain/strategy.js';
+import {
+  GOVERNANCE_STRATEGIES,
+  PROBE_STRATEGIES,
+  STRATEGY_GROUPS,
+  STRATEGY_GROUP_META,
+  STRATEGY_META_LIST,
+  intendedStrategiesOf,
+  strategyIdOf,
+} from '../domain/strategy.js';
 import { chip } from './parts.js';
-import { COLORS } from './theme.js';
+import { COLORS, tint } from './theme.js';
 import type { PanelEndpoint } from '../domain/panel-endpoints.js';
 import type { Run } from './types.js';
 
-/** 全部方向（新建表单默认全选；这里用来算"尚未完成的"）。 */
+/** 日常代码探测默认方向（11 项，不含套件治理组）。 */
+export const DEFAULT_PROBE_DIRECTIONS: string[] = [...PROBE_STRATEGIES];
+/** 测试套件治理默认方向（3 项）。 */
+export const GOVERNANCE_DIRECTIONS: string[] = [...GOVERNANCE_STRATEGIES];
+/** 全部已登记方向（代码探测 + 测试套件治理）。 */
 export const ALL_DIRECTIONS: string[] = STRATEGY_META_LIST.map((strategy) => strategy.id);
 
 /** 一个方向的现状：把任务结局搬过来，每个 TaskState 都有归宿（aborted 不再被伪装成 failed）。 */
@@ -73,17 +84,14 @@ export function DirectionBar({
     return DISPLAY_STATE[taskOutcome(task)];
   };
 
-  const states = ALL_DIRECTIONS.map((id) => ({ id, state: stateOf(id) }));
+  // 方向条与报告 `strategySummary` / `groupCoverage` 读同一份目标集合（`intendedStrategiesOf`）：
+  // 治理 run 只盯治理组，代码探测 run 只盯代码探测四组，显式全选则展示全部五组。
+  const activeIds = intendedStrategiesOf(run);
+  const activeSet = new Set<string>(activeIds);
+  const states = activeIds.map((id) => ({ id, state: stateOf(id) }));
   const tally = states.reduce<Record<DirectionState, number>>((counts, entry) => ({ ...counts, [entry.state]: counts[entry.state] + 1 }), { ok: 0, running: 0, failed: 0, aborted: 0, none: 0 });
-  /**
-   * 按组覆盖：**题面缺哪一类**比"哪个方向没跑"更该一眼看见。
-   *
-   * 判据与报告里的 `groupCoverage` 是同一件事（那条读的是任务结局的快照，这条读的是面板实时的
-   * `stateOf`）：报告按落盘算、面板按当前算，两者对同一份 run 给同一个数。
-   */
   const groups = STRATEGY_GROUPS.map((group) => {
-    const ids = STRATEGY_META_LIST.filter((strategy) => strategy.group === group).map((strategy) => strategy.id);
-    // `DISPLAY_STATE.active` 是本文件里"在跑"的唯一映射（架构守卫不允许各处再写 `=== 'running'`）。
+    const ids = STRATEGY_META_LIST.filter((strategy) => strategy.group === group && activeSet.has(strategy.id)).map((strategy) => strategy.id);
     const done = ids.filter((id) => stateOf(id) === 'ok' || stateOf(id) === DISPLAY_STATE.active).length;
     return { group, ids, done, empty: done === 0 };
   }).filter((entry) => entry.ids.length > 0);
@@ -99,7 +107,7 @@ export function DirectionBar({
       onClick={() => dispatch(strategies)}
       style={{
         background: 'transparent',
-        border: `1px solid ${COLORS.accent}66`,
+        border: `1px solid ${tint(COLORS.accent, 40)}`,
         color: COLORS.accent,
         borderRadius: 6,
         padding: '2px 8px',
@@ -114,44 +122,34 @@ export function DirectionBar({
   );
 
   return (
-    <div style={card}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-        <span style={{ fontSize: 11, color: COLORS.muted }}>
-          方向：已完成 {tally.ok} · 失败 {tally.failed}{tally.aborted ? ` · 已中止 ${tally.aborted}` : ''} · 执行中 {tally.running} · 未执行 {tally.none}
-          {narrowed.length ? ` · 本次收窄 ${narrowed.length}/${ALL_DIRECTIONS.length}` : ''}
-        </span>
-        <span style={{ flex: 1 }} />
-        {unfinished.length > 0 &&
-          action(`补跑未完成的（${unfinished.length}）`, unfinished, busy)}
+    <section className="pt-coverage" aria-label="分析方向覆盖">
+      <div className="pt-coverage-header"><h2>方向执行情况 <span>{tally.ok} / {activeIds.length} 完成</span></h2>{unfinished.length > 0 && action(`补跑未完成的（${unfinished.length}）`, unfinished, busy)}</div>
+      <div className="pt-coverage-summary">
+        <div>方向：已完成 {tally.ok} · 失败 {tally.failed}{tally.aborted ? ` · 已中止 ${tally.aborted}` : ''} · 执行中 {tally.running} · 未执行 {tally.none}</div>
+        {narrowed.length > 0 && narrowed.length < activeIds.length && <div>本次收窄 {narrowed.length}/{activeIds.length}</div>}
+        <div style={{ margin: '4px 0 0', fontSize: 10 }} title="覆盖面的单位是组：整组没人看，比单个方向没跑更该处理">按组：{groups.map((entry) => `${STRATEGY_GROUP_META[entry.group].label} ${entry.done}/${entry.ids.length}${entry.empty ? '（这一类没人看）' : ''}`).join(' · ')}</div>
       </div>
-      <div style={{ marginTop: 2, fontSize: 10, color: COLORS.muted }} title="覆盖面的单位是组：整组没人看，比单个方向没跑更该处理">
-        按组：{groups.map((entry) => `${STRATEGY_GROUP_META[entry.group].label} ${entry.done}/${entry.ids.length}${entry.empty ? '（这一类没人看）' : ''}`).join(' · ')}
+      <div className="pt-coverage-grid">
+        {groups.map((entry) => (
+          <section key={entry.group} className="pt-coverage-group-box">
+            <h3 className="pt-coverage-group">{STRATEGY_GROUP_META[entry.group].label}</h3>
+            {STRATEGY_META_LIST.filter((strategy) => strategy.group === entry.group && activeSet.has(strategy.id)).map((strategy) => {
+              const state = stateOf(strategy.id);
+              const attempt = latest.get(strategy.id);
+              const running = state === DISPLAY_STATE.active;
+              return (
+                <div key={strategy.id} className="pt-direction-row">
+                  <div className="pt-direction-row-head"><span title={strategy.whenToUse}>{strategy.label}</span>{chip(STATE_TEXT[state].label, STATE_TEXT[state].color)}</div>
+                  <div className="pt-direction-row-foot">
+                    <span>{attempt ? `${attempt.task.commandsRun} 条命令 · ${attempt.task.findingIds.length} 条发现${attempt.attempts > 1 ? ` · 已执行 ${attempt.attempts} 次` : ''}` : '尚未开始'}</span>
+                    {running ? <span style={{ color: COLORS.accent }}>执行中…</span> : action(state === 'ok' ? '重新执行' : '补跑', [strategy.id], busy)}
+                  </div>
+                </div>
+              );
+            })}
+          </section>
+        ))}
       </div>
-      <div style={{ marginTop: 6 }}>
-        {STRATEGY_META_LIST.map((strategy) => {
-          const state = stateOf(strategy.id);
-          const attempt = latest.get(strategy.id);
-          const commands = attempt?.task.commandsRun ?? 0;
-          const findings = attempt?.task.findingIds.length ?? 0;
-          const running = state === DISPLAY_STATE.active;
-          return (
-            <div key={strategy.id} style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '2px 0', fontSize: 11 }}>
-              {chip(STATE_TEXT[state].label, STATE_TEXT[state].color)}
-              <span style={{ minWidth: 150 }} title={strategy.whenToUse}>{strategy.label}</span>
-              <span style={{ color: COLORS.muted }}>
-                {attempt ? `${commands} 条命令 · ${findings} 条发现${attempt.attempts > 1 ? ` · 已执行 ${attempt.attempts} 次` : ''}` : '—'}
-              </span>
-              <span style={{ flex: 1 }} />
-              {running ? <span style={{ color: COLORS.accent }}>执行中…</span> : action(state === 'ok' ? '重新执行' : '补跑', [strategy.id], busy)}
-            </div>
-          );
-        })}
-      </div>
-      {unfinished.length > 0 && (
-        <div style={{ fontSize: 11, color: COLORS.muted, marginTop: 4 }}>
-          补跑会把失败与未执行的方向一起放出去（报告里"未执行的方向"就是这一批）——只想补一个，点那一行的「补跑」。
-        </div>
-      )}
-    </div>
+    </section>
   );
 }

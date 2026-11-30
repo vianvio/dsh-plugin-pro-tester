@@ -7,6 +7,7 @@
  *
  * 这里全是纯函数：不读文件、不起进程、不认识 React——所以能被单测直接钉住。
  */
+import { TEMP_DIR, tmpRunDirOf } from './temp-files.js';
 import type { Finding } from './types.js';
 
 /**
@@ -65,8 +66,109 @@ export interface CaseRun {
   outcome?: CaseOutcome;
 }
 
-/** 默认落点的目录名：不给 `target` 就落到 `<repo>/.pro-tester/` 下（默认命令的权威表述在 `dispatch/run-case.ts`）。 */
-export const CASE_DIR = '.pro-tester';
+/** 默认落点的根目录名（与 `domain/temp-files.ts` 的 `TEMP_DIR` 同源）。 */
+export const CASE_DIR = TEMP_DIR;
+
+/** 单条 `node --test` 用例默认超时（毫秒，防测试卡死或未回收句柄造成假绿/永久挂起）。 */
+export const DEFAULT_CASE_TIMEOUT_MS = 30_000;
+
+/** 允许仓库 `.pro-tester/config.json` 的 `testRunner` 调用的受控测试运行器白名单（禁止任意 shell 命令）。 */
+export const ALLOWED_RUNNER_BINS = new Set([
+  'node', 'npm', 'npx', 'pnpm', 'yarn', 'bun', 'vitest', 'jest', 'pytest', 'python', 'python3', 'go', 'cargo',
+]);
+
+const SHELL_META_RE = /[;&|$`<>()\r\n\\]/;
+
+/** POSIX 单引号安全转义：避免 `$()`、反引号与变量展开（同时兼容空格与中文路径）。 */
+export function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+/** 仅在参数含空白或敏感符号时加单引号，用于拼出可读且可直接复跑的命令串。 */
+const quoteArgIfNeeded = (value: string): string => (/^[a-zA-Z0-9._/:=@+-]+$/.test(value) ? value : shellQuote(value));
+
+/** 发现临时用例的唯一默认落点：`.pro-tester/tmp/<runId>/<findingId>.test.mjs`（与正式套件隔离、随批清理）。 */
+export function defaultFindingCaseTarget(runId: string, findingId: string): string {
+  const safeId = findingId.replace(/[^a-zA-Z0-9._-]+/g, '_') || 'finding';
+  return `${tmpRunDirOf(runId)}/${safeId}.test.mjs`;
+}
+
+function splitRunnerTokens(template: string): string[] | undefined {
+  if (!template.trim() || SHELL_META_RE.test(template)) return undefined;
+  const tokens: string[] = [];
+  let current = '';
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < template.length; i += 1) {
+    const ch = template[i]!;
+    if (quote) {
+      if (ch === quote) quote = null;
+      else current += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (/\s/.test(ch)) {
+      if (current) { tokens.push(current); current = ''; }
+      continue;
+    }
+    current += ch;
+  }
+  if (quote) return undefined;
+  if (current) tokens.push(current);
+  return tokens.length ? tokens : undefined;
+}
+
+export interface ResolvedCaseCommand {
+  bin: string;
+  args: string[];
+  command: string;
+  runnerRejected?: string;
+}
+
+/**
+ * 默认测试命令的**唯一权威构造器**（`dispatch/run-case.ts`、`domain/governance-cases.ts` 与 `suite-scan.ts` 共用）。
+ *
+ * 1. 返回无 shell 的 `bin + args`（直接 `spawn(..., { shell: false })` 杜绝命令注入）；
+ * 2. 返回 POSIX 单引号转义的 `command`（供报告/文件头展示与用户复制重跑）；
+ * 3. `testRunner` 必须通过无 shell 元字符与运行器白名单校验，否则拒绝执行并回退默认 `node --test`。
+ */
+export function resolveDefaultCaseCommand(target: string, testRunner?: string): ResolvedCaseCommand {
+  const timeoutArg = `--test-timeout=${DEFAULT_CASE_TIMEOUT_MS}`;
+  const fallbackArgs = /\.[cm]?tsx?$/.test(target)
+    ? ['--import', 'tsx', '--test', timeoutArg, target]
+    : ['--test', timeoutArg, target];
+  const fallback: ResolvedCaseCommand = {
+    bin: 'node',
+    args: fallbackArgs,
+    command: `node ${fallbackArgs.slice(0, -1).join(' ')} ${shellQuote(target)}`,
+  };
+  const trimmed = testRunner?.trim();
+  if (!trimmed) return fallback;
+  const tokens = splitRunnerTokens(trimmed);
+  const bin = tokens?.[0];
+  if (!tokens || !bin || !ALLOWED_RUNNER_BINS.has(bin)) {
+    return {
+      ...fallback,
+      runnerRejected: `testRunner ${JSON.stringify(trimmed)} 含不安全语法或不在允许的运行器白名单（${[...ALLOWED_RUNNER_BINS].join('/')}）内，已忽略并回退默认 node --test`,
+    };
+  }
+  let replaced = false;
+  const args = tokens.slice(1).map((token) => {
+    if (!token.includes('{target}')) return token;
+    replaced = true;
+    return token.replaceAll('{target}', target);
+  });
+  if (!replaced) args.push(target);
+  return {
+    bin,
+    args,
+    command: [bin, ...args.map((arg, index) => (arg === target && index === args.length - 1 ? shellQuote(arg) : quoteArgIfNeeded(arg)))].join(' '),
+  };
+}
+
+/** 默认测试命令字符串（唯一纯函数入口）。 */
+export function defaultCaseCommand(target: string, testRunner?: string): string {
+  return resolveDefaultCaseCommand(target, testRunner).command;
+}
 
 /** 判词清单（顺序 = 面板与报告里的显示顺序）。 */
 export const CASE_OUTCOMES: readonly CaseOutcome[] = ['caught', 'passed', 'timeout', 'not-run'];

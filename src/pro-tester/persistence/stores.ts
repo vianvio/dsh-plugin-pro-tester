@@ -20,12 +20,15 @@ import { ensureRunsDir, hasLegacyRun, legacyRunPath, NO_SESSION, runFiles, runPa
 
 export interface RunStoresDeps {
   log?: (message: string, data?: Record<string, unknown>) => void;
+  /** 失败与坏文件隔离日志口（优先走 warn 级别；未注入时回退 `log`）。 */
+  logWarn?: (message: string, data?: Record<string, unknown>) => void;
   /** 迁移时要不要往 run 里留一条 note（测试里可以关掉）。 */
   noteMigration?: boolean;
 }
 
 export class RunStores {
   private readonly stores = new Map<string, RunStore>();
+  private readonly byPath = new Map<string, RunStore>();
 
   constructor(private readonly deps: RunStoresDeps = {}) {}
 
@@ -34,11 +37,23 @@ export class RunStores {
     const key = sessionKey(sessionId);
     const known = this.stores.get(key);
     if (known) return known;
-    // 读盘失败那一行要带得出路径与原因：`RunStore` 与这里用同一个日志口（真发现：坏文件 0 行日志）。
-    const store = new RunStore(runPath(sessionId), { ...(this.deps.log ? { log: this.deps.log } : {}) });
+    const warn = this.deps.logWarn ?? this.deps.log;
+    const path = runPath(sessionId);
+    const store = this.byPath.get(path) ?? new RunStore(path, { ...(warn ? { log: warn } : {}) });
+    this.byPath.set(path, store);
     this.stores.set(key, store);
     // 带真实会话 id 的第一次取用：顺手把旧版的全局文件收进来（见文件头）。
     if (key !== NO_SESSION && !this.migrated && hasLegacyRun()) this.adoptLegacy(store);
+    return store;
+  }
+
+  /** 按文件路径取共享的 RunStore（启动残局清理复用同一份内存 version 与 WriteQueue，避免与实时会话竞态）。 */
+  forPath(path: string): RunStore {
+    const known = this.byPath.get(path);
+    if (known) return known;
+    const warn = this.deps.logWarn ?? this.deps.log;
+    const store = new RunStore(path, { ...(warn ? { log: warn } : {}) });
+    this.byPath.set(path, store);
     return store;
   }
 
@@ -68,7 +83,7 @@ export class RunStores {
         .catch(() => undefined);
     } catch (error) {
       this.migrated = false;
-      this.deps.log?.('旧版全局 run 迁移失败（忽略：新会话照常从空开始）', { error: error instanceof Error ? error.message : String(error) });
+      (this.deps.logWarn ?? this.deps.log)?.('旧版全局 run 迁移失败（忽略：新会话照常从空开始）', { error: error instanceof Error ? error.message : String(error) });
     }
   }
 

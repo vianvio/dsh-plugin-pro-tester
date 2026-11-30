@@ -76,7 +76,8 @@ test('host/ 是装配层：直接起子进程/落盘只许在边缘适配器（c
   const HOST_MAX_LINES = 140;
   const hostAbs = join(SRC, 'pro-tester', 'host');
   // report-io.ts 与 case-io.ts 同类：都是"要碰磁盘的边缘适配器"，所以登记进来（路径判据在 domain/report-file.ts）。
-  const allowed = ['agents.ts', 'case-io.ts', 'diagnostics.ts', 'finding-cases.ts', 'install.ts', 'notify.ts', 'report-io.ts', 'result-file.ts', 'services.ts', 'agent-run.ts', 'fix-loop.ts', 'panel-wiring.ts', 'resident.ts', 'reuse.ts', 'run-control.ts', 'temp-clean.ts'];
+  // model-selection.ts 是 DSH 模型选择投影的边缘适配器，不属于用例编排。
+  const allowed = ['agents.ts', 'case-io.ts', 'diagnostics.ts', 'install.ts', 'notify.ts', 'report-io.ts', 'result-file.ts', 'services.ts', 'agent-run.ts', 'fix-loop.ts', 'panel-wiring.ts', 'resident.ts', 'reuse.ts', 'run-control.ts', 'temp-clean.ts', 'model-selection.ts', 'main-session.ts'];
   const present = readdirSync(hostAbs)
     .filter((file) => /\.tsx?$/.test(file))
     .sort();

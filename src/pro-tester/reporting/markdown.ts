@@ -11,7 +11,7 @@ import { formatMs, tallyLine, taskTally } from '../domain/run.js';
 import { describeScope } from '../domain/scope.js';
 import { compareFindings, scorecard, severityLabel } from '../domain/finding.js';
 import { isReproducible } from '../domain/evidence.js';
-import { checklistOf, checklistStats, checkStatusLabel } from '../domain/checklist.js';
+import { CHECK_STATUS_META, checklistOf, checklistStats, checkStatusLabel } from '../domain/checklist.js';
 import { caseStats } from '../domain/case.js';
 import { planStats } from '../domain/plan.js';
 import { fence } from '../method/text.js';
@@ -77,7 +77,7 @@ export function renderReport(run: Run, options: ReportOptions = {}): string {
   if (run.findings.length) {
     const stats = checklistStats(run);
     lines.push(
-      `- 待检查项：${stats.total} 条（待检查 ${stats.open} / 已修复 ${stats.fixed} / 仍未修复 ${stats.unfixed} / 说不清 ${stats.unclear}${stats.obsolete ? ` / 场景已变 ${stats.obsolete}` : ''}${stats.checking ? ` / **核验中 ${stats.checking}**` : ''}${stats.dismissed ? ` / 已移除 ${stats.dismissed}` : ''}）`,
+      `- 待检查项：${stats.total} 条（待检查 ${stats.open} / 已修复 ${stats.fixed} / 仍未修复 ${stats.unfixed} / 说不清 ${stats.unclear}${stats.obsolete ? ` / 场景已变 ${stats.obsolete}` : ''}${stats.wontfix ? ` / 不修 ${stats.wontfix}` : ''}${stats.manual ? ` / 需人工确认 ${stats.manual}` : ''}${stats.checking ? ` / **核验中 ${stats.checking}**` : ''}${stats.dismissed ? ` / 已移除 ${stats.dismissed}` : ''}）`,
     );
   }
   const first = run.events[0]?.at ?? run.createdAt;
@@ -152,14 +152,13 @@ export function renderReport(run: Run, options: ReportOptions = {}): string {
     lines.push(`## ${sectionNo(sectionIndex++)}、待检查项（${checks.length} 条）`);
     lines.push('');
     lines.push(
-      `> 复核状态：待检查 ${stats.open} · 已修复 ${stats.fixed} · 仍未修复 ${stats.unfixed} · 说不清 ${stats.unclear}${stats.obsolete ? ` · 场景已变 ${stats.obsolete}` : ''}` +
+      `> 复核状态：待检查 ${stats.open} · 已修复 ${stats.fixed} · 仍未修复 ${stats.unfixed} · 说不清 ${stats.unclear}${stats.obsolete ? ` · 场景已变 ${stats.obsolete}` : ''}${stats.wontfix ? ` · 不修 ${stats.wontfix}` : ''}${stats.manual ? ` · 需人工确认 ${stats.manual}` : ''}` +
         `${stats.dismissed ? `；另有 ${stats.dismissed} 条被手动移除清单（报告与证据不受影响）` : ''}。复核只回答"这条还在不在"，不产生新问题。`,
     );
     lines.push('');
     for (const item of checks) {
       const finding = item.finding;
-      // 场景已变用 `[-]`：它是结论（原判据已不存在），不是"还欠着"。
-      const box = item.status === 'fixed' ? '[x]' : item.status === 'obsolete' ? '[-]' : '[ ]';
+      const box = CHECK_STATUS_META[item.status].markdownBox;
       const where = finding.where ? ` · \`${finding.where}\`` : '';
       const note = item.result?.note ? ` —— ${item.result.note}` : '';
       lines.push(`- ${box} [${severityLabel(finding.severity)}] ${finding.title}${where} · ${checkStatusLabel(item.status)}${note}`);
@@ -168,32 +167,28 @@ export function renderReport(run: Run, options: ReportOptions = {}): string {
     lines.push('');
   }
 
-  lines.push(`## ${sectionNo(sectionIndex++)}、测试方案`);
-  lines.push('');
-  lines.push('从这次发现推出来的一份**可执行的测试方案**：每条是一段能写进仓库、能实际执行的测试用例代码。');
-  lines.push('');
-  lines.push('> 逐条发现的可执行用例在上面的"用例（可执行）"里（面板「发现」页签上每条能直接「跑用例」，输出按证据归档）。这一区是这批发现推出来的整体方案；面板的「方案」页签**暂时收起**（只留 TODO 占位），方案数据与工具都还在。');
-  lines.push('');
   const planStats_ = planStats(run);
-  // 这里**只报"有几条带可执行代码"**：方案条目没有执行入口（跑用例的入口在「发现」页签的每条发现上），
-  // 从前那句"跑过 N / 失败 N / 尚未执行"是一套永远不会被执行的话术。
-  if (planStats_.unit + planStats_.e2e) lines.push(`> 可运行 ${planStats_.runnable}/${planStats_.unit + planStats_.e2e}（带可执行代码的条数）。`);
-  lines.push('');
-  for (const [label, items] of [['单元测试', run.plan.unit], ['端到端', run.plan.e2e]] as const) {
-    lines.push(`### ${label}（${items.length} 条）`);
+  // 简化后不再要求单独调 `tester_plan`（可执行用例跟随发现并在 `.pro-tester/cases/` 统一沉淀）；
+  // 只有历史 run 里确实存有旧方案条目时才渲染这一节，避免每份新报告挂着空节。
+  if (planStats_.unit + planStats_.e2e > 0) {
+    lines.push(`## ${sectionNo(sectionIndex++)}、测试方案`);
     lines.push('');
-    if (!items.length) {
-      lines.push('（还没记录。用 `tester_plan` 补：每条必须带**可执行的测试用例代码**，不是描述。）');
+    lines.push('从这次发现推出来的一份**可执行的测试方案**：每条是一段能写进仓库、能实际执行的测试用例代码。');
+    lines.push('');
+    lines.push(`> 可运行 ${planStats_.runnable}/${planStats_.unit + planStats_.e2e}（带可执行代码的条数）。`);
+    lines.push('');
+    for (const [label, items] of [['单元测试', run.plan.unit], ['端到端', run.plan.e2e]] as const) {
+      if (!items.length) continue;
+      lines.push(`### ${label}（${items.length} 条）`);
       lines.push('');
-      continue;
+      items.forEach((item, index) => {
+        const where = item.target ? ` · \`${item.target}\`` : '';
+        lines.push(`${index + 1}. **${item.title}**${where}`);
+        if (item.code.trim()) lines.push('', fence(item.code, 'ts'));
+        else lines.push('', '> 还只是描述（没有可执行代码）：跑不了，也就没法验收。');
+        lines.push('');
+      });
     }
-    items.forEach((item, index) => {
-      const where = item.target ? ` · \`${item.target}\`` : '';
-      lines.push(`${index + 1}. **${item.title}**${where}`);
-      if (item.code.trim()) lines.push('', fence(item.code, 'ts'));
-      else lines.push('', '> 还只是描述（没有可执行代码）：跑不了，也就没法验收。');
-      lines.push('');
-    });
   }
 
   lines.push(`## ${sectionNo(sectionIndex++)}、过程`);

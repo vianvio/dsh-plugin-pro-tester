@@ -77,8 +77,12 @@ test('旧版全局 run.json：只迁一次，迁进第一个带会话 id 来的�
   const d = deps(stores);
 
   await handlePanelEndpoint('pro-tester/state', { sessionId: 'session-first' }, d);
-  await new Promise((resolve) => setTimeout(resolve, 30)); // 迁移的 note 是后台落的
-  const moved = runOf(await handlePanelEndpoint('pro-tester/state', { sessionId: 'session-first', reload: true }, d));
+  // 等待后台迁移 note 完成（避免并发负载下 30ms 固定睡眠抖动）。
+  let moved = runOf(await handlePanelEndpoint('pro-tester/state', { sessionId: 'session-first', reload: true }, d));
+  for (let i = 0; i < 40 && !JSON.stringify(moved).includes('旧版的全局文件迁过来'); i++) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    moved = runOf(await handlePanelEndpoint('pro-tester/state', { sessionId: 'session-first', reload: true }, d));
+  }
   assert.equal(moved?.title, '上一版留下的测试', '第一个带会话 id 来的会话把它收下');
   assert.ok(existsSync(runPath('session-first')), '迁到了这个会话的文件上');
   assert.ok(!existsSync(legacyRunPath()), '旧文件不再占着"待迁移"的位置');

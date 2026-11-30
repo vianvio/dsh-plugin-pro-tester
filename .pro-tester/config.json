@@ -1,0 +1,4 @@
+{
+  "e2eCoverageCommand": "node --import tsx --test --experimental-test-coverage --test-coverage-include='src/**' --test-coverage-exclude='src/**/*.d.ts' --test-coverage-include-all --test-timeout=30000 test/e2e-*.test.ts .pro-tester/cases/e2e/*.test.ts",
+  "coverageCommand": "node --import tsx --test --experimental-test-coverage --test-coverage-include='src/**' --test-coverage-exclude='src/**/*.d.ts' --test-coverage-include-all --test-timeout=30000 test/*.test.ts .pro-tester/cases/e2e/*.test.ts .pro-tester/cases/unit/*.test.ts"
+}

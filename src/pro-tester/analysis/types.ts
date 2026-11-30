@@ -5,6 +5,7 @@
  * 不需要"翻译"；也因此在报告里，事实与探针自己跑出来的命令长得一样——读者不必区分谁产出的。
  */
 import type { SourceAccess } from './imports.js';
+import type { IgnoreReport } from './gitignore.js';
 
 export interface FactScope {
   /** 命令从这个目录跑（范围内的文件用相对路径，命令可直接复算）。 */
@@ -13,6 +14,8 @@ export interface FactScope {
   files: string[];
   /** 仓库根：需要看整个仓库的事实（测试清单）用它，范围只有 `src/` 时也不会看漏。 */
   repoRoot: string;
+  /** `.gitignore` 过滤机制的可观测报告（是否生效、过滤了多少项或降级原因）。 */
+  ignore?: IgnoreReport;
 }
 
 export interface Fact {

@@ -82,6 +82,11 @@ export function liveChildren(sessionId: string | undefined): number {
   return controlOf(sessionId).children.size;
 }
 
+/** 列出全部已登记控制器的会话键（插件卸载时遍历清空并释放所有会话句柄）。 */
+export function trackedSessionIds(): string[] {
+  return [...sessions.keys()];
+}
+
 /** 接缝类型：dispatch 层只认这个形状（不 import 本文件）。 */
 export type StopSeam = (sessionId: string | undefined) => Promise<StopReport>;
 

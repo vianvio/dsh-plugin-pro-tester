@@ -17,15 +17,17 @@ import { clipOutput } from '../domain/evidence.js';
 import { redactSecrets } from '../domain/redact.js';
 import {
   governanceSummary,
-  governanceVerdicts,
   normalizeRate,
   normalizeScenario,
   scenarioRateLabel,
   scenarioStats,
   type Scenario,
 } from '../domain/governance.js';
-import { caseCommandOf, caseStats, caseTargetOf, normalizeCaseItem, type CaseItem } from '../domain/governance-cases.js';
-import { loadGovernance, saveGovernance } from '../persistence/governance-store.js';
+import { governanceVerdicts } from '../domain/governance-verdicts.js';
+import { caseStats, isManagedCaseTarget, normalizeCaseItem, type CaseItem } from '../domain/governance-cases.js';
+import { scanManagedSuite } from '../analysis/suite-scan.js';
+import { loadRepoConfig } from '../analysis/repo-config.js';
+import { mutateGovernance, saveGovernance } from '../persistence/governance-store.js';
 import { cwdOf, sessionOf, text, type ToolDeps, type ToolExec } from './shared.js';
 
 /**
@@ -63,7 +65,7 @@ const CASE_SCHEMA = {
     purpose: { type: 'string', description: '**这条用例是干什么的**（一句话；单测卡片上会显示它）。' },
     code: { type: 'string', description: '用例代码（含断言）。会写到项目目录 .pro-tester/cases/ 下，要能真跑。' },
     scenarioId: { type: 'string', description: '它覆盖哪条场景（e2e 应该都有；单测可以没有）。' },
-    target: { type: 'string', description: '落点（相对仓库根；默认 .pro-tester/cases/<kind>-<id>.test.mjs）。' },
+    target: { type: 'string', description: '落点（相对仓库根；默认 .pro-tester/cases/<kind>/<id>.test.mjs）。' },
     command: { type: 'string', description: '跑它的命令（默认 `node --test <target>`）。' },
     status: { type: 'string', enum: ['new', 'kept', 'dropped'], description: 'new=探测刚新增；kept=治理评估后保留；dropped=淘汰（文件会被删掉）。' },
     note: { type: 'string', description: '淘汰 / 保留的理由（别让下一个人重新加一遍）。' },
@@ -97,12 +99,8 @@ export function coverageTool(deps: ToolDeps) {
     async execute(args, exec: ToolExec) {
       // 治理是**按仓库**的：仓库 = 这次调用的工作区（`cwdOf` 的判据与 bash/fs 同源，别再猜一次）。
       const repo = cwdOf(exec).cwd;
-      const { state, bad } = await loadGovernance(repo);
-      if (bad) deps.logWarn?.('治理状态读不出来，这次按空白开始（写完会覆盖）', { repo });
       const wanted = args.scenarios ?? [];
       const hasRates = args.e2e !== undefined || args.total !== undefined;
-      // 四条记录口都算"记了东西"：场景、用例（探测新增/整合）、淘汰、覆盖率。
-      // （真 bug：一开始只数了场景与覆盖率，于是"只整理用例清单"的调用会被自己挡掉。）
       const hasCases = Boolean(args.cases?.length) || Boolean(args.drop?.length);
       if (!wanted.length && !hasRates && !hasCases) {
         throw new Error('这次没记任何东西：给 scenarios（场景）/ cases（用例）/ drop（淘汰）/ e2e+total（覆盖率）中的至少一项。');
@@ -110,7 +108,8 @@ export function coverageTool(deps: ToolDeps) {
       if (hasRates && !String(args.command ?? '').trim()) {
         throw new Error('覆盖率必须带 command：跑的是哪条命令？没有命令的覆盖率不是证据（报告里也没法复现）。');
       }
-      {
+      return mutateGovernance(repo, async ({ state, bad, error }) => {
+        if (bad) deps.logWarn?.('治理状态读不出来，这次按空白开始（写完会覆盖）', { repo, error });
         const current = state;
         const added: string[] = [];
         const updated: string[] = [];
@@ -120,10 +119,16 @@ export function coverageTool(deps: ToolDeps) {
           const name = String(raw.name ?? '').trim();
           const existing = current.scenarios.find((item) => (raw.id ? item.id === raw.id : item.name === name));
           if (existing) {
-            // **被标"不需要"的场景直接删掉**（用户拍的：没必要记录）——顺带把它名下的 e2e 用例也淘汰。
+            // **被标"不需要"的场景直接删掉**（用户拍的：没必要记录）——顺带把台账与磁盘上绑定该场景的受管用例一并淘汰。
             if (raw.status === 'rejected') {
               current.scenarios = current.scenarios.filter((item) => item.id !== existing.id);
               for (const item of current.cases) if (item.scenarioId === existing.id) item.status = 'dropped';
+              for (const disk of scanManagedSuite(repo).cases) {
+                if (disk.scenarioId !== existing.id) continue;
+                const already = current.cases.find((item) => item.target === disk.path);
+                if (already) already.status = 'dropped';
+                else current.cases.push({ id: nextCaseId(), kind: disk.kind, purpose: disk.purpose, code: '', target: disk.path, scenarioId: existing.id, status: 'dropped', at: Date.now() });
+              }
               removed.push(existing.name);
               continue;
             }
@@ -147,6 +152,11 @@ export function coverageTool(deps: ToolDeps) {
         // 用例清单：探测新增的登记进来、治理整合（改目的 / 改代码 / 认领场景）、淘汰（文件会被删掉）。
         for (const raw of args.cases ?? []) {
           const existing = raw.id ? current.cases.find((item) => item.id === raw.id) : undefined;
+          const nextCode = typeof raw.code === 'string' && raw.code.trim() ? raw.code : existing?.code ?? '';
+          const nextTarget = typeof raw.target === 'string' && raw.target.trim() ? raw.target.trim() : existing?.target;
+          if (nextCode.trim() && nextTarget && !isManagedCaseTarget(nextTarget)) {
+            throw new Error(`用例落点越界：带 code 的受管用例只允许落在 .pro-tester/cases/ 内（收到 ${JSON.stringify(nextTarget)}）。`);
+          }
           if (existing) {
             if (typeof raw.purpose === 'string' && raw.purpose.trim()) existing.purpose = raw.purpose.trim();
             if (typeof raw.code === 'string' && raw.code.trim()) existing.code = raw.code;
@@ -166,13 +176,28 @@ export function coverageTool(deps: ToolDeps) {
           current.cases.push(item);
           added.push(`用例 ${item.id}`);
         }
-        // 显式淘汰：按 id 标记（写清理由是调用方的事，回执里会把淘汰清单列出来）。
-        for (const id of args.drop ?? []) {
-          const item = current.cases.find((entry) => entry.id === id);
-          if (!item || item.status === 'dropped') continue;
-          item.status = 'dropped';
-          item.at = Date.now();
-          dropped.push(id);
+        // 显式淘汰：支持按 id 或 `.pro-tester/cases/...` 相对路径标记（写清理由走 cases 里的 note 更好）。
+        for (const idOrPath of args.drop ?? []) {
+          const item = current.cases.find((entry) => entry.id === idOrPath || entry.target === idOrPath);
+          if (item) {
+            if (item.status === 'dropped') continue;
+            item.status = 'dropped';
+            item.at = Date.now();
+            dropped.push(item.id);
+            continue;
+          }
+          if (isManagedCaseTarget(idOrPath)) {
+            current.cases.push({
+              id: nextCaseId(),
+              kind: idOrPath.includes('/e2e/') ? 'e2e' : 'unit',
+              purpose: '治理淘汰',
+              code: '',
+              target: idOrPath,
+              status: 'dropped',
+              at: Date.now(),
+            });
+            dropped.push(idOrPath);
+          }
         }
         let measured: { e2e: number; total: number } | undefined;
         if (hasRates) {
@@ -186,10 +211,14 @@ export function coverageTool(deps: ToolDeps) {
           measured = { e2e, total };
         }
         current.updatedAt = Date.now();
-        const pruned = await saveGovernance(current);
-        const stats = scenarioStats(current);
+        const repoCfg = loadRepoConfig(repo);
+        if (repoCfg.error) deps.logWarn?.('仓库 .pro-tester/config.json 解析失败，已忽略自定义配置', { repo, error: repoCfg.error });
+        const pruned = await saveGovernance(current, repoCfg.config.testRunner);
+        if (pruned.errors.length) deps.logWarn?.('治理淘汰清理部分文件失败', { repo, errors: pruned.errors });
+        const suite = scanManagedSuite(repo);
+        const stats = scenarioStats(current, suite.cases);
         const cases = caseStats(current);
-        const verdicts = governanceVerdicts(current);
+        const verdicts = governanceVerdicts(current, suite.cases);
         deps.log('测试方案治理：记录', { repo, added: added.length, updated: updated.length, dropped: dropped.length, pruned: pruned.removed.length, ...(measured ? measured : {}) });
         return JSON.stringify(
           {
@@ -199,25 +228,35 @@ export function coverageTool(deps: ToolDeps) {
             updated,
             ...(removed.length ? { removedScenarios: removed } : {}),
             cases: { total: cases.total, e2e: cases.e2e, unit: cases.unit, fresh: cases.fresh, dropped: cases.dropped },
+            suite: {
+              files: suite.cases.length,
+              e2e: suite.e2e,
+              unit: suite.unit,
+              missingHeaders: suite.missingHeaders,
+              zeroAsserts: suite.zeroAsserts,
+              fragments: suite.fragments,
+              overlaps: suite.overlaps.length,
+              strayFiles: suite.strayFiles.length,
+            },
             ...(dropped.length ? { droppedCases: dropped } : {}),
-            // 第 4 条：不在清单里的用例被清掉了——删了什么必须说出来。
+            // 第 4 条：被淘汰的受管用例文件被清掉了——删了什么必须说出来。
             ...(pruned.removed.length ? { prunedCases: pruned.removed } : {}),
             ...(pruned.errors.length ? { pruneErrors: pruned.errors } : {}),
             ...(measured ? { coverage: { e2e: `${Math.round(measured.e2e * 100)}%`, total: `${Math.round(measured.total * 100)}%` } } : {}),
-            summary: governanceSummary(current),
+            summary: governanceSummary(current, suite.cases),
             verdicts: { scenario: verdicts.scenario.text, e2e: verdicts.e2e.text, total: verdicts.total.text },
             gaps: stats.gaps.map((item) => item.name),
             pending: stats.pending.map((item) => item.name),
             next: stats.pending.length
               ? '先把候选场景逐条与用户确认（proposed → confirmed），再动手补覆盖。'
               : stats.gaps.length
-                ? '已确认的场景还有缺口：给每条补一个能跑的端到端用例，跑过之后把结论写进 coveredBy。'
-                : '场景这一侧齐了：量覆盖率（真跑命令），把 command 与 output 一起交回来。',
+                ? '已确认的场景还有缺口：在 .pro-tester/cases/e2e/ 补齐带 @scenario 头的端到端用例并跑通。'
+                : '场景这一侧齐了：实跑覆盖率并回填 command 与 output，或发起 mode="governance" 测试套件治理统一整合。',
           },
           null,
           2,
         );
-      }
+      });
     },
   });
 }

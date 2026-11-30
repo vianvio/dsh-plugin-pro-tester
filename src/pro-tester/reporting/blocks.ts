@@ -8,7 +8,7 @@ import { fence } from '../method/text.js';
 import { kindLabel, severityLabel } from '../domain/finding.js';
 import { caseOutcomeLabel, caseOutcomeNote, caseOutcomeOf, isRunnable } from '../domain/case.js';
 import { redactSecrets } from '../domain/redact.js';
-import { evidenceLevelLabel } from '../domain/evidence.js';
+import { EVIDENCE_STRENGTH_LABEL, evidenceLevelLabel } from '../domain/evidence.js';
 import { ABBREVIATED_COMMAND_NOTE, isAbbreviatedCommand } from '../domain/temp-files.js';
 import type { Evidence, Finding } from '../domain/types.js';
 
@@ -38,29 +38,38 @@ export function evidenceBlock(evidence: Evidence[]): string[] {
 
 export function findingBlock(finding: Finding, evidence: Evidence[], index: number): string[] {
   const lines: string[] = [];
-  const where = finding.where ? ` · \`${finding.where}\`` : '';
-  lines.push(`### ${index}. [${severityLabel(finding.severity)}] ${finding.title}`);
-  lines.push(`*类别*：${kindLabel(finding.kind)} · *区域*：${finding.area}${where} · *证据*：${evidenceLevelLabel(finding.evidenceLevel)}`);
+  const where = finding.where ? ` · \`${redactSecrets(finding.where)}\`` : '';
+  const strength = finding.evidenceStrength && finding.evidenceLevel === 'verified'
+    ? `（${EVIDENCE_STRENGTH_LABEL[finding.evidenceStrength]}）`
+    : '';
+  lines.push(`### ${index}. [${severityLabel(finding.severity)}] ${redactSecrets(finding.title)}`);
+  lines.push(`*类别*：${kindLabel(finding.kind)} · *区域*：${redactSecrets(finding.area)}${where} · *证据*：${evidenceLevelLabel(finding.evidenceLevel)}${strength}`);
+  if (finding.gateNotes?.length) {
+    lines.push('', `> ⚠️ 确定性核验提示：${finding.gateNotes.map(redactSecrets).join('；')}`);
+  }
+  if (finding.relatedFindingIds?.length) {
+    lines.push('', `*关联发现（同文件相近位置）*：${finding.relatedFindingIds.join('、')}`);
+  }
   if (finding.repro.length) {
     lines.push('', '**复现**：');
-    finding.repro.forEach((step, order) => lines.push(`${order + 1}. ${step}`));
+    finding.repro.forEach((step, order) => lines.push(`${order + 1}. ${redactSecrets(step)}`));
   }
-  if (finding.expected) lines.push('', `**期望**：${finding.expected}`);
-  if (finding.observed) lines.push('', `**实际**：${finding.observed}`);
-  lines.push('', `**根因**：${finding.cause}`);
-  if (finding.fix) lines.push('', `**改法**：${finding.fix}`);
-  if (finding.test) lines.push('', `**能抓住它的测试**：${finding.test}`);
+  if (finding.expected) lines.push('', `**期望**：${redactSecrets(finding.expected)}`);
+  if (finding.observed) lines.push('', `**实际**：${redactSecrets(finding.observed)}`);
+  lines.push('', `**根因**：${redactSecrets(finding.cause)}`);
+  if (finding.fix) lines.push('', `**改法**：${redactSecrets(finding.fix)}`);
+  if (finding.test) lines.push('', `**能抓住它的测试**：${redactSecrets(finding.test)}`);
   // 用例（可执行）：报告交付出去的是"照着能跑"的东西，不是一句"建议加个测试"。
   const item = finding.case;
   if (item && isRunnable(item)) {
     const last = item.run;
-    const where = item.target ? ` · \`${item.target}\`` : '';
-    const command = item.command ? ` · \`${item.command}\`` : '';
+    const caseWhere = item.target ? ` · \`${redactSecrets(item.target)}\`` : '';
+    const command = item.command ? ` · \`${redactSecrets(item.command)}\`` : '';
     // 判词取 `caseOutcomeOf`（超时 / 没跑起来**不是**"现象被抓住"）：这里不许再看 exitCode 自己判。
     const outcome = caseOutcomeOf(last);
     const ran = outcome ? ` · 最近一次：${caseOutcomeLabel(outcome)}${outcome === 'caught' || outcome === 'passed' ? `（exit ${last?.exitCode}）` : ''} —— ${caseOutcomeNote(outcome)}` : ' · 尚未跑过';
-    lines.push('', `**用例（可执行）**${where}${command}${ran}：`);
-    lines.push(fence(item.code, 'ts'));
+    lines.push('', `**用例（可执行）**${caseWhere}${command}${ran}：`);
+    lines.push(fence(redactSecrets(item.code), 'ts'));
   } else {
     lines.push('', '**用例**：这条没有可执行用例（只有一句话）——能写成用例的请补上，跑不出来的结论可信度不一样。');
   }

@@ -10,7 +10,6 @@ import {
   COVERAGE_TARGETS,
   EMPTY_GOVERNANCE,
   governanceSummary,
-  governanceVerdicts,
   normalizeGovernance,
   normalizeRate,
   scenarioRateLabel,
@@ -18,7 +17,8 @@ import {
   type GovernanceState,
   type Scenario,
 } from '../src/pro-tester/domain/governance.js';
-import { caseCommandOf, caseStats, casesOfScenario, managedCases } from '../src/pro-tester/domain/governance-cases.js';
+import { governanceVerdicts } from '../src/pro-tester/domain/governance-verdicts.js';
+import { caseCommandOf, caseStats, managedCases } from '../src/pro-tester/domain/governance-cases.js';
 
 const scenario = (name: string, status: Scenario['status'], coveredBy?: string[]): Scenario => ({
   id: name,
@@ -86,10 +86,10 @@ test('覆盖率的两种写法都认（0.72 / 72），且**不许算成 7200%**'
 
 test('没有命令的覆盖率**不是证据**：整条测量当作没测过', () => {
   const measured = normalizeGovernance({ scenarios: [], coverage: { e2e: 0.7, total: 0.85, command: '', output: '', at: 1 } }, '/work/alpha');
-  // 命令为空 → 判据仍接受数字（数字本身有效），但 `governanceSummary` 会把它当"测过"；
-  // 真正的拦截在工具入口（`tester_coverage` 拒收没有 command 的覆盖率），这里钉住的是形状规整：
-  assert.equal(measured.coverage?.e2e, 0.7);
-  const bad = normalizeGovernance({ scenarios: [], coverage: { e2e: 'x', total: 0.85 } }, '/work/alpha');
+  assert.equal(measured.coverage, undefined, '没有命令的覆盖率不是证据，当作没测过');
+  const valid = normalizeGovernance({ scenarios: [], coverage: { e2e: 0.7, total: 0.85, command: 'npm run cov', output: 'ok', at: 1 } }, '/work/alpha');
+  assert.equal(valid.coverage?.e2e, 0.7);
+  const bad = normalizeGovernance({ scenarios: [], coverage: { e2e: 'x', total: 0.85, command: 'npm run cov' } }, '/work/alpha');
   assert.equal(bad.coverage, undefined, '数字认不出来 = 没测过');
 });
 
@@ -129,95 +129,12 @@ test('用例清单：目的说不清的丢掉；淘汰的不算"该留在项目�
     '/work/alpha',
   );
   assert.deepEqual(normalized.cases.map((item) => item.id), ['c1', 'c4'], '没目的 / 没代码的不进清单');
-  assert.equal(normalized.cases[0]!.target, '.pro-tester/cases/unit-c1.test.mjs', '规范落点在治理目录下');
+  assert.equal(normalized.cases[0]!.target, '.pro-tester/cases/unit/c1.test.mjs', '规范落点按 kind 分区在 .pro-tester/cases/<kind>/ 下');
   assert.equal(normalized.cases[0]!.status, 'new', '新增的默认待整合');
   const stats = caseStats(normalized);
   assert.deepEqual({ e2e: stats.e2e, unit: stats.unit, fresh: stats.fresh, dropped: stats.dropped }, { e2e: 0, unit: 1, fresh: 1, dropped: 1 });
   assert.deepEqual(managedCases(normalized).map((item) => item.id), ['c1'], '淘汰的不再"该留在目录里"→ 会被清理掉');
-  assert.equal(caseCommandOf(normalized.cases[0]!), 'node --test .pro-tester/cases/unit-c1.test.mjs');
-});
-
-test('场景与用例挂得上：casesOfScenario 按场景取（e2e 卡片要能点回场景）', () => {
-  const s = scenario('A', 'confirmed', ['x']);
-  const normalized = normalizeGovernance(
-    { scenarios: [s], cases: [{ id: 'c1', kind: 'e2e', purpose: '走通 A', code: 'assert.ok(1)', scenarioId: 'A', status: 'kept' }] },
-    '/work/alpha',
-  );
-  assert.deepEqual(casesOfScenario(normalized, 'A').map((item) => item.id), ['c1']);
-  assert.deepEqual(casesOfScenario(normalized, 'B'), []);
-});
-
-test('探针产出的用例自动进清单（状态"待整合"）：按发现 id 幂等，且不复制代码', async () => {
-  const { mkdtempSync } = await import('node:fs');
-  const { tmpdir } = await import('node:os');
-  const { join } = await import('node:path');
-  const { registerFindingCases } = await import('../src/pro-tester/host/finding-cases.js');
-  const { loadGovernance } = await import('../src/pro-tester/persistence/governance-store.js');
-  const { createRun, recordFinding } = await import('../src/pro-tester/persistence/mutations.js');
-  const { existsSync } = await import('node:fs');
-
-  const repo = mkdtempSync(join(tmpdir(), 'gov-cases-'));
-  const run = createRun('探针用例', { paths: ['src'], repo });
-  const { finding } = recordFinding(run, {
-    title: '重试次数不对',
-    kind: 'bug',
-    severity: 'major',
-    area: 'retry',
-    cause: '循环写成 <=',
-    source: 't_probe',
-    evidence: { command: 'node probe.mjs', output: 'broken' },
-    case: { code: "test('重试三次', () => { assert.equal(retries(), 3); });", command: 'node --test .pro-tester/x.test.mjs' },
-  });
-
-  const first = await registerFindingCases(run, [finding.id]);
-  assert.deepEqual(first.added, [`case_${finding.id}`], '探针产出的用例要进清单');
-  const { state } = await loadGovernance(repo);
-  const item = state.cases[0]!;
-  assert.equal(item.status, 'new', '新进来的状态是"待整合"——治理要逐条评估');
-  assert.equal(item.code, '', '不复制代码：登记指向「跑用例」已经落盘的那份');
-  assert.equal(item.target, `.pro-tester/${finding.id}.test.mjs`);
-  assert.match(item.purpose, /重试次数不对/, '目的要能说清这条用例在保什么');
-  assert.equal(existsSync(join(repo, '.pro-tester', 'cases')), true, '治理目录建起来了');
-  assert.deepEqual(existsSync(join(repo, '.pro-tester', 'cases', `e2e-case_${finding.id}.test.mjs`)), false, '没有复制出一份新的用例文件');
-
-  // 同一个发现再回收一次：只更新目的/命令，不重复登记（也不把治理评过的状态改回去）。
-  state.cases[0]!.status = 'kept';
-  const again = await registerFindingCases(run, [finding.id]);
-  assert.deepEqual(again, { added: [], updated: [], errors: [] }, '清单里没有它了才算新增；这里既没新增也没更新（幂等）');
-});
-
-test('重复候选：只报"窄锚点"与真正的标题撞车，管道模块与夹具里的假 test() 不算', async () => {
-  const { overlapGroups, profileCase, scanCaseOverlaps } = await import('../src/pro-tester/analysis/case-overlaps.js');
-  const { mkdtempSync, writeFileSync, mkdirSync } = await import('node:fs');
-  const { tmpdir } = await import('node:os');
-  const { join } = await import('node:path');
-
-  const repo = mkdtempSync(join(tmpdir(), 'overlaps-'));
-  mkdirSync(join(repo, 'test'), { recursive: true });
-  // 真实形状：12 条用例里 2 条盯窄模块（真重复）、8 条都碰基础设施，其中一条夹具里带假 test('x')。
-  // 两条用例盯**同一小批模块**（≥2 个共有），标题也撞车——这就是"同一件事两份测试"的形状
-  writeFileSync(join(repo, 'test', 'a.test.ts'), "import { x } from '../src/narrow/mod.js';\nimport { w } from '../src/narrow/other.js';\ntest('同一件事', () => {});\n");
-  writeFileSync(join(repo, 'test', 'b.test.ts'), "import { y } from '../src/narrow/mod.js';\nimport { v } from '../src/narrow/other.js';\ntest('同一件事', () => {});\n");
-  const names = ['c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'];
-  names.forEach((name, index) => {
-    const fake = index === 0 ? "const fixture = \"test('x', () => {})\";\n" : '';
-    writeFileSync(join(repo, 'test', `${name}.test.ts`), `import { z } from '../src/plumbing.js';\n${fake}test('第 ${index} 件不同的事', () => {});\n`);
-  });
-  writeFileSync(join(repo, 'test', 'k.test.ts'), "test('孤立的用例', () => {});\n");
-  writeFileSync(join(repo, 'test', 'l.test.ts'), "test('另一条孤立的用例', () => {});\n");
-
-  const cases = ['a', 'b', ...names, 'k', 'l'].map((name) => ({ id: name, kind: 'unit' as const, purpose: name, code: '', target: `test/${name}.test.ts`, status: 'new' as const, at: 1 }));
-  const groups = scanCaseOverlaps(repo, cases);
-  const whys = groups.map((g) => `${g.why}|${g.anchor}`);
-  assert.ok(whys.some((w) => w.includes('标题完全撞车') && w.includes('同一件事')), `标题撞车要报：${whys.join(' / ')}`);
-  assert.ok(whys.some((w) => w.includes('narrow/mod')), '窄模块（只有这两条盯）要报');
-  assert.ok(!whys.some((w) => w.includes('plumbing')), `基础设施模块（8/12 条都碰）不许报：${whys.join(' / ')}`);
-  assert.ok(!whys.some((w) => w.includes('|x')), "夹具里的假 test('x') 不算撞车");
-  assert.equal(profileCase({ id: 'c', target: 'test/c.test.ts', code: '' }, repo).titles.length, 1, '只认顶格的 test()');
-
-  // 同一个落点被登记两次 = 清单自己的重复，单独报一类。
-  const dup = overlapGroups([{ id: 'p1', target: 'test/x.test.ts', modules: [], titles: [] }, { id: 'p2', target: 'test/x.test.ts', modules: [], titles: [] }]);
-  assert.ok(dup.some((g) => g.why.includes('登记了两次')), '同一份文件登记两次要单独报');
+  assert.equal(caseCommandOf(normalized.cases[0]!), "node --test --test-timeout=30000 '.pro-tester/cases/unit/c1.test.mjs'");
 });
 
 test('子代理的名字要能认出"哪个仓库 + 哪件事"：占位标题不进名字', async () => {

@@ -175,10 +175,11 @@ test('不传参数 = 全部方向并行（方向是覆盖面，不是选项）',
   const fake = fakeSubagents(() => ({ structured: { summary: 'ok', commandsRun: [], findings: [] } }));
   const result = await dispatch(dispatchDeps(run, { subagents: fake.seam, parent: fakeParent(), signal: new AbortController().signal }), { wait: true });
 
-  // 张数按策略表走，别写死：加了方向就在这里跟着长。
-  assert.deepEqual(result.started.map((item) => item.strategy).sort(), [...STRATEGY_IDS].sort(), '默认每个方向都要有探针');
-  for (const strategy of strategyList()) {
-    if (!strategy.facts.length) continue; // 没有事实工具的方向（implementation）由探针自己跑。
+  const { PROBE_STRATEGIES } = await import('../src/pro-tester/domain/strategy.js');
+  // 日常模式默认派代码探测全部方向（治理方向在 mode=governance 或显式指定时派）。
+  assert.deepEqual(result.started.map((item) => item.strategy).sort(), [...PROBE_STRATEGIES].sort(), '默认每个代码探测方向都要有探针');
+  for (const strategy of strategyList().filter((s) => PROBE_STRATEGIES.includes(s.id))) {
+    if (!strategy.facts.length) continue;
     assert.ok(run.evidence.some((item) => item.source === `facts:${strategy.id}`), `方向 ${strategy.id} 的事实要归档`);
   }
   assert.ok(!run.evidence.some((item) => item.source === 'facts:implementation'));

@@ -142,3 +142,19 @@ test('schema 文件与 TS 里那份同源（注解除外）：漂了就会出现
     assert.equal(typeof head.description, 'string', '要有一句人话说明这份契约是干什么的');
   }
 });
+
+test('文件交付契约示例本身必须一次通过 structured_output 的 schema 校验（不能被必填键打回）', async () => {
+  const { resultFileContract } = await import('../src/pro-tester/dispatch/schema.js');
+  const extractJson = (text: string): unknown => {
+    const m = /```json\n([\s\S]*?)\n```/.exec(text);
+    assert.ok(m, `交付契约里应包含 JSON 示例：${text}`);
+    return JSON.parse(m[1]!);
+  };
+  const probeStub = extractJson(resultFileContract('probe', '.pro-tester/results/run_1/probe-1.json'));
+  assert.deepEqual(validateJsonSchemaValue(CHILD_OUTPUT_SCHEMA as never, probeStub, 'probe'), []);
+
+  const checkRaw = resultFileContract('check', '.pro-tester/results/run_1/check-f_1.json', 'f_1')
+    .replace('fixed | unfixed | unclear | obsolete', 'fixed');
+  const checkStub = extractJson(checkRaw);
+  assert.deepEqual(validateJsonSchemaValue(CHECK_OUTPUT_SCHEMA as never, checkStub, 'check'), []);
+});

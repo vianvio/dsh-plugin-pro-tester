@@ -10,16 +10,19 @@
  * 而 `tester_run` 前面站着模型，它可能先看 targets 再收窄方向（见 docs/design.md 第六节）。
  * 派不派由调用方决定，这里只管把 run 造对。
  */
-import { buildScope } from '../domain/scope.js';
+import { buildScope, type RunMode } from '../domain/scope.js';
 import { strategyIdOf } from '../domain/strategy.js';
 import { createRun, pushEvent } from '../persistence/mutations.js';
 import type { RunStore } from '../persistence/run-store.js';
 import type { Run, ScopeTarget } from '../domain/types.js';
 
 export interface StartRunInput {
+  sessionId?: string;
   /** 工作区根：没给 repo/paths/targets 时，它就是"整个仓库"。 */
   cwd: string;
-  /** 这次测什么，一句话；不给就按 description / targets 推。 */
+  /** 测试模式：按提交记录 / 按描述 / 测试套件治理（`.pro-tester/cases/`）。 */
+  mode?: RunMode;
+  /** 这次测什么，一句话；不给就按 mode / description / targets 推。 */
   title?: string;
   /** 按描述那条路的原文（也会进开跑事件）。 */
   description?: string;
@@ -29,7 +32,7 @@ export interface StartRunInput {
   repo?: string;
   /** 按提交记录那条路：**已经展开好**的目标（展开失败的错误在 `target.error` 里）。 */
   targets?: ScopeTarget[];
-  /** 这次要跑的方向（收窄）；不给 = 全部。合法性由调用方先校验过。 */
+  /** 这次要跑的方向（收窄）；不给 = 按模式走默认方向。合法性由调用方先校验过。 */
   strategies?: string[];
 }
 
@@ -47,6 +50,7 @@ export async function startRun(
   const description = input.description?.trim() ?? '';
   const scope = buildScope({
     cwd: input.cwd,
+    ...(input.mode ? { mode: input.mode } : {}),
     targets,
     paths: input.paths ?? [],
     ...(input.repo ? { repo: input.repo } : {}),
@@ -54,21 +58,28 @@ export async function startRun(
     ...(input.strategies?.length ? { strategies: input.strategies } : {}),
   });
   const mode = scope.mode;
-  const title = input.title?.trim() || description || (targets.length ? `提交记录：${targets.length} 项` : '未命名的一次测试');
+  const title =
+    input.title?.trim() ||
+    description ||
+    (mode === 'governance' ? '测试套件治理（.pro-tester/cases/）' : targets.length ? `提交记录：${targets.length} 项` : '未命名的一次测试');
   const run = createRun(title, scope);
+  if (input.sessionId?.trim()) run.sessionId = input.sessionId.trim();
   const started =
     mode === 'git'
       ? `从提交记录开始一次测试：${targets.map((target) => target.label || target.name).join('；')}`
-      : description
-        ? `开始一次测试：${description}（范围根：${scope.repo}）`
-        : `开始一次测试：没有给范围，由模型自行判断（范围根：${scope.repo}）`;
+      : mode === 'governance'
+        ? `开始测试套件治理：盘点并整合 .pro-tester/cases/（范围根：${scope.repo}）`
+        : description
+          ? `开始一次测试：${description}（范围根：${scope.repo}）`
+          : `开始一次测试：没有给范围，由模型自行判断（范围根：${scope.repo}）`;
   pushEvent(run, 'scout', started, {
     mode,
+    ...(run.sessionId ? { sessionId: run.sessionId } : {}),
     ...(targets.length ? { targets: targets.map((target) => ({ repo: target.name, kind: target.kind, ...(target.ref ? { ref: target.ref } : {}), files: target.files.length })) } : {}),
   });
   deps.store.set(run);
   await deps.store.persist();
-  deps.log?.('开始一次测试', { runId: run.id, title: run.title, mode, targets: targets.length });
+  deps.log?.('开始一次测试', { runId: run.id, sessionId: run.sessionId, title: run.title, mode, targets: targets.length });
   return { run, started };
 }
 

@@ -43,14 +43,14 @@ const LEVELS = 'trace|debug|info|warn|error|log';
 const LOG_CALL = new RegExp(
   [
     `(?<![.\\w$])(?:console|diag|logger|log|sharedLog|ctx\\.logger|this\\.logger|this\\.log|deps\\.logger|deps\\.log|[A-Za-z_$][\\w$]*[Ll]ogger)(?:\\s*\\?\\.)?\\s*\\.\\s*(?:${LEVELS})\\s*\\(`,
-    `(?<![.\\w$])(?:deps\\.log|logRpc|sharedLog|this\\.log|log)(?:\\s*\\?\\.)?\\s*\\(`,
+    `(?<![.\\w$])(?:deps\\.log|deps\\.logWarn|deps\\.logError|deps\\.logInfo|logWarn|logError|logInfo|logRpc|sharedLog|this\\.log|log)(?:\\s*\\?\\.)?\\s*\\(`,
   ].join('|'),
   'g',
 );
 /** 有副作用的调用：这些路径出问题时最需要日志。 */
 const IO_CALL = /\b(readFile|readFileSync|writeFile|writeFileSync|fetch|request|execFile|execFileSync|spawn|connect|listen|query|transaction)\s*\(/;
 /** 一个 catch 算"说过话"的判据：有日志/抛出/上报。`diag.*` 是本插件唯一的结构化日志器。 */
-const HAS_SIGNAL = /\b(?:console|logger|diag|log|sharedLog|logRpc)\b|\bthrow\b|\breject\b|\bemit\b|reportError|rethrow/i;
+const HAS_SIGNAL = /\b(?:console|logger|diag|log|logWarn|logError|logInfo|sharedLog|logRpc)\b|\bthrow\b|\breject\b|\bemit\b|reportError|rethrow/i;
 
 const levelOf = (call: string): string => /(trace|debug|info|warn|error)\b/.exec(call)?.[1] ?? 'log';
 

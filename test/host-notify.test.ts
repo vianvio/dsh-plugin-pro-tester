@@ -88,7 +88,7 @@ test('投递口抛异常：如实回报，不让面板以为投成功了', () =>
   assert.match(result.reason ?? '', /disposed during prompt admission/);
 });
 
-test('会话 → 活代理的找法：派探针不许猜、投消息才允许退一步', () => {
+test('会话 → 活代理的找法：明确给了主会话 id 时，派探针与投消息都不许猜', () => {
   const session = { id: 'session-1' };
   const other = { id: 'session-2' };
   const ctx = {
@@ -101,8 +101,10 @@ test('会话 → 活代理的找法：派探针不许猜、投消息才允许退
   assert.equal(liveAgentFor(ctx, 'session-1', { guessSoleRoot: true }), session);
   assert.equal(liveAgentFor(ctx, 'session-404'), undefined, '派探针：找不到就不找');
 
-  // 投消息那条路：只有一个根 agent 时可以退一步（投错人比投不了强，代价小得多）。
-  assert.equal(liveAgentFor(ctx, 'session-404', { guessSoleRoot: true }), other);
+  assert.equal(liveAgentFor(ctx, 'session-404', { guessSoleRoot: true }), undefined, '绑定的主会话不可用时不能改投其它会话');
+  assert.equal(notifyMainSession(ctx, 'session-404', '诊断消息').ok, false);
+  // 兼容未提供 id 的旧调用，只有唯一根 agent 时才能退一步。
+  assert.equal(liveAgentFor(ctx, undefined, { guessSoleRoot: true }), other);
 
   // 多个根 agent 时两边都不猜。
   const many = { get: (name: string) => (name === 'agents' ? { get: () => undefined, roots: () => [session, other] } : undefined) } as never;

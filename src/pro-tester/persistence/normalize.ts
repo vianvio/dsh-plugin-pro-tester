@@ -133,6 +133,7 @@ export function normalizeRun(input: unknown): Run {
 
   const normalized: Run = {
     ...run,
+    sessionId: typeof run.sessionId === 'string' && run.sessionId.trim() ? run.sessionId.trim() : undefined,
     title: typeof run.title === 'string' ? run.title : '(没有标题)',
     // 报告落点：形状不对就当"没记下来"（老 run 里根本没有这个字段）——不抛，丢一份报告的路径不该让
     // 整次测试读不出来；没有它时行为退回从前（回执里只说"出过报告"，让人用面板的「复制报告」）。

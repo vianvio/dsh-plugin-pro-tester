@@ -19,9 +19,9 @@ import { handlePanelEndpoint, PANEL_ENDPOINTS } from '../src/pro-tester/panel-rp
 import { goodTesterTools } from '../src/pro-tester/tools/index.js';
 import { snapshot } from '../src/pro-tester/persistence/run-store.js';
 import { RunStore } from '../src/pro-tester/persistence/run-store.js';
-import { recordFinding } from '../src/pro-tester/persistence/mutations.js';
+import { recordCheckResult, recordFinding } from '../src/pro-tester/persistence/mutations.js';
 import { testWebRecipe } from './helpers/web-recipe.js';
-import { runCaseRequest } from '../src/pro-tester/domain/panel-endpoints.js';
+import { resolveCheckRequest, runCaseRequest } from '../src/pro-tester/domain/panel-endpoints.js';
 
 test('面板端点：读状态、新建、出报告、清空，且都只回数据', async () => {
   const d = deps('basic');
@@ -66,6 +66,7 @@ test('端点清单只有一份：列出来的每一个都能路由到（且面�
   for (const [endpoint, body] of [
     ['pro-tester/state', {}],
     ['pro-tester/detail', {}],
+    ['pro-tester/diagnostics', {}],
     ['pro-tester/report', {}],
     ['pro-tester/repos', { cwd: process.cwd() }],
     ['pro-tester/new', { title: '契约', cwd: d.cwd }],
@@ -90,6 +91,7 @@ test('端点清单只有一份：列出来的每一个都能路由到（且面�
   for (const [endpoint, body] of [
     ['pro-tester/verify', { ids: [finding.id] }],
     ['pro-tester/fix', {}],
+    ['pro-tester/resolve', resolveCheckRequest(undefined, finding.id, 'unfixed', '人工确认：继续修')],
     ['pro-tester/dismiss', { ids: [finding.id] }],
     // 「跑用例」也要真路由一次：执行面是替身，端点这条路必须通。请求体走共享构造函数，
     // 这样"面板发什么、端点读什么"是同一份（真发现：面板发 id、端点读 findingId → 点了没反应）。
@@ -104,14 +106,15 @@ test('端点清单只有一份：列出来的每一个都能路由到（且面�
   assert.deepEqual([...PANEL_ENDPOINTS].sort(), [
     'pro-tester/clear',
     'pro-tester/detail',
+    'pro-tester/diagnostics',
     'pro-tester/dismiss',
     'pro-tester/dispatch',
     'pro-tester/fix',
-    'pro-tester/govern',
     'pro-tester/governance',
     'pro-tester/new',
     'pro-tester/report',
     'pro-tester/repos',
+    'pro-tester/resolve',
     'pro-tester/run-case',
     'pro-tester/scenario',
     'pro-tester/settings',
@@ -121,6 +124,9 @@ test('端点清单只有一份：列出来的每一个都能路由到（且面�
     'pro-tester/verify',
     'pro-tester/watch',
   ]);
+  const legacyGov = await handlePanelEndpoint('pro-tester/govern', {}, d);
+  assert.equal(legacyGov.ok, false);
+  assert.match(legacyGov.error?.message ?? '', /pro-tester\/new.*governance|重启/);
 });
 
 test('待检查项：手动删除只动清单（发现与报告不受影响），可恢复', async () => {
@@ -140,6 +146,44 @@ test('待检查项：手动删除只动清单（发现与报告不受影响）�
   const restored = await handlePanelEndpoint('pro-tester/dismiss', { ids: [finding.id], undo: true }, d);
   assert.equal(restored.ok, true);
   assert.deepEqual(d.store.current()!.checklist?.dismissed, []);
+});
+
+test('人工裁决端点（pro-tester/resolve）：确认要修 / 已解决 / 不修 / 重新打开，非法入参如实拒', async () => {
+  const d = deps('resolve');
+  await handlePanelEndpoint('pro-tester/new', { title: '人工裁决', cwd: d.cwd }, d);
+  const { finding } = recordFinding(d.store.current()!, { title: '需拍板的条目', kind: 'test-gap', severity: 'major', area: 'a', cause: 'a.ts:1', source: 'host' });
+  recordCheckResult(d.store.current()!, finding.id, { status: 'manual', note: '请拍板是否补测' });
+  await d.store.persist();
+
+  const missing = await handlePanelEndpoint('pro-tester/resolve', resolveCheckRequest(undefined, 'f_nope', 'fixed'), d);
+  assert.equal(missing.ok, false);
+  assert.match(missing.error?.message ?? '', /没有这条发现/);
+
+  const badStatus = await handlePanelEndpoint('pro-tester/resolve', { id: finding.id, status: 'manual' }, d);
+  assert.equal(badStatus.ok, false);
+  assert.match(badStatus.error?.message ?? '', /只能是/);
+
+  // 确认要修：写为 unfixed 并保留用户说明，同时落盘可重读。
+  const toFix = await handlePanelEndpoint('pro-tester/resolve', resolveCheckRequest(undefined, finding.id, 'unfixed', '人工确认要修：4 条都补齐'), d);
+  assert.equal(toFix.ok, true);
+  assert.equal(d.store.current()!.checklist?.results?.[finding.id]?.status, 'unfixed');
+  assert.equal(d.store.current()!.checklist?.results?.[finding.id]?.note, '人工确认要修：4 条都补齐');
+
+  // 已解决 & 不修（省略说明时自动带默认人工说明）
+  assert.equal((await handlePanelEndpoint('pro-tester/resolve', resolveCheckRequest(undefined, finding.id, 'fixed'), d)).ok, true);
+  assert.equal(d.store.current()!.checklist?.results?.[finding.id]?.status, 'fixed');
+  assert.equal(d.store.current()!.checklist?.results?.[finding.id]?.note, '人工确认：已解决');
+
+  assert.equal((await handlePanelEndpoint('pro-tester/resolve', resolveCheckRequest(undefined, finding.id, 'wontfix'), d)).ok, true);
+  assert.equal(d.store.current()!.checklist?.results?.[finding.id]?.status, 'wontfix');
+  assert.equal(d.store.current()!.checklist?.results?.[finding.id]?.note, '人工确认：决定不修');
+
+  // 重新打开：清除旧结论并能跨重载保持 open（delta 日志覆盖）
+  assert.equal((await handlePanelEndpoint('pro-tester/resolve', resolveCheckRequest(undefined, finding.id, 'open'), d)).ok, true);
+  assert.equal(d.store.current()!.checklist?.results?.[finding.id], undefined);
+  const reloaded = new RunStore(d.store.path);
+  await reloaded.load(true);
+  assert.equal(reloaded.current()!.checklist?.results?.[finding.id], undefined, '重新打开后重载仍保持待检查（open）');
 });
 
 test('复核：只回答每条还在不在，写进清单、不产生新发现', async () => {

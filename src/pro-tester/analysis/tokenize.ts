@@ -9,9 +9,24 @@
  *
  * 读文件（失败契约与共享缓存）在 `reads.ts`；`imports.ts` 是这一层的统一出口。
  */
-import { scanSource, type Span } from './scan.js';
+import { scanSource, type ScanLanguage, type ScanResult, type Span } from './scan.js';
 
-export type { Span } from './scan.js';
+export type { ScanLanguage, ScanResult, Span } from './scan.js';
+export { scanSource };
+
+/** 按文件扩展名识别词法扫描语言族（JS/TS/Java/Kotlin/Swift/PHP 走 c-like，Python/Go/Rust 走各自规则）。 */
+export function scanLanguageOf(filePath?: string): ScanLanguage {
+  if (!filePath) return 'c-like';
+  if (/\.py$/i.test(filePath)) return 'python';
+  if (/\.go$/i.test(filePath)) return 'go';
+  if (/\.rs$/i.test(filePath)) return 'rust';
+  return 'c-like';
+}
+
+/** 事实工具是否对该文件扩展名具备完整语法/测试解析能力。 */
+export function isFullyParsedLanguage(filePath: string): boolean {
+  return /\.(?:ts|tsx|js|jsx|mjs|cjs|py|go|rs)$/i.test(filePath);
+}
 
 /** 二分：`index` 是否落在某个（已排序合并的）区间里。 */
 function insideSpans(spans: Span[], index: number): boolean {
@@ -57,8 +72,20 @@ function pythonSpecifiers(raw: string): string[] {
     .filter((name) => /^[.\w]+$/.test(name));
 }
 
-export function specifiersIn(text: string): string[] {
-  const { comments, literals } = scanSource(text);
+/** Go 的 import 形态：单行 `import "pkg"` 与多行 `import (\n "pkg" \n)`。 */
+const GO_IMPORT_SINGLE = /^[ \t]*import[ \t]+(?:[A-Za-z_.]\w*[ \t]+)?"([^"]+)"/gm;
+const GO_IMPORT_BLOCK = /^[ \t]*import[ \t]*\(([\s\S]*?)\)/gm;
+const GO_QUOTED = /"([^"]+)"/g;
+
+/** Rust 的 `use crate::foo::bar` / `mod foo;` 形态。 */
+const RUST_SPECIFIER_PATTERNS = [
+  /^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?use[ \t]+([A-Za-z_][\w:]*)/gm,
+  /^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?mod[ \t]+([A-Za-z_]\w*)[ \t]*;/gm,
+];
+
+/** 从已完成的单趟词法扫描结果中按语言提取模块说明符（TS/JS 不再跑 Python 正则）。 */
+export function specifiersFromScan(scan: ScanResult, lang: ScanLanguage): string[] {
+  const { comments, literals } = scan;
   const found = new Set<string>();
   const collect = (pattern: RegExp, python: boolean): void => {
     pattern.lastIndex = 0;
@@ -70,23 +97,52 @@ export function specifiersIn(text: string): string[] {
       for (const name of python ? pythonSpecifiers(raw) : [raw]) found.add(name);
     }
   };
+  if (lang === 'go') {
+    collect(GO_IMPORT_SINGLE, false);
+    GO_IMPORT_BLOCK.lastIndex = 0;
+    for (const block of comments.matchAll(GO_IMPORT_BLOCK)) {
+      const blockIndex = block.index ?? 0;
+      if (insideSpans(literals, blockIndex)) continue;
+      const body = block[1] ?? '';
+      for (const q of body.matchAll(GO_QUOTED)) if (q[1]) found.add(q[1]);
+    }
+    return [...found];
+  }
+  if (lang === 'rust') {
+    for (const pattern of RUST_SPECIFIER_PATTERNS) collect(pattern, false);
+    return [...found];
+  }
+  if (lang === 'python') {
+    for (const pattern of PY_SPECIFIER_PATTERNS) collect(pattern, true);
+    return [...found];
+  }
   for (const pattern of SPECIFIER_PATTERNS) collect(pattern, false);
-  for (const pattern of PY_SPECIFIER_PATTERNS) collect(pattern, true);
   return [...found];
 }
 
-/** 一处用例：JS/TS 的 `test(`/`it(`，Python 的 `def test_xxx(`（`unittest` 方法与 pytest 函数同形）。 */
+export function specifiersIn(text: string, filePath?: string): string[] {
+  if (filePath) {
+    const lang = scanLanguageOf(filePath);
+    return specifiersFromScan(scanSource(text, lang), lang);
+  }
+  const found = new Set<string>([
+    ...specifiersFromScan(scanSource(text, 'c-like'), 'c-like'),
+    ...specifiersFromScan(scanSource(text, 'python'), 'python'),
+  ]);
+  return [...found];
+}
+
+/** 一处用例：JS/TS `test/it`、Python `def test_*`、Go `func Test*`/`Benchmark*`、Rust `#[test]`/`#[tokio::test]`。 */
 const CASE_PATTERNS = [
   /(?<![.\w$])(?:test|it)(?:\.(?:only|skip|todo))?\s*\(/g,
   /^[ \t]*(?:async[ \t]+)?def[ \t]+test[\w$]*\s*\(/gm,
+  /^[ \t]*func[ \t]+(?:Test|Benchmark)[\w]*\s*\(/gm,
+  /#\[(?:[\w:]+::)?test(?:\([^)]*\))?\]/g,
 ];
 
 /**
- * 一处断言：JS/TS 的 `assert(`/`expect(`，Python 的 `self.assert*`/`cls.assert*`、
- * `assert` 语句、`pytest.raises|warns`、`np.testing.assert_*`。
- *
- * Python 的 `assert` 语句那条要求后面不是 `(`：`assert (x)` 由 JS 那条的 `assert(` 收走，
- * 两条不会重复计数；反过来 JS 的 `assert (x)`（带空格）也不会被 Python 那条重复数。
+ * 一处断言：JS/TS `assert`/`expect`、Python `self.assert*`/`assert`/`pytest.raises`、
+ * Go `t.Error*`/`t.Fatal*`/`require.*`、Rust `assert!` / `assert_eq!` / `assert_ne!`。
  */
 const ASSERT_PATTERNS = [
   /(?<![.\w$])(?:assert(?:\.[\w$]+)?|expect)\s*\(/g,
@@ -94,6 +150,9 @@ const ASSERT_PATTERNS = [
   /^[ \t]*assert[ \t]+(?!\()/gm,
   /(?<![\w$])pytest\.(?:raises|warns|deprecated_call)\s*\(/g,
   /(?<![\w$])(?:np|numpy)\.testing\.assert[\w$]*\s*\(/g,
+  /(?<![\w$])t\.(?:Error|Errorf|Fatal|Fatalf|Fail|FailNow)\s*\(/g,
+  /(?<![\w$])(?:assert|require)\.[A-Z][\w]*\s*\(/g,
+  /(?<![\w$])(?:debug_)?assert(?:_eq|_ne)?!\s*\(/g,
 ];
 
 const countOf = (text: string, patterns: RegExp[]): number =>
@@ -113,18 +172,18 @@ export function countAsserts(code: string): number {
 }
 
 /** 剥掉注释，行号保持（块注释/行注释的换行留在原位，其余字符换成空格）。 */
-export function stripComments(text: string): string {
-  return scanSource(text).comments;
+export function stripComments(text: string, filePath?: string): string {
+  return scanSource(text, scanLanguageOf(filePath)).comments;
 }
 
 /** 只剥字符串/模板/正则字面量的**内容**（引号/斜杠/注释保留）。一般用 `codeMask`。 */
-export function stripLiterals(text: string): string {
-  return scanSource(text).contentMasked;
+export function stripLiterals(text: string, filePath?: string): string {
+  return scanSource(text, scanLanguageOf(filePath)).contentMasked;
 }
 
 /** 注释与字符串/模板/正则字面量内容都被换成空格（行号保持）。 */
-export function codeMask(text: string): string {
-  return scanSource(text).code;
+export function codeMask(text: string, filePath?: string): string {
+  return scanSource(text, scanLanguageOf(filePath)).code;
 }
 
 /**

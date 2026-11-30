@@ -10,16 +10,17 @@
  * 读侧依赖写侧的注册表，一眼看不出来，重构时最容易变成循环依赖。现在注册表也只是它们的用户之一。
  */
 import { expandSelectionInput } from '../git/targets.js';
+import { sessionIdForRun } from '../domain/run-session.js';
+import { configFlag } from '../persistence/config.js';
+import { isRunnable } from '../domain/case.js';
 import type { RunStore } from '../persistence/run-store.js';
-import type { HostBuildInfo } from '../panel/types.js';
 import type { RunCaseResult } from '../dispatch/run-case.js';
-import type { ScopeTarget } from '../domain/types.js';
+import type { HostBuildInfo, Run, ScopeTarget } from '../domain/types.js';
 import type { ProbeStartDeps } from '../dispatch/start.js';
 import type { SubagentSeam } from '../dispatch/seam.js';
 import type { ContractKind } from '../method/contract-check.js';
 import type { CleanupReport, CleanupRequest } from '../domain/temp-files.js';
 import type { ReportFileIo } from '../domain/report-file.js';
-import type { Run } from '../domain/types.js';
 
 export interface HandlerDeps {
   /**
@@ -43,8 +44,6 @@ export interface HandlerDeps {
   readResultFile?: import('../dispatch/seam.js').DispatchDeps['readResultFile'];
   /** 收尾清理（宿主注入；见 `dispatch/seam.ts` 的 `DispatchDeps.cleanup`）。 */
   cleanup?: (request: CleanupRequest) => Promise<CleanupReport>;
-  /** 探针用例进治理清单（宿主注入；见 `DispatchDeps.registerCases`）。 */
-  registerCases?: (run: Run, findingIds: readonly string[]) => Promise<{ added: string[]; updated: string[]; errors: string[] }>;
   /** 复用同一个子代理会话（宿主注入；见 `dispatch/seam.ts` 的 `DispatchDeps.reuse`）。 */
   reuse?: import('../dispatch/seam.js').DispatchDeps['reuse'];
   /** 共享的取消信号 / 子代理登记 / 停止（宿主注入；见 `host/run-control.ts`）。 */
@@ -56,6 +55,8 @@ export interface HandlerDeps {
    * `woke`: 投进去之后主对话会不会**立刻开始**（见 `host/notify.ts`：`inject` 不唤醒，`followup` 会）。
    */
   notifyMainSession?: (sessionId: string | undefined, text: string) => { ok: boolean; woke?: boolean; reason?: string; messageId?: string };
+  /** 空白主会话先开始真实回合，防止 DSH 将其当作可复用的占位会话。 */
+  prepareMainSession?: (run: Run) => Promise<void>;
   /**
    * 「派探针」的父代理（宿主装配时注入：会话 id → 活的 Agent）。
    *
@@ -103,6 +104,7 @@ export type PanelBody = Record<string, unknown>;
 
 /** 端点能拿到的那点宿主面（`HandlerDeps` 里这两段用到的那几项）。 */
 export interface PanelSeams {
+  prepareMainSession?: (run: Run) => Promise<void>;
   storeFor: (sessionId?: string) => ProbeStartDeps['store'];
   subagents: SubagentSeam | undefined;
   resolveParent?: (sessionId?: string) => unknown | undefined;
@@ -116,8 +118,8 @@ export interface PanelSeams {
   readResultFile?: import('../dispatch/seam.js').DispatchDeps['readResultFile'];
   /** 收尾清理（宿主注入；见 `dispatch/seam.ts` 的 `DispatchDeps.cleanup`）。 */
   cleanup?: (request: CleanupRequest) => Promise<CleanupReport>;
-  /** 探针用例进治理清单（宿主注入；见 `DispatchDeps.registerCases`）。 */
-  registerCases?: (run: Run, findingIds: readonly string[]) => Promise<{ added: string[]; updated: string[]; errors: string[] }>;
+  /** 跑单条发现的可执行用例（宿主注入；供 `autoRunCases` 开关自动验证）。 */
+  runCase?: (store: RunStore, runId: string, findingId: string) => Promise<RunCaseResult>;
   /** 共享的取消信号（宿主注入；见 `host/run-control.ts`）。 */
   signalFor?: (sessionId?: string) => AbortSignal;
   /** 子代理登记（宿主注入）。 */
@@ -175,23 +177,40 @@ export function cwdForPanel(deps: SessionCwdSeam, body: PanelBody): PanelCwd {
  * 这台宿主能不能并行、有没有父代理，工具那条路读的是同一个）。特意**不在这里抢先报错**：
  * 面板抢先报，就会出现"面板说 A、工具说 B"。
  */
-export const probeDeps = (deps: PanelSeams, body: PanelBody): ProbeStartDeps => ({
-  store: deps.storeFor(textOf(body, 'sessionId')),
-  sessionId: textOf(body, 'sessionId'),
-  subagents: deps.subagents,
-  parent: deps.resolveParent?.(textOf(body, 'sessionId')),
-  // 用**这个会话共享的**取消信号：用户点「停止」时它会被 abort，驱动力即取消子代理（见 host/run-control.ts）。
-  signal: deps.signalFor?.(textOf(body, 'sessionId')) ?? new AbortController().signal,
-  webRecipe: deps.webRecipe,
-  contractRecipe: deps.contractRecipe,
-  readResultFile: deps.readResultFile,
-  cleanup: deps.cleanup,
-  registerCases: deps.registerCases,
-  trackChild: deps.trackChild,
-  ...(deps.reuse ? { reuse: deps.reuse } : {}),
-  log: deps.log,
-  logWarn: deps.logWarn,
-});
+export const probeDeps = (deps: PanelSeams, body: PanelBody): ProbeStartDeps => {
+  const requested = textOf(body, 'sessionId');
+  const store = deps.storeFor(requested);
+  const run = store.current();
+  const sessionId = run ? sessionIdForRun(run, requested) : requested;
+  return {
+    store, sessionId,
+    prepareMainSession: deps.prepareMainSession,
+    subagents: deps.subagents,
+    parent: deps.resolveParent?.(sessionId),
+    // 用这个主会话共享的取消信号，切换界面不会改变子代理归属。
+    signal: deps.signalFor?.(sessionId) ?? new AbortController().signal,
+    webRecipe: deps.webRecipe,
+    contractRecipe: deps.contractRecipe,
+    readResultFile: deps.readResultFile,
+    cleanup: deps.cleanup,
+    ...(deps.runCase && configFlag('DSH_PRO_TESTER_AUTO_RUN_CASES', 'autoRunCases')
+      ? {
+          autoRunCases: async (runId: string, findingIds: readonly string[]) => {
+            const current = store.current();
+            if (!current || current.id !== runId) return;
+            for (const fid of findingIds) {
+              const target = current.findings.find((f) => f.id === fid);
+              if (target?.case && isRunnable(target.case)) await deps.runCase!(store, runId, fid);
+            }
+          },
+        }
+      : {}),
+    trackChild: deps.trackChild,
+    ...(deps.reuse ? { reuse: deps.reuse } : {}),
+    log: deps.log,
+    logWarn: deps.logWarn,
+  };
+};
 
 /**
  * 主对话（那个会话的活 agent）的原始状态：面板上动作按钮的 loading 读它（判据在 domain 的

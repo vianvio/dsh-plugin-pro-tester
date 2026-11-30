@@ -14,8 +14,9 @@ import { detailOf } from '../reporting/detail.js';
 import { deliverReport } from '../dispatch/deliver-report.js';
 import { parallelism } from '../dispatch/provider.js';
 import { scanRepos } from '../git/scan.js';
-import { scanCaseOverlaps } from '../analysis/case-overlaps.js';
+import { scanManagedSuite } from '../analysis/suite-scan.js';
 import { loadGovernance } from '../persistence/governance-store.js';
+import { hostLogFile } from '../persistence/log-sink.js';
 
 /** 宿主半的端点实现：纯数据进、纯数据出，异常由 router 收成一条 ok:false（面板据此显示原话）。 */
 /** 只读的四个：面板打开、展开一条、出报告、挑仓库时调的就是它们。 */
@@ -45,6 +46,20 @@ export const readHandlers = {
     const run = store.current();
     if (!run) return null;
     return detailOf(run, typeof body.id === 'string' ? body.id : '');
+  },
+
+  /** 「诊断导出」：合并客户端上送日志并返回脱敏后的宿主+客户端诊断报告及持久日志路径。 */
+  'pro-tester/diagnostics': async (body: PanelBody, deps: HandlerDeps) => {
+    const consumer = textOf(body, 'consumerId') ?? deps.diagnostics?.consumerId() ?? null;
+    const source = textOf(body, 'source') ?? 'client';
+    if (Array.isArray(body.entries) && body.entries.length) {
+      deps.diagnostics?.adopt(body.entries, source);
+    }
+    return {
+      report: deps.diagnostics?.report(consumer) ?? '',
+      consumerId: consumer,
+      logFile: hostLogFile(),
+    };
   },
 
   /**
@@ -89,9 +104,9 @@ export const readHandlers = {
     const { cwd, source } = cwdForPanel(deps, body);
     const { state, bad } = await loadGovernance(cwd);
     if (bad) deps.logWarn?.('治理状态读不出来，按空白返回', { cwd });
-    // 重复候选**每次读的时候现算**（测试文件随时在变，缓存反而会说谎）：治理要解决的就是"同一件事两份测试"。
-    const overlaps = scanCaseOverlaps(cwd, state.cases);
-    return { ...state, overlaps, cwdSource: source, ...(bad ? { note: '治理状态文件读不出来（已按空白处理，下次记录会覆盖它）。' } : {}) };
+    // `.pro-tester/cases/` 磁盘即唯一真相：每次读时实时扫描真实文件、规范头、碎片/重复与野生残留。
+    const suite = scanManagedSuite(cwd);
+    return { ...state, suite, overlaps: suite.overlaps, cwdSource: source, ...(bad ? { note: '治理状态文件读不出来（已按空白处理，下次记录会覆盖它）。' } : {}) };
   },
 
   'pro-tester/repos': async (body: PanelBody, deps: HandlerDeps) => {

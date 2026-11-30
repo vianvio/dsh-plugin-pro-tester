@@ -212,27 +212,28 @@ export function fixLoopLabel(run: Run): string | undefined {
   if (loop.state === 'watching') {
     return `修复进行中：还剩 ${pendingFixItems(run).length} 条没结论（每条要么修掉，要么用 tester_resolve 写回"不修 / 需人工确认"；一条做完再做下一条）。`;
   }
-  const why = loop.stopReason ? STOP_REASON_LABEL[loop.stopReason] : (loop.note ?? '');
+  const why = (loop.stopReason && STOP_REASON_LABEL[loop.stopReason]) ?? loop.note ?? '';
   return `${loop.state === 'finished' ? '修复完成' : '修复已停'}：${why}`;
 }
 
+const STOP_REASON_SET = new Set<string>(FIX_LOOP_STOP_REASONS);
+
 /**
- * 读盘时的正常化：**只认这三个值**，别的一律当作"没开监督"。
- *
- * 为什么不去兼容改名前的 `armed / done / off`（用户口径：不用兼容）：这套状态的名字换过一次
- * （`armed` 是"军械"味，说不清它在干什么），而**旧状态本身也没有保留价值**——一份停了几天的 run
- * 上写着"正在盯"只会让人以为它还在工作。认不出来的值就当作没开监督：面板不显示那一行，也不会拦人。
+ * 读盘时的正常化：**只认这三个值**，别的一律当作"没开监督"；`stopReason` 经 `FIX_LOOP_STOP_REASONS` 白名单过滤。
  */
 export function normalizeFixLoop(raw: unknown): FixLoopState | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const value = raw as Record<string, unknown>;
   const state = value.state;
   if (state !== 'watching' && state !== 'finished' && state !== 'stopped') return undefined;
+  const stopReason = typeof value.stopReason === 'string' && STOP_REASON_SET.has(value.stopReason)
+    ? (value.stopReason as FixLoopStopReason)
+    : undefined;
   return {
     state,
     watchingSince: typeof value.watchingSince === 'number' ? value.watchingSince : 0,
     nudges: typeof value.nudges === 'number' ? value.nudges : 0,
-    ...(typeof value.stopReason === 'string' ? { stopReason: value.stopReason as FixLoopStopReason } : {}),
+    ...(stopReason ? { stopReason } : {}),
     ...(typeof value.note === 'string' ? { note: value.note } : {}),
     ...(typeof value.ignoreMessageId === 'string' ? { ignoreMessageId: value.ignoreMessageId } : {}),
     ...(typeof value.lastNudgeAt === 'number' ? { lastNudgeAt: value.lastNudgeAt } : {}),

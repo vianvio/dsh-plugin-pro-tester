@@ -7,7 +7,7 @@
  * 这也是方法论"一份源、两个出口"的第二个出口：正文在 `method/skill.ts`，这里只是把它
  * 拼进提示词。两处共用同一个字符串，因此不会分叉。
  */
-import { CASE_CODE_EXAMPLE, CASE_SCHEMA, COMMANDS_SCHEMA, JSON_DELIVERY_DISCIPLINE, RESULT_FILE_CONTRACT, RESULT_FILE_UNAVAILABLE } from './schema.js';
+import { CASE_CODE_EXAMPLE, CASE_SCHEMA, COMMANDS_SCHEMA, JSON_DELIVERY_DISCIPLINE, resultFileContract, RESULT_FILE_UNAVAILABLE } from './schema.js';
 import { FINDING_KINDS, SEVERITIES } from '../domain/types.js';
 import { MAX_FILE_BYTES } from '../analysis/fs.js';
 import { EVIDENCE_DISCIPLINE } from '../method/skill.js';
@@ -67,11 +67,17 @@ export function childPrompt(
     '',
     // 读取边界放在**最前面**（在"这次要覆盖什么"之前）：它约束的是后面所有动作，读到得越早越管用。
     // 上限那个数从 `analysis/fs.ts` 引过来，**不在这里另写一个**——同一个判据写两处，迟早会分叉。
-    '## 读取边界（硬性约束，不是"不推荐"）',
+    '## 读取边界与临时文件隔离（硬性约束，不是"不推荐"）',
     `**超过 ${MAX_FILE_MB} MB 的文件一律不要读**：不要整份读、不要 cat、不要对数据目录做无界 grep。`,
+    '**探针临时脚本只许写进 `.pro-tester/tmp/`**：严禁在 `.pro-tester/` 根目录或自建散落目录（如 `probe*/`、`case/`、`bench/`）写文件，也不要在探测阶段直接改动 `.pro-tester/cases/` 正式套件（整合与修改在「开始修复」阶段完成）。',
     '探针与宿主**在同一个进程里**——整份读进来，那个文件就进了同一个堆；几个大文件就能把它打满，',
     '那一刻在飞的所有探针一起作废。要在里面找东西就用有界的方式（head -c、grep -m、SQL 只取需要的行），',
     '并把命令写进 commandsRun。文本源文件照常读：这条只管**体量**，不管类型。',
+    '',
+    '## 执行节奏与收敛（先保交付，严防超时白跑）',
+    '- **先看宿主采集的客观事实，锁定 3–6 个最高价值疑点深挖**：不要对大范围里的上百个文件逐一地毯式通读。',
+    '- **合并命令与读取**：一次 shell 命令可用 `&&` / `;` 合并多条只读检查或验证，避免拆成上百轮零碎工具调用（桥接模型每条工具都要单独往返）。',
+    '- **及时写文件收口**：核心疑点验证完毕（建议控制在 25–40 次工具调用内，聚焦高价值真问题）就立刻把结果写入交付文件、跑校验器并调 `structured_output` 收尾——宁可稳稳交回 3–5 条扎实的已验证发现，也不要无限深挖直到超时颗粒无收。',
     ...(input.targets?.trim()
       ? ['', '## 这次要覆盖的提交记录（范围就是它，别自己另挑）', input.targets.trim(), '先看这些改动，再决定跑什么。']
       : []),
@@ -98,8 +104,8 @@ export function childPrompt(
         findings: [
           {
             title: '哪里、什么现象',
-            kind: 'bug | architecture | implementation | duplication | test-gap | risk',
-            severity: 'blocker | major | minor | nit',
+            kind: FINDING_KINDS.join(' | '),
+            severity: SEVERITIES.join(' | '),
             area: input.taskArea,
             where: 'path/to/file.ts:123',
             repro: ['复现步骤或命令，按顺序'],
@@ -110,8 +116,8 @@ export function childPrompt(
             test: '什么样的测试能抓住它（一句话）',
             case: {
               code: CASE_CODE_EXAMPLE,
-              target: '.pro-tester/<发现 id>.test.mjs（不给 target 就用这个默认落点；要 import 仓库的 TS 源码就落到 .ts 并给 command）',
-              command: 'node --test <target>（.ts/.tsx → node --import tsx --test <target>；用仓库自己的 runner 就显式给）',
+              target: '.pro-tester/tmp/<runId>/<发现 id>.test.mjs（不给 target 就用这个默认落点；必须落在 .pro-tester/ 内，要 import 仓库的 TS 源码就落到 .ts 并给 command）',
+              command: 'node --test --test-timeout=30000 <target>（.ts/.tsx → node --import tsx --test --test-timeout=30000 <target>；用仓库自己的 runner 就显式给）',
             },
             evidenceIndex: 0,
           },
@@ -128,7 +134,7 @@ export function childPrompt(
     '',
     // **交付契约就写在输出契约的紧后面**：位置就是纪律——先看到"结果长什么样"，再看到"它怎么回来"。
     // 没有交付路径时说清"这一台没有这条路"，而不是留一个空路径让它猜。
-    resultPath.trim() ? RESULT_FILE_CONTRACT.replaceAll('{resultPath}', resultPath) : RESULT_FILE_UNAVAILABLE,
+    resultPath.trim() ? resultFileContract('probe', resultPath) : RESULT_FILE_UNAVAILABLE,
     '',
     // 交回纪律（真事故：一个没转义的双引号让整轮探针白跑）。
     JSON_DELIVERY_DISCIPLINE,

@@ -65,7 +65,8 @@ test('自校正文（有路径）：命令、两个路径、退出码语义、�
   assert.match(text, /退出码 2/);
   assert.match(text, /直到 0/, '要让它一直改到通过（自重试就是这一步）');
   assert.match(text, /JSON 校准工具/, '这一段的名字要与需求一致：交回前调用校准工具');
-  assert.match(text, /宿主不读它/, '草稿只是给自己校的：交回那条路不变');
+  assert.match(text, /权威交付物/, '校验通过的文件就是权威交付物，宿主会直接读取');
+  assert.doesNotMatch(text, /宿主不读它/, '不能再出现与 RESULT_FILE_CONTRACT 矛盾的旧文案');
 });
 
 test('自校正文（没有校验器）：如实说没有 + 给手检清单，绝不假装校过', () => {

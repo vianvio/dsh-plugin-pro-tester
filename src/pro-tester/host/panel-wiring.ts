@@ -1,19 +1,15 @@
-/**
- * 面板通道那条路的**依赖装配**（从 `install.ts` 搬出来的：装配层有 140 行上限，而这一坨是纯接线）。
- *
- * 为什么单开一个文件而不是塞回 install：`host/` 的规矩是"装配文件越薄越好"，而这里每一项都对应
- * 一个**可选能力**（子代理、agents、落盘、复用续话），逐项写清"没有它的时候会怎样"比挤在一行里强。
- */
+/** 面板通道与工具共用的宿主侧依赖装配（host/ 140 行上限，纯接线无业务判据）。 */
 import type { Context } from '@deepseek-ai/cordis';
 import { logRpc, formatReport, consumerId, type DiagEntry } from '../../utils/diag.js';
 import { panelAgentSeams } from './agents.js';
 import { notifyMainSession } from './notify.js';
+import { prepareMainSession } from './main-session.js';
 import { hostBuild } from './diagnostics.js';
-import { signalFor, stopSession, trackChild } from './run-control.js';
+import { signalFor, stopSession, trackChild, trackedSessionIds } from './run-control.js';
 import type { HandlerDeps } from '../panel-rpc/panel-deps.js';
 import type { RunStores } from '../persistence/stores.js';
 import type { SubagentSeam } from '../dispatch/seam.js';
-import { awaitDraft, clearRoster, keepChild, reuseEnabled, takeKept } from './reuse.js';
+import { awaitDraft, clearRoster, evictKept, keepChild, reuseEnabled, rosterSessionIds, takeKept } from './reuse.js';
 import { drainResident, followup, startResident } from './resident.js';
 
 export interface PanelWiringInput {
@@ -23,10 +19,8 @@ export interface PanelWiringInput {
   subagents: () => SubagentSeam | undefined;
   webRecipeNow: () => string;
   contractRecipeNow: (input: { resultPath: string; kind: 'probe' | 'check' }) => string;
-  /** 读交付文件（宿主注入；见 `dispatch/seam.ts` 的 `DispatchDeps.readResultFile`）。 */
   readResultFile: NonNullable<HandlerDeps['readResultFile']>;
   cleanupProbeArtifacts: HandlerDeps['cleanup'];
-  registerFindingCases: HandlerDeps['registerCases'];
   runFindingCase: NonNullable<HandlerDeps['runCase']>;
   reportFileIo: NonNullable<HandlerDeps['reportFile']>;
   diag: { list: () => DiagEntry[]; adopt: (entries: DiagEntry[], source?: string) => unknown; info: (kind: string, message: string, data?: Record<string, unknown>) => void; warn: (kind: string, message: string, data?: Record<string, unknown>) => void };
@@ -50,20 +44,18 @@ export function panelWiring(input: PanelWiringInput): HandlerDeps {
     contractRecipe: input.contractRecipeNow,
     readResultFile: input.readResultFile,
     cleanup: input.cleanupProbeArtifacts,
-    registerCases: input.registerFindingCases,
     signalFor,
     trackChild,
-    // 「停止」要连**常驻的**一起收干净（续话式的孩子不在 trackChild 那份名册里）；复用默认关。
     stopSession: (sessionId?: string) => stopEverything(subagents, sessionId, stopSession),
     reuse: reuseSeam({ service: subagents, sessionId: sessionIdOfPayload(input.payload), signalFor }),
     log: (message, data) => input.diag.info('panel', message, data),
     logWarn: (message, data) => input.diag.warn('panel', message, data),
     notifyMainSession: (sessionId, text) => notifyMainSession(input.ctx, sessionId, text),
+    prepareMainSession: (run) => prepareMainSession(input.ctx, run),
     ...panelAgentSeams(input.ctx),
     hostBuild: () => hostBuild(),
     runCase: input.runFindingCase,
     reportFile: input.reportFileIo,
-    // 「诊断」的读侧：把客户端上送的日志并进宿主环形缓冲，再合成一份可直接复制的报告。
     diagnostics: {
       report: (consumer) => formatReport({ plugin: '测试专家', version: input.version, consumerId: consumer, hostId: input.buildMarker, entries: input.diag.list() }),
       adopt: (entries, source) => input.diag.adopt(entries as DiagEntry[], source),
@@ -72,37 +64,47 @@ export function panelWiring(input: PanelWiringInput): HandlerDeps {
   };
 }
 
-/** 与 `panelWiring` 配套的日志行（install 只调它，避免装配层出现第二处 RPC 细节）。 */
-export const logPanelCall = (diag: PanelWiringInput['diag'], endpoint: string, started: number, reply: { ok: boolean; error?: { message?: string } }): void =>
-  logRpc(diag as never, endpoint, { ok: reply.ok, ms: Date.now() - started, ...(reply.ok ? {} : { error: reply.error?.message }) });
+/** 与 `panelWiring` 配套的 RPC 留痕行（带 `sessionId` 关联，供 `host/install.ts` 唯一调用）。 */
+export const logPanelCall = (
+  diag: Parameters<typeof logRpc>[0],
+  endpoint: string,
+  started: number,
+  reply: { ok: boolean; error?: { code?: string; message?: string } },
+  sessionId?: string,
+): void =>
+  logRpc(diag, endpoint, {
+    ok: reply.ok,
+    ms: Date.now() - started,
+    ...(sessionId ? { sessionId } : {}),
+    ...(reply.ok ? {} : { error: reply.error?.message, ...(reply.error?.code ? { code: reply.error.code } : {}) }),
+  });
 
-/** 装配用的工厂：把平台的四项能力 + 名册包成 `DispatchDeps.reuse`（install/panel-wiring 保持只剩接线）。 */
+/** 装配用的工厂：把平台的常驻能力 + 名册包成 `DispatchDeps.reuse`。 */
 export function reuseSeam(input: {
   service: unknown;
   sessionId: string | undefined;
   signalFor: (sessionId?: string) => AbortSignal;
-}): {
-  enabled: boolean;
-  take: (key: string) => { childId: string } | undefined;
-  keep: (key: string, childId: string, parent: unknown) => void;
-  followup: (childId: string, text: string) => Promise<{ ok: boolean; error?: string }>;
-  awaitDraft: (path: string, since: number, timeoutMs: number) => Promise<string | undefined>;
-  startResident: (input: { provider: string; label: string; text: string; parent: unknown; signal: AbortSignal }) => Promise<{ childId: string } | undefined>;
-} {
+}): NonNullable<HandlerDeps['reuse']> {
+  const modelKey = (key: string, parent: unknown): string => {
+    const model = (input.service as SubagentSeam | undefined)?.currentModelOptions?.(parent);
+    return model ? `${key}|model:${JSON.stringify([model.provider, model.model, model.reasoningEffort ?? null])}` : key;
+  };
   return {
     enabled: reuseEnabled(),
-    take: (key) => {
-      const kept = takeKept(input.sessionId, key);
+    take: (key, parent) => {
+      const kept = takeKept(input.sessionId, modelKey(key, parent), input.service);
       return kept ? { childId: kept.childId } : undefined;
     },
-    keep: (key, childId, parent) => keepChild(input.sessionId, key, childId, parent),
+    keep: (key, childId, parent) => keepChild(input.sessionId, modelKey(key, parent), childId, parent, input.service),
+    evict: (key, parent) => evictKept(input.sessionId, modelKey(key, parent), input.service),
+    drain: (childId, parent) => drainResident(input.service, parent, [childId]),
     followup: (childId, text) => followup(input.service, input.sessionId, childId, text, input.signalFor(input.sessionId)),
-    awaitDraft: (path, since, timeoutMs) => awaitDraft(path, since, timeoutMs),
+    awaitDraft: (path, since, timeoutMs, run) => awaitDraft(path, since, timeoutMs, input.signalFor(input.sessionId), run),
     startResident: (request) => startResident(input.service, request),
   };
 }
 
-/** 「停止」的完整版：先停一次性子代理，再把常驻的续话孩子收干净（要活的父代理）。 */
+/** 「停止」的完整版：先停一次性子代理，再把常驻的续话孩子收干净。 */
 export async function stopEverything(
   service: unknown,
   sessionId: string | undefined,
@@ -114,4 +116,10 @@ export async function stopEverything(
     await drainResident(service, parent, kept.filter((item) => item.parent === parent).map((item) => item.childId));
   }
   return { children: report.children + kept.length, errors: report.errors };
+}
+
+/** 插件卸载时遍历全部已知会话，回收所有一次性与常驻子代理句柄。 */
+export async function stopAllSessions(service: unknown): Promise<void> {
+  const keys = new Set<string>([...trackedSessionIds(), ...rosterSessionIds()]);
+  await Promise.allSettled([...keys].map((key) => stopEverything(service, key === '__no-session__' ? undefined : key, stopSession)));
 }

@@ -10,7 +10,7 @@
  * 就得先加回一个真的生产者。
  */
 import { isRunnable, normalizeCase } from './case.js';
-import type { PlanItem, Run, RunPlan } from './types.js';
+import type { PlanItem, Run } from './types.js';
 
 /** 方案的两类（单测 / 端到端）。 */
 export type PlanKind = 'unit' | 'e2e';
@@ -56,10 +56,4 @@ export function planStats(run: Run): PlanStats {
     e2e: run.plan?.e2e?.length ?? 0,
     runnable: items.filter(isRunnable).length,
   };
-}
-
-/** 追加一批方案；返回新加进来的那些（id 由调用方给，便于回执里指名道姓）。 */
-export function appendPlan(plan: RunPlan, kind: PlanKind, items: PlanItem[]): PlanItem[] {
-  plan[kind].push(...items);
-  return items;
 }

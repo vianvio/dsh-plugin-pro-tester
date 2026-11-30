@@ -16,17 +16,35 @@
  * 读的是文件、不是缓存：面板那条路每次调用都会重新读，所以**改完不用重启 DSH**（工具那条路的装配
  * 时机在 apply，仍要重启）。
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write';
 import { goodTesterHome } from './home.js';
+
+let lastReadError: { path: string; reason: string } | undefined;
+let lastWarned: { key: string; at: number } | undefined;
+let configWriteQueue: Promise<void> = Promise.resolve();
+
+/** 最近一次读配置文件出错的留痕（坏 JSON 不再静默消失，供设置页/日志排查）。 */
+export function lastConfigReadError(): { path: string; reason: string } | undefined {
+  return lastReadError;
+}
 
 /** 开关文件在哪（面板要说清"你去改哪个文件"时用它）。 */
 export function configPath(): string {
   return join(goodTesterHome(), 'config.json');
 }
 
+function warnConfigErrorOnce(key: string, err: { path: string; reason: string }): void {
+  const sig = `${err.path}|${err.reason}`;
+  const now = Date.now();
+  if (lastWarned && lastWarned.key === sig && now - lastWarned.at < 30_000) return;
+  lastWarned = { key: sig, at: now };
+  console.warn(`[pro-tester] 配置文件读取失败，开关 ${key} 已按默认值回退 (${err.path}): ${err.reason}`);
+}
+
 /**
- * 读一个布尔开关：环境变量优先，其次配置文件，读不出来就是 `false`。
+ * 读一个布尔开关：环境变量优先，其次配置文件（复用 `readConfig()` 留痕），读不出来就是 `fallback`。
  *
  * `env` 形如 `DSH_PRO_TESTER_REUSE_CHILDREN`；只认 `'1'`（开）与 `'0'`（关），其它值忽略。
  */
@@ -34,16 +52,23 @@ export function configFlag(env: string, key: string, fallback = false): boolean 
   const fromEnv = process.env[env];
   if (fromEnv === '1') return true;
   if (fromEnv === '0') return false;
-  try {
-    const path = configPath();
-    if (!existsSync(path)) return fallback;
-    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return fallback;
-    const value = (parsed as Record<string, unknown>)[key];
-    return typeof value === 'boolean' ? value : fallback;
-  } catch {
-    return fallback;
-  }
+  const parsed = readConfig();
+  if (lastReadError) warnConfigErrorOnce(key, lastReadError);
+  const value = parsed[key];
+  return typeof value === 'boolean' ? value : fallback;
+}
+
+/**
+ * 读一个正整数配置：环境变量优先，其次开关文件；越界或非有限数字返回 `undefined`。
+ */
+export function configNumber(env: string, key: string, bounds: { min: number; max: number }): number | undefined {
+  const parse = (raw: unknown): number | undefined => {
+    const num = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() ? Number(raw.trim()) : Number.NaN;
+    return Number.isFinite(num) && num >= bounds.min && num <= bounds.max ? Math.floor(num) : undefined;
+  };
+  const fromEnv = parse(process.env[env]);
+  if (fromEnv !== undefined) return fromEnv;
+  return parse(readConfig()[key]);
 }
 
 /** 全部已知的布尔开关（设置表单按这张表渲染；键名就是 config.json 里的键）。 */
@@ -73,32 +98,60 @@ export const CONFIG_FLAGS: { key: string; env: string; label: string; hint: stri
     label: '保留探针会话记录（排查用）',
     hint: '收尾时不删探针的子会话记录——想看"它当时到底怎么跑的"才需要，平时会占空间。',
   },
+  {
+    key: 'autoRunCases',
+    env: 'DSH_PRO_TESTER_AUTO_RUN_CASES',
+    label: '探针回收后自动执行其可执行用例',
+    hint: '探针交回自带 case 的发现后，宿主自动落盘真跑并把结果（抓住/通过/超时）写回该发现，当场核验探针结论。',
+  },
+  {
+    key: 'capProbeEffort',
+    env: 'DSH_PRO_TESTER_CAP_PROBE_EFFORT',
+    label: '探针思考档位封顶为 medium（加速并发分析）',
+    hint: '当主会话使用 high / xhigh / max 深度思考时，并行探针自动按 medium 执行（不改主会话），可明显减少桥接模型步数与等待时间。',
+  },
 ];
 
-/** 读整份配置（坏文件当空对象：读不出来不该让面板报错）。 */
+/** 读整份配置（坏文件回空对象不让面板崩，但保留错误留痕供排查）。 */
 export function readConfig(): Record<string, unknown> {
+  const path = configPath();
   try {
-    const path = configPath();
-    if (!existsSync(path)) return {};
+    if (!existsSync(path)) {
+      lastReadError = undefined;
+      return {};
+    }
     const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      lastReadError = { path, reason: '配置文件顶层不是 JSON 对象' };
+      return {};
+    }
+    lastReadError = undefined;
     return { ...(parsed as Record<string, unknown>) };
-  } catch {
+  } catch (error) {
+    lastReadError = { path, reason: error instanceof Error ? error.message : String(error) };
     return {};
   }
 }
 
 /**
- * 写一个布尔开关（**合并**，不覆盖别的键）：设置表单点一下就走这里。
+ * 写一个布尔开关（**串行排队 + 合并**，不覆盖别的键）：设置表单点一下就走这里。
  *
- * 目录按 0700、文件按 0600 建（它在本机 home 下，没有别人要读）。写失败**抛**——这是用户按了保存，
- * 悄悄失败等于骗人（调用方把原因带回面板）。
+ * 1. 进程内按 FIFO 串行化，防止并发切换开关互相覆盖丢更新；
+ * 2. 若现有 `config.json` 已损坏（`lastReadError` 非空），**拒绝静默覆写清空旧键**，明确抛错要求先修复或删除坏文件；
+ * 3. 走原子写（`@deepseek-ai/dsh-atomic-write`），目录按 0700、文件按 0600 建。
  */
-export function writeConfigFlag(key: string, value: boolean): void {
-  const path = configPath();
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const next = { ...readConfig(), [key]: value };
-  writeFileSync(path, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+export async function writeConfigFlag(key: string, value: boolean): Promise<void> {
+  const run = configWriteQueue.catch(() => undefined).then(async () => {
+    const path = configPath();
+    const current = readConfig();
+    if (lastReadError) {
+      throw new Error(`配置文件 ${lastReadError.path} 损坏（${lastReadError.reason}），为防止清空其余旧配置已拒绝覆写；请先修复或删除该文件后再保存。`);
+    }
+    const next = { ...current, [key]: value };
+    await writeFileAtomic(path, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600, dirMode: 0o700 });
+  });
+  configWriteQueue = run.catch(() => undefined);
+  return run;
 }
 
 /** 这个开关的值是从哪来的（面板要如实显示：文件里设的，还是环境变量压着的）。 */

@@ -55,14 +55,13 @@ export function agentsOf(ctx: Context): AgentsSeam | undefined {
  *
  * * **选父代理（派探针）时不猜**——子代理会继承父代理的工作区与作用域，猜错就是把探针派到别人的
  *   会话上，代价是一份跑错地方、还看起来很像真的的报告。拿不到就如实拒绝，让用户先打开那个会话。
- * * **投消息（开始修复）时可以猜一个**——那时全局只有一个根 agent，它就是要修的那个；猜错的代价
- *   只是把工单投给了一个人（而不是投到错误的工作区去跑）。
+ * * **未提供 id 的旧调用**可退到唯一根 agent；明确给了 id 就必须命中，不能把诊断消息投给别人。
  */
 export function liveAgentFor(ctx: Context, sessionId?: string, options: { guessSoleRoot?: boolean } = {}): AgentSeam | undefined {
   const agents = agentsOf(ctx);
   if (!agents) return undefined;
   const exact = sessionId ? agents.get(SessionId(sessionId)) : undefined;
-  if (exact || !options.guessSoleRoot) return exact;
+  if (exact || sessionId || !options.guessSoleRoot) return exact;
   const roots = agents.roots?.();
   return roots?.length === 1 ? roots[0] : undefined;
 }

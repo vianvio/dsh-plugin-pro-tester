@@ -73,26 +73,82 @@ export interface Checklist {
   checkedAt?: number;
 }
 
-export function checkStatusLabel(status: CheckStatus | 'open'): string {
-  switch (status) {
-    case 'open':
-      return '待检查';
-    case 'fixed':
-      return '已修复';
-    case 'unfixed':
-      return '仍未修复';
-    case 'unclear':
-      return '说不清';
-    // 修复之后原判据/位置可能已经不存在（重构、接口换掉、文件删了）——复核要能如实说"场景已变"。
-    case 'obsolete':
-      return '场景已变';
-    // 下面两个是**修复阶段**的结论（不是复核出来的）：模型自己写回，要求带理由/要求人做什么。
-    // 用户口径：把"不修"与"需人工确认"当成**有归宿**——否则监督会一直催一件本来就没人打算做的事。
-    case 'wontfix':
-      return '不修（已写理由）';
-    case 'manual':
-      return '需人工确认';
-  }
+export type ChecklistEntryStatus = CheckStatus | 'open';
+
+export interface CheckStatusMeta {
+  label: string;
+  /** Markdown 清单勾选框：`[x]` 已解决、`[-]` 有明确归宿/无需继续跟、`[ ]` 仍待处理。 */
+  markdownBox: '[x]' | '[-]' | '[ ]';
+  inFixQueue: boolean;
+  inVerifyQueue: boolean;
+  tone: 'muted' | 'ok' | 'bad' | 'warn' | 'accent';
+  hint: string;
+}
+
+/**
+ * 复核/归宿状态的**唯一穷举元信息表**：新增状态时编译期全量报错，消除分散条件分支。
+ */
+export const CHECK_STATUS_META: Record<ChecklistEntryStatus, CheckStatusMeta> = {
+  open: {
+    label: '待检查',
+    markdownBox: '[ ]',
+    inFixQueue: true,
+    inVerifyQueue: true,
+    tone: 'muted',
+    hint: '复核状态：点上面的「校验完成情况」会按当时的证据重跑一遍',
+  },
+  fixed: {
+    label: '已修复',
+    markdownBox: '[x]',
+    inFixQueue: false,
+    inVerifyQueue: false,
+    tone: 'ok',
+    hint: '已验证修复或写回已修结论',
+  },
+  unfixed: {
+    label: '仍未修复',
+    markdownBox: '[ ]',
+    inFixQueue: true,
+    inVerifyQueue: true,
+    tone: 'bad',
+    hint: '复核结论：原问题仍存在，需要继续修复后再校验',
+  },
+  unclear: {
+    label: '说不清',
+    markdownBox: '[ ]',
+    inFixQueue: false,
+    inVerifyQueue: false,
+    tone: 'warn',
+    hint: '复核结论：无法确定是否已修，请展开查看复核说明',
+  },
+  obsolete: {
+    label: '场景已变',
+    markdownBox: '[-]',
+    inFixQueue: true,
+    inVerifyQueue: false,
+    tone: 'accent',
+    hint: '复核结论：原场景已变——修复/重构之后原来的判据或位置已经不存在，按原样复核已无从谈起（展开看复核说明里的命令与原因）',
+  },
+  wontfix: {
+    label: '不修（已写理由）',
+    markdownBox: '[-]',
+    inFixQueue: false,
+    inVerifyQueue: false,
+    tone: 'muted',
+    hint: '修复阶段结论：决定不修并已写明理由（展开看说明）',
+  },
+  manual: {
+    label: '需人工确认',
+    markdownBox: '[-]',
+    inFixQueue: false,
+    inVerifyQueue: false,
+    tone: 'warn',
+    hint: '修复阶段结论：需要人工拍板决定后再推进（可直接在卡片上选「确认要修 / 已解决 / 不修」）',
+  },
+};
+
+export function checkStatusLabel(status: ChecklistEntryStatus): string {
+  return CHECK_STATUS_META[status].label;
 }
 
 /** 一条发现**最近一次**复核任务：`run.tasks` 是只追加的，最后一条就是最近那次。 */
@@ -148,23 +204,14 @@ export function checklistOf(run: Run): CheckItem[] {
  * 除非显式指名（`tester_dispatch({checks:[…]})` 仍可按 id 点单条）。
  */
 export function verifyTargets(run: Run): CheckItem[] {
-  return checklistOf(run).filter((item) => item.status === 'open' || item.status === 'unfixed');
+  return checklistOf(run).filter((item) => CHECK_STATUS_META[item.status].inVerifyQueue);
 }
 
 /**
- * 「开始修复」要投出去的条目：**待检查 + 仍未修复 + 场景已变**（用户拍的口径）。
- *
- * 与 `verifyTargets` 只差最后一类，而这一类正是从前被落下的：`obsolete`（场景已变）看着像"已经有了
- * 结论"，于是既不复核也不再投——可**判据没了不等于问题没了**。修复/重构之后它常常只是**搬了家**
- * （原来的文件/符号/接口不在了，新场景里还没有人按它验过一遍），而"场景已变"这四个字本身什么也没说清。
- * 所以它跟着一起投，代价是必须带上**场景怎么变的**（复核说明 + 当初那几条命令，见 `fixRequestText`）。
- *
- * `unclear`（复核没验成）不在这里：它什么都没证明，投出去等于把"没验成"当成工单发给模型。
- * `wontfix`（不修）与 `manual`（需人工确认）也不在：它们是**修复阶段的结论**——有归宿了，
- * 再投一遍就变成"逼模型修一件本来就决定不修的事"（监督会一直催）。
+ * 「开始修复」要投出去的条目：**待检查 + 仍未修复 + 场景已变**（由 `CHECK_STATUS_META.inFixQueue` 唯一定义）。
  */
 export function fixTargets(run: Run): CheckItem[] {
-  return checklistOf(run).filter((item) => item.status === 'open' || item.status === 'unfixed' || item.status === 'obsolete');
+  return checklistOf(run).filter((item) => CHECK_STATUS_META[item.status].inFixQueue);
 }
 
 /** 还没复核的条目（「校验完成情况」默认复核这些）。 */
@@ -217,14 +264,21 @@ export function checklistStats(run: Run): ChecklistStats {
     ...(run.checklist?.checkedAt ? { checkedAt: run.checklist.checkedAt } : {}),
   };
   for (const item of items) {
-    if (item.status === 'open') stats.open += 1;
-    else if (item.status === 'fixed') stats.fixed += 1;
-    else if (item.status === 'unfixed') stats.unfixed += 1;
-    else if (item.status === 'obsolete') stats.obsolete += 1;
-    else if (item.status === 'wontfix') stats.wontfix += 1;
-    else if (item.status === 'manual') stats.manual += 1;
-    else stats.unclear += 1;
-    // 正在跑的与"已经有结论"是两件事：重跑一条已修复的，状态仍显示旧结论 + 核验中。
+    const status: ChecklistEntryStatus = item.status;
+    switch (status) {
+      case 'open': stats.open += 1; break;
+      case 'fixed': stats.fixed += 1; break;
+      case 'unfixed': stats.unfixed += 1; break;
+      case 'unclear': stats.unclear += 1; break;
+      case 'obsolete': stats.obsolete += 1; break;
+      case 'wontfix': stats.wontfix += 1; break;
+      case 'manual': stats.manual += 1; break;
+      default: {
+        const exhaustive: never = status;
+        void exhaustive;
+        stats.unclear += 1;
+      }
+    }
     if (item.checking) stats.checking += 1;
   }
   return stats;

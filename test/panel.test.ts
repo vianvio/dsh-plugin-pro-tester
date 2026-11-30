@@ -15,7 +15,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { ProTesterPanel } from '../src/pro-tester/panel/index.js';
 import { ProcessTab } from '../src/pro-tester/panel/tabs/process.js';
 import { STRATEGY_IDS } from '../src/pro-tester/domain/strategy.js';
-import { ALL_DIRECTIONS } from '../src/pro-tester/panel/direction-bar.js';
+import { DirectionPicker } from '../src/pro-tester/panel/direction-picker.js';
+import { ALL_DIRECTIONS, DEFAULT_PROBE_DIRECTIONS } from '../src/pro-tester/panel/direction-bar.js';
 import { COMMITS_SHOWN, visibleCommits } from '../src/pro-tester/panel/repo-picker.js';
 
 // 面板渲染的共用夹具住在 `helpers/panel-fixture.ts`（两个面板渲染文件共用一份，别各写一遍）。
@@ -25,19 +26,23 @@ test('面板能渲染：空状态的引导（两种入口都在）', () => {
   const state = emptyPanelState;
   const html = renderToStaticMarkup(createElement(ProTesterPanel, { call: emptyCall, state } as never));
   assert.match(html, /测试专家/);
-  assert.match(html, /还没有测试/);
-  // 「开始执行」就是开始：按钮这么写，点了宿主会立刻开跑（不再有第二个"开始"按钮）。
-  assert.match(html, /开始执行/);
-  // **两种入口**都要在空状态上看得见，且默认是"按提交记录"那条。
+  assert.match(html, /新建测试/);
+  // 第一步只选择范围，执行按钮留在第二步，避免跳过配置直接开跑。
+  assert.match(html, /下一步/);
+  assert.doesNotMatch(html, /开始执行/);
+  // **三种统一入口**都要在空状态上看得见，且默认是"按提交记录"那条。
   assert.match(html, /按提交记录/);
   assert.match(html, /按描述/);
+  assert.match(html, /治理测试套件/);
   assert.match(html, /先勾一项/);
   assert.match(html, /不可并行/);
-  // 方向多选：默认全选（checked），四个方向都看得见。
-  assert.match(html, /这次要执行哪些方向（默认全选/);
-  assert.match(html, /架构：分层与依赖/);
-  assert.match(html, /重复代码（含已分叉）/);
-  assert.match(html, /checked/);
+  assert.doesNotMatch(html, /这次要执行哪些方向/, '分析方向的配置留在第二步');
+  const directions = renderToStaticMarkup(createElement(DirectionPicker, { selected: ALL_DIRECTIONS, onToggle: () => undefined, onSelectPreset: () => undefined }));
+  assert.match(directions, /这次要执行哪些方向/);
+  assert.match(directions, /测试套件治理/);
+  assert.match(directions, /架构：分层与依赖/);
+  assert.match(directions, /重复代码（含已分叉）/);
+  assert.equal((directions.match(/type="checkbox"[^>]*checked=""/g) ?? []).length, ALL_DIRECTIONS.length);
 });
 
 const runState = () => ({
@@ -90,8 +95,11 @@ test('面板能渲染：有 run 时的概览、探针、发现与阶段', () => 
   assert.match(html, /换模型的上下文交接/);
   assert.match(html, /已验证 1/);
   assert.match(html, /仅静态 1/);
-  assert.match(html, /交接链路/);
-  assert.match(html, /探针自己挂了/);
+  assert.match(html, /aria-selected="true"[^>]*>[\s\S]*?分析方向/);
+  assert.doesNotMatch(html, /时间线（/, '默认聚焦方向执行，时间线由单独页签打开');
+  const timeline = renderToStaticMarkup(createElement(ProTesterPanel, { call: async () => state, state, initialTab: 'process' } as never));
+  assert.match(timeline, /交接链路/);
+  assert.match(timeline, /探针自己挂了/);
   assert.match(html, /并行可用/);
   // 阶段条与阶段名走 method/skill.ts 的那一份。
   assert.match(html, /侦察/);
@@ -100,13 +108,13 @@ test('面板能渲染：有 run 时的概览、探针、发现与阶段', () => 
   assert.match(html, /阻塞 1/);
   // run 视图里的方向块：**状态 + 补跑动作**（不再是"勾选 + 重跑"那套表单交互）。
   // 默认 fixture 的两个任务都没带方向 → 五个方向都"没跑过"。
-  assert.match(html, new RegExp(`方向：已完成 0 · 失败 0 · 执行中 0 · 未执行 ${ALL_DIRECTIONS.length}`), '张数按策略表走（加方向时这条不该红）');
-  assert.match(html, new RegExp(`补跑未完成的（${ALL_DIRECTIONS.length}）`));
+  assert.match(html, new RegExp(`方向：已完成 0 · 失败 0 · 执行中 0 · 未执行 ${DEFAULT_PROBE_DIRECTIONS.length}`), '张数按当前模式策略表走');
+  assert.match(html, new RegExp(`补跑未完成的（${DEFAULT_PROBE_DIRECTIONS.length}）`));
   assert.match(html, /未执行/);
   assert.doesNotMatch(html, /type="checkbox"[^>]*checked/, 'run 视图里不再用复选框表达方向（那是新建表单的语义）');
-  // 三个页签：过程 / 发现 / 方案；报告不再是页签（内容与前面重复），交付走表头的「复制报告」。
+  // 分析方向优先，发现与时间线按需切换；报告仍从表头复制。
   assert.match(html, /发现/);
-  assert.match(html, /方案/);
+  assert.match(html, /场景与套件基线/);
   assert.match(html, /复制报告/);
   // 页签文案是按钮文本；阶段条里的「报告」是阶段名（div），不是页签。
   assert.doesNotMatch(html, />报告<\/button>/, '「报告」页签已经去掉（表头那个是「复制报告」，另有用途）');
@@ -162,8 +170,8 @@ test('方向状态分得清"派过"与"跑成了"：挂掉的方向标"没跑成
   assert.match(html, /失败/);
   assert.match(html, /未执行/, '没派过的方向同样看得出来');
   // 没跑成的那两个（duplication + 其余三个没派过的方向之外）会被"补跑"收走：一行汇总 + 一个动作。
-  assert.match(html, new RegExp(`方向：已完成 1 · 失败 1 · 执行中 0 · 未执行 ${ALL_DIRECTIONS.length - 2}`));
-  assert.match(html, new RegExp(`补跑未完成的（${ALL_DIRECTIONS.length - 1}）`), '未完成的 = 未执行 + 失败');
+  assert.match(html, new RegExp(`方向：已完成 1 · 失败 1 · 执行中 0 · 未执行 ${DEFAULT_PROBE_DIRECTIONS.length - 2}`));
+  assert.match(html, new RegExp(`补跑未完成的（${DEFAULT_PROBE_DIRECTIONS.length - 1}）`), '未完成的 = 未执行 + 失败');
   assert.match(html, /补跑/, '没跑成的方向要有一个动作（单方向「补跑」或全局「补跑未完成的」）');
 });
 
@@ -221,15 +229,15 @@ test('方向条：状态 + 动作（不再用复选框表达"重跑哪几个"）
   ] as never;
 
   const html = renderToStaticMarkup(createElement(ProTesterPanel, { call: async () => state, state } as never));
-  assert.match(html, new RegExp(`方向：已完成 1 · 失败 0 · 执行中 1 · 未执行 ${ALL_DIRECTIONS.length - 2}`), '状态按每个方向最新一次算（重复代码那次失败被后来那次盖掉了）');
+  assert.match(html, new RegExp(`方向：已完成 1 · 失败 0 · 执行中 1 · 未执行 ${DEFAULT_PROBE_DIRECTIONS.length - 2}`), '状态按每个方向最新一次算（重复代码那次失败被后来那次盖掉了）');
   assert.match(html, /3 条命令 · 1 条发现/, '每个方向带上最新一次的命令数与发现数');
   assert.match(html, /已执行 2 次/, '重新执行过几次要说出来');
   assert.match(html, /重新执行/, '已完成的也能单独再执行一次（按方向，不是全局开关）');
   assert.match(html, /执行中…/, '执行中的那条不给动作');
-  assert.equal((html.match(/>补跑</g) ?? []).length, ALL_DIRECTIONS.length - 2, '未执行/失败的方向各有一个单方向「补跑」按钮');
+  assert.equal((html.match(/>补跑</g) ?? []).length, DEFAULT_PROBE_DIRECTIONS.length - 2, '未执行/失败的方向各有一个单方向「补跑」按钮');
 });
 
-test('历史提交默认只展开 5 条：其余收在「展开全部（还有 N 条）」后面，免得把「开始执行」顶出屏幕', () => {
+test('选择范围时历史提交默认只展开 5 条，其余可以原地展开', () => {
   const commits = Array.from({ length: 8 }, (_, index) => ({
     sha: `sha${index}0000000`,
     short: `sha${index}000`,
@@ -245,7 +253,7 @@ test('历史提交默认只展开 5 条：其余收在「展开全部（还有 N
   for (let index = 0; index < 5; index += 1) assert.match(html, new RegExp(`第 ${index + 1} 条提交`), `第 ${index + 1} 条该看得见`);
   assert.doesNotMatch(html, /第 6 条提交/, '默认只展开 5 条');
   assert.match(html, /展开全部（还有 3 条）/, '收起时要给出「还有几条」，并把操作口放在列表末尾');
-  assert.match(html, /开始执行/, '按钮文案是「开始执行」');
+  assert.match(html, /下一步/, '范围选择后进入方向配置');
 
   // 判据（纯函数）：展开之后是全部——静态渲染点不了，状态翻转的判据在这里钉住。
   assert.equal(visibleCommits(commits, false).length, COMMITS_SHOWN);

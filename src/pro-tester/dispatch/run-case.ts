@@ -24,7 +24,17 @@
  * 而装配层"塞什么进去都不会变红"）。真正的 IO 原语由宿主注入（`RunCaseIo`）——dispatch 层
  * 不许 import `node:`，落盘与子进程的边缘适配器在 `host/case-io.ts`。
  */
-import { CASE_DIR, caseOf, caseOutcomeLabel, caseOutcomeNote, isRunnable, outcomeOfRun } from '../domain/case.js';
+import {
+  CASE_DIR,
+  caseOf,
+  caseOutcomeLabel,
+  caseOutcomeNote,
+  defaultFindingCaseTarget,
+  isRunnable,
+  outcomeOfRun,
+  resolveDefaultCaseCommand,
+  shellQuote,
+} from '../domain/case.js';
 import { clipOutput } from '../domain/evidence.js';
 import { pushEvent, recordEvidence } from '../persistence/mutations.js';
 import type { CaseOutcome, Finding, Run } from '../domain/types.js';
@@ -67,15 +77,21 @@ export interface RunCaseIo {
   /** 把用例代码写到磁盘。 */
   write(file: string, code: string): Promise<void>;
   /**
-   * 真跑一条命令。**不抛**：`exitCode` / `output` / `timedOut` / `started` 就是结论（跑不起来也是一种结论）。
-   * `env` 里已经剥掉 `node:test` 自己的标记，超时是**整组**被杀（那两件事属于适配器，见 `host/case-io.ts` 的注释）。
+   * 真跑一条显式命令（经由受限环境的 `bash -c`）。**不抛**：`exitCode` / `output` / `timedOut` / `started` 就是结论。
    */
   run(command: string, cwd: string, options: { timeoutMs: number }): Promise<RunCaseRunResult>;
+  /** 直接按 argv 数组启动（`shell: false`），杜绝路径引发的命令注入。 */
+  runArgv?(bin: string, args: string[], cwd: string, options: { timeoutMs: number }): Promise<RunCaseRunResult>;
+  /** 校验落盘路径（含真实目录 realpath）严格位于 `<repo>/<allowedSubdir>/` 内，防符号链接逃逸。 */
+  assertInsideDir?(repo: string, file: string, allowedSubdir: string): { ok: true } | { ok: false; reason: string };
 }
 
 export interface RunCaseDeps {
   io: RunCaseIo;
   log?: StoreLog;
+  logWarn?: StoreLog;
+  /** 注入的仓库配置读取口（由宿主注入，避免 dispatch 直接耦合 analysis IO）。 */
+  repoConfig?: (repo: string) => { config: { testRunner?: string }; error?: string };
   /** 一条命令最多跑多久；测试用小值来真验超时那条路。 */
   timeoutMs?: number;
 }
@@ -107,9 +123,10 @@ function findingOf(run: Run, id: string): Finding | undefined {
 }
 
 export async function runFindingCase(store: RunStore, runId: string, findingId: string, deps: RunCaseDeps): Promise<RunCaseResult> {
-  const { io, log, timeoutMs = CASE_TIMEOUT_MS } = deps;
+  const { io, log, logWarn, repoConfig, timeoutMs = CASE_TIMEOUT_MS } = deps;
   /** 每一条留痕都带上这几个 id：出问题时要能直接对上"哪次测试、哪条发现"。 */
   const line = (message: string, data?: Record<string, unknown>): void => log?.(message, { runId, finding: findingId, ...data });
+  const warn = (message: string, data?: Record<string, unknown>): void => (logWarn ?? log)?.(message, { runId, finding: findingId, ...data });
 
   await store.load();
   const run0 = store.current();
@@ -129,14 +146,36 @@ export async function runFindingCase(store: RunStore, runId: string, findingId: 
   }
 
   const repo = run0.scope.repo ?? process.cwd();
-  // 默认落点：**不给 target 就落到 `<repo>/.pro-tester/<发现 id>.test.mjs`**（本文件头部的默认规则）。
-  const target = item.target?.trim() || `${CASE_DIR}/${findingId}.test.mjs`;
-  const file = io.isAbsolute(target) ? target : io.resolve(repo, target);
-  const relativeFile = io.relative(repo, file);
-  // 路径**带引号**：被测仓库的路径含空格/中文时，裸路径会被拆成两个参数（真发现：默认命令在
-  // `<repo>` 含空格时必然报 "Cannot find module"）。`item.command` 是模型写的，原样照用。
-  const quoted = JSON.stringify(relativeFile);
-  const command = item.command?.trim() || (/\.[cm]?tsx?$/.test(relativeFile) ? `node --import tsx --test ${quoted}` : `node --test ${quoted}`);
+  // 默认落点：`.pro-tester/tmp/<runId>/<发现 id>.test.mjs`（隔离在 tmp 下，批尾可整目录收净）。
+  const rawTarget = item.target?.trim() || defaultFindingCaseTarget(runId, findingId);
+  const normalizedTarget = rawTarget.replaceAll('\\', '/');
+  if (/[\x00-\x1f\x7f]/.test(rawTarget) || io.isAbsolute(rawTarget) || /^[a-zA-Z]:/.test(normalizedTarget)) {
+    warn('跑用例：拒绝（target 为绝对路径或含控制字符）', { target: rawTarget });
+    return { ok: false, reason: `用例落点不安全：禁止绝对路径或控制字符（${rawTarget}），必须落在 ${CASE_DIR}/ 目录内。` };
+  }
+  const segments = normalizedTarget.split('/');
+  if (segments.some((part) => part === '..')) {
+    warn('跑用例：拒绝（target 含路径穿越）', { target: rawTarget });
+    return { ok: false, reason: `用例落点不安全：禁止路径穿越（${rawTarget}），必须落在 ${CASE_DIR}/ 目录内。` };
+  }
+  const file = io.resolve(repo, rawTarget);
+  const relativeFile = io.relative(repo, file).replaceAll('\\', '/');
+  if (!relativeFile || relativeFile === '..' || relativeFile.startsWith('../') || !(relativeFile.startsWith(`${CASE_DIR}/`) && relativeFile.length > CASE_DIR.length + 1)) {
+    warn('跑用例：拒绝（target 超出 .pro-tester/ 目录边界）', { target: rawTarget, relativeFile });
+    return { ok: false, reason: `用例落点越界：只允许写进 ${CASE_DIR}/ 目录内（实际解析为 ${relativeFile || rawTarget}）。` };
+  }
+  const boundary = io.assertInsideDir?.(repo, file, CASE_DIR);
+  if (boundary && !boundary.ok) {
+    warn('跑用例：拒绝（落点真实目录逃逸边界）', { target: rawTarget, reason: boundary.reason });
+    return { ok: false, reason: boundary.reason };
+  }
+
+  const loadedCfg = repoConfig?.(repo);
+  if (loadedCfg?.error) warn('跑用例：仓库 .pro-tester/config.json 解析失败，已忽略 testRunner', { repo, error: loadedCfg.error });
+  const resolved = resolveDefaultCaseCommand(relativeFile, loadedCfg?.config.testRunner);
+  if (resolved.runnerRejected) warn('跑用例：忽略不安全的 testRunner', { repo, reason: resolved.runnerRejected });
+  const explicitCommand = item.command?.trim();
+  const command = explicitCommand || resolved.command;
 
   line('跑用例：开始', { command, cwd: repo, file: relativeFile });
   try {
@@ -144,12 +183,14 @@ export async function runFindingCase(store: RunStore, runId: string, findingId: 
     await io.write(file, item.code);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    line('跑用例：用例代码没能落盘', { file, error: reason });
+    warn('跑用例：用例代码没能落盘', { file, error: reason });
     return { ok: false, reason: `用例代码没能落进 ${file}：${reason}` };
   }
 
   const startedAt = Date.now();
-  const runResult = await io.run(command, repo, { timeoutMs });
+  const runResult = !explicitCommand && io.runArgv
+    ? await io.runArgv(resolved.bin, resolved.args, repo, { timeoutMs })
+    : await io.run(command, repo, { timeoutMs });
   const ms = Date.now() - startedAt;
   // 判词是**唯一那份判据**判的（`outcomeOfRun`）：超时/没跑起来都不是"抓住现象"。
   const outcome = outcomeOfRun(runResult);
@@ -162,8 +203,8 @@ export async function runFindingCase(store: RunStore, runId: string, findingId: 
     // run 在这中间被换掉（重开/清空）：**如实说没落上**，绝不返回 ok:true + 空 evidenceId
     // ——那会让面板显示"跑完了"，而 run 里什么都没有（真发现：换 run 与跑用例撞在一起时）。
     if (current.id !== runId) return { swapped: true as const };
-    // 这条命令就是报告证据附录里给人**照着跑**的那一条：路径含空格时必须仍然可执行（真发现 f_29ae1256/#29）。
-    const evidence = recordEvidence(current, { command: `cd ${JSON.stringify(repo)} && ${command}`, output, exitCode: runResult.exitCode, source: `case:${findingId}`, cwd: repo });
+    // 这条命令就是报告证据附录里给人**照着跑**的那一条：用单引号转义防空格拆分与 `$()` 展开。
+    const evidence = recordEvidence(current, { command: `cd ${shellQuote(repo)} && ${command}`, output, exitCode: runResult.exitCode, source: `case:${findingId}`, cwd: repo });
     const live = findingOf(current, findingId);
     let level: Finding['evidenceLevel'] | undefined;
     if (live) {
@@ -173,6 +214,7 @@ export async function runFindingCase(store: RunStore, runId: string, findingId: 
       // **只在现象被抓住时升级等级**：用例通过说明这条路径这次是好的，那不是"这条 bug 已被验证"；
       // 超时与"没跑起来"更是连结论都没有。
       if (reproduced && live.evidenceLevel === 'static') live.evidenceLevel = 'verified';
+      if (reproduced) live.evidenceStrength = 'reproduced';
       level = live.evidenceLevel;
     }
     pushEvent(

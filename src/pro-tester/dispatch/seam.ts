@@ -9,20 +9,52 @@ import type { CleanupReport, CleanupRequest } from '../domain/temp-files.js';
 import type { Run, Task } from '../domain/types.js';
 import type { ContractKind } from '../method/contract-check.js';
 
+export interface SubagentModelOptions {
+  provider: string;
+  model: string;
+  reasoningEffort?: string;
+}
+
+/** 一次性分派的输入（0.2.0 的 `start`、0.2.1 的嵌套 `startActivation` 与 0.2.2 的拍平 `startActivation` 都归一到这个形状）。 */
+export interface SubagentStartRequest {
+  label?: string;
+  prompt: unknown[];
+  parent: unknown;
+  signal: AbortSignal;
+  outputSchema?: unknown;
+  agentOptions?: unknown;
+}
+
+export interface ChildSessionError {
+  message: string;
+  code?: string;
+}
+
+/** 一次性子代理的句柄：各平台版本都归一成 `id` + `result` + `dispose`。 */
+export interface SubagentChild {
+  id: { toString(): string } | string;
+  result: Promise<{ output?: unknown; structured?: unknown; diagnostic?: string; stopReason?: string }>;
+  dispose(): Promise<void>;
+  /** 可选活动观测（宿主侧订阅该子会话的 `session/event`）：用于空闲卡死检测与捕获底层 `turn/end` 错误。 */
+  watchActivity?: (onActivity: () => void, onError?: (error: ChildSessionError) => void) => () => void;
+}
+
 export interface SubagentSeam {
   list(): string[];
-  start(name: string, request: {
-    label?: string;
-    prompt: unknown[];
-    parent: unknown;
-    signal: AbortSignal;
-    outputSchema?: unknown;
-    agentOptions?: unknown;
-  }): Promise<{
-    id: { toString(): string } | string;
-    result: Promise<{ output?: unknown; structured?: unknown; diagnostic?: string; stopReason?: string }>;
-    dispose(): Promise<void>;
-  }>;
+  /** 0.2.2+ 删除 `list()` 改用 `getProvider(name)` 时，用于精确核验显式请求的自定义提供方。 */
+  hasProvider?: (name: string) => boolean;
+  start(name: string, request: SubagentStartRequest): Promise<SubagentChild>;
+  /** 主对话当前选择（可能还没有发过请求），供常驻创建与复用隔离共用。 */
+  currentModelOptions?: (parent: unknown) => SubagentModelOptions | undefined;
+  /**
+   * 平台原对象（可选）。
+   *
+   * dispatch 只认上面的归一化 `start`；常驻/续话那条腿（`startContinuable` / `startActivation`、
+   * `prompt`、`drainContinuableChildren` / `drainChildren` / `activation.dispose`）的形状仍由
+   * `host/resident.ts` 处理，它需要拿回平台原对象。平台版本差异只在 `host/services.ts` 与
+   * `host/resident.ts` 两处消化。
+   */
+  readonly platform?: unknown;
 }
 
 export interface DispatchTaskInput {
@@ -82,12 +114,6 @@ export interface DispatchDeps {
    */
   cleanup?: (request: CleanupRequest) => Promise<CleanupReport>;
   /**
-   * 把这次回收进来、带用例的发现登记进**治理清单**（状态"待整合"；实现在 `host/finding-cases.ts`）。
-   *
-   * 宿主注入的理由同上：要读写磁盘（项目目录里的 `governance.json`），dispatch 层不许 import `node:`。
-   */
-  registerCases?: (run: Run, findingIds: readonly string[]) => Promise<{ added: string[]; updated: string[]; errors: string[] }>;
-  /**
    * 登记一个活着的子代理，返回"注销"函数（见 `host/run-control.ts`）。
    *
    * 为什么要由 dispatch 层登记：句柄只在 `subagents.start()` 的返回值里，而"停止"要能把它关掉。
@@ -103,11 +129,15 @@ export interface DispatchDeps {
    */
   reuse?: {
     enabled: boolean;
-    take(key: string): { childId: string } | undefined;
+    take(key: string, parent: unknown): { childId: string } | undefined;
     keep(key: string, childId: string, parent: unknown): void;
     followup(childId: string, text: string): Promise<{ ok: boolean; error?: string }>;
-    /** 等结果文件（超时返回 undefined）；`timeoutMs` 由 dispatch 侧给上限。 */
-    awaitDraft(path: string, since: number, timeoutMs: number): Promise<string | undefined>;
+    /** 等结果文件（超时返回 undefined）；`timeoutMs` 由 dispatch 侧给上限，传入 `run` 以锚定 `run.scope.repo`。 */
+    awaitDraft(path: string, since: number, timeoutMs: number, run?: Run): Promise<string | undefined>;
+    /** 复用失败（追问失败/超时/非契约）时立即摘除名册并 drain 常驻子代理。 */
+    evict?: (key: string, parent: unknown) => Promise<void>;
+    /** 首轮失败时释放尚未入池的常驻子代理，避免占满并发席位。 */
+    drain?: (childId: string, parent: unknown) => Promise<void>;
     /** 起一个**常驻可续话**的孩子（平台不支持时返回 undefined → 回落一次性分派）。 */
     startResident?: (input: { provider: string; label: string; text: string; parent: unknown; signal: AbortSignal }) => Promise<{ childId: string } | undefined>;
   };
@@ -136,6 +166,14 @@ export interface DispatchDeps {
   readResultFile?: (run: Run, input: { path: string; since: number }) => Promise<
     { ok: true; path: string; text: string } | { ok: false; path: string; reason: 'missing' | 'stale' | 'unreadable'; detail: string }
   >;
+  /** 常规一次性探针的总耗时硬上限（毫秒，默认 30 分钟）；超时先抢救交付文件，再自动 dispose。 */
+  probeTimeoutMs?: number;
+  /** 探针无进展空闲超时上限（毫秒，默认 10 分钟）；连续无会话事件即判定卡死并终止。 */
+  probeIdleTimeoutMs?: number;
+  /** 瞬态通道错误（如重启后座席尚未上线 `MESH_SEAT_OFFLINE`）自动重试的基础退避时长（毫秒，默认 2500）。 */
+  transientRetryDelayMs?: number;
+  /** 探针回收后自动执行其自带可执行用例（由配置开关 `autoRunCases` 控制）。 */
+  autoRunCases?: (runId: string, findingIds: readonly string[]) => Promise<void>;
   log?: (message: string, data?: Record<string, unknown>) => void;
   /**
    * **失败路径**的留痕口（宿主注入；见 `host/install.ts`）。

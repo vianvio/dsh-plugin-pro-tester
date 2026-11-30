@@ -21,7 +21,7 @@ export { PLUGIN_VERSION, hostBuild, diag };
 /**
  * 必须注入的三项：
  *
- * * `tools` —— 要注册 7 个 tester_* 工具；
+ * * `tools` —— 要注册 9 个 tester_* 工具；
  * * `connection` / `webServer` —— 面板那条通道要靠它们（DSH 把 webServer 隔离了，只有顶层
  *   声明过的 fiber 才看得见它，会议助手拆包时踩过同一个坑）。
  *

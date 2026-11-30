@@ -13,8 +13,10 @@
  * 3. **读不到要说清是哪一种读不到**：没写（`missing`）/ 读不动（`unreadable`）/ 是旧的（`stale`）——
  *    这三种在诊断里要能分开，否则"它到底写没写"只能靠猜。
  */
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { isAbsolute, join, resolve, sep } from 'node:path';
+import { TEMP_DIR } from '../domain/temp-files.js';
+import { resultPathOf } from './result-path.js';
 
 export interface ReadResultFileInput {
   path: string;
@@ -54,11 +56,46 @@ export type ReadResultFileOutcome = ReadResultFileOk | ReadResultFileFailure;
  * 陈旧与 schema 判据照旧。
  */
 export function readResultFileNow(input: ReadResultFileInput, baseDirs: readonly string[] = [process.cwd()]): ReadResultFileOutcome {
-  const candidates = [...new Set([...baseDirs.map((dir) => resolve(dir, input.path)), resolve(input.path)])];
+  const parts = resultPathOf(input.path);
+  const allowedRoots = baseDirs
+    .map((dir) => {
+      try {
+        const realBase = existsSync(dir) ? realpathSync(dir) : resolve(dir);
+        return parts ? resolve(realBase, TEMP_DIR, 'results', parts.scope) : resolve(realBase, TEMP_DIR, 'results');
+      } catch {
+        return undefined;
+      }
+    })
+    .filter((root): root is string => Boolean(root));
+
+  const isInsideAllowed = (candidate: string): boolean => {
+    try {
+      const realFile = realpathSync(candidate);
+      return allowedRoots.some((root) => {
+        const realRoot = existsSync(root) ? realpathSync(root) : root;
+        return realFile.startsWith(`${realRoot}${sep}`);
+      });
+    } catch {
+      return false;
+    }
+  };
+
+  const candidates = parts
+    ? [...new Set([
+        ...(isAbsolute(input.path) ? [resolve(input.path)] : []),
+        ...baseDirs.map((dir) => join(resolve(dir), TEMP_DIR, 'results', parts.scope, parts.file)),
+      ])]
+    : [...new Set(baseDirs.map((dir) => resolve(dir, input.path)))];
+
   let lastReason: ReadResultFileFailure['reason'] = 'missing';
   let lastDetail = '';
   for (const candidate of candidates) {
     if (!existsSync(candidate)) continue;
+    if (!parts || !isInsideAllowed(candidate)) {
+      lastReason = 'unreadable';
+      lastDetail = `路径超出交付目录边界（仅允许读取 ${TEMP_DIR}/results/<runId>/ 内的文件）`;
+      continue;
+    }
     try {
       const stat = statSync(candidate);
       if (stat.mtimeMs < input.since) {
@@ -79,5 +116,5 @@ export function readResultFileNow(input: ReadResultFileInput, baseDirs: readonly
       lastDetail = error instanceof Error ? error.message : String(error);
     }
   }
-  return { ok: false, path: candidates[0]!, reason: lastReason, detail: lastDetail || '文件不存在' };
+  return { ok: false, path: candidates[0] ?? resolve(input.path), reason: lastReason, detail: lastDetail || '文件不存在' };
 }

@@ -1,14 +1,10 @@
 /**
- * 「单测」页签：**每条用例一张卡，卡上第一行就是它干什么用**（用户拍的要求）。
- *
- * 为什么目的要写在一级位置：反复探测会让用例越堆越多，而"这条是干什么的"一旦说不清，它就既不敢删
- * （不知道删了会怎样）也没人看（读一遍不知道在保什么）——**目的说不清的用例就是维护负担**。
- * 所以卡片按「目的 → 覆盖哪条场景 → 落点/跑法 → 状态」排，判据全部来自 `domain/governance.ts`。
+ * `.pro-tester/cases/` 正式用例卡片：第一行写清目的，随后是规范标签、场景绑定、用例/断言量与跑法。
+ * 同时兼容磁盘实时盘点项（`SuiteCaseInfo`）与旧 `CaseItem`。
  */
-import { caseCommandOf, type CaseItem } from '../domain/governance-cases.js';
+import { caseCommandOf, type CaseItem, type SuiteCaseInfo } from '../domain/governance-cases.js';
 import { COLORS } from './theme.js';
 
-/** 状态 chip：待整合（new，warn）/ 已保留（kept，ok）/ 已淘汰（dropped，muted）。 */
 const STATUS = {
   new: { label: '待整合', color: COLORS.warn },
   kept: { label: '已保留', color: COLORS.ok },
@@ -16,15 +12,44 @@ const STATUS = {
 } as const;
 
 export interface CaseCardProps {
-  item: CaseItem;
-  /** 它覆盖的场景名（宿主按 id 查好再传进来；查不到就显示"没挂场景"）。 */
+  item: CaseItem | SuiteCaseInfo;
   scenarioName?: string;
 }
 
+const isDiskCase = (item: CaseItem | SuiteCaseInfo): item is SuiteCaseInfo => 'path' in item;
+
 export function CaseCard({ item, scenarioName }: CaseCardProps) {
+  if (isDiskCase(item)) {
+    const badges: { label: string; color: string }[] = [
+      { label: item.kind === 'e2e' ? '端到端' : '单测', color: COLORS.accent },
+    ];
+    if (item.missingHeader) badges.push({ label: '缺 @purpose', color: COLORS.warn });
+    if (item.zeroAsserts) badges.push({ label: '零断言', color: COLORS.bad });
+    if (item.fragment) badges.push({ label: '碎片文件', color: COLORS.warn });
+    return (
+      <div style={{ border: `1px solid ${COLORS.border}`, borderRadius: 8, padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <span style={{ fontSize: 12, color: COLORS.color, fontWeight: 600 }}>{item.purpose}</span>
+          {badges.map((badge) => (
+            <span key={badge.label} style={{ fontSize: 10, color: badge.color, border: `1px solid ${badge.color}55`, borderRadius: 4, padding: '0 4px' }}>
+              {badge.label}
+            </span>
+          ))}
+        </div>
+        <div style={{ fontSize: 11, color: COLORS.muted }}>
+          {item.tests} 用例 · {item.asserts} 断言 · {item.lines} 行
+          {scenarioName ? ` ｜ 场景：${scenarioName}` : item.scenarioId ? ` ｜ 场景：${item.scenarioId}` : ''}
+          {item.modules.length ? ` ｜ 覆盖模块：${item.modules.slice(0, 3).join('、')}` : ''}
+        </div>
+        <div style={{ fontSize: 11, color: COLORS.muted }}>
+          落点：<code>{item.path}</code> · 跑法：<code>{item.command}</code>
+        </div>
+      </div>
+    );
+  }
   const status = STATUS[item.status];
   return (
-    <div style={{ border: `1px solid ${item.status === 'dropped' ? '#ffffff14' : '#ffffff1a'}`, borderRadius: 8, padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 4, opacity: item.status === 'dropped' ? 0.6 : 1 }}>
+    <div style={{ border: `1px solid ${COLORS.border}`, borderRadius: 8, padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 4, opacity: item.status === 'dropped' ? 0.6 : 1 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
         <span style={{ fontSize: 12, color: COLORS.color, fontWeight: 600 }}>{item.purpose}</span>
         <span style={{ fontSize: 10, color: status.color, border: `1px solid ${status.color}55`, borderRadius: 4, padding: '0 4px' }}>{status.label}</span>

@@ -1,49 +1,68 @@
 /**
- * 分析方向多选：**只在新建表单里用**——决定这次跑哪些方向（默认全选；不收窄就是全跑）。
- *
- * 它**不再**用在 run 视图里：那里的方向是"状态 + 补跑动作"（见 `direction-bar.tsx`）。
- * 一个控件两套语义（"这次跑哪些" vs "重跑哪些"）过时且容易误会——真反馈："这部分交互应该过时了"。
- *
- * 方向清单来自 `domain/strategy.ts` 的 `STRATEGY_META`——与工具 `tester_strategies`、报告汇总读的是同一份源
- * （正文在 `method/`，那是探针读的；面板只要元数据，别把七份方法论拖进客户端包）。
+ * 分析方向多选：**只在新建表单里用**——支持一键切换「代码探测 / 测试套件治理 / 全部方向」预设，
+ * 并可按组自由勾选微调。方向清单与预设来自 `domain/strategy.ts`。
  */
-import { COLORS } from './theme.js';
-import { STRATEGY_GROUPS, STRATEGY_GROUP_META, STRATEGY_META_LIST } from '../domain/strategy.js';
+import { STRATEGY_GROUPS, STRATEGY_GROUP_META, STRATEGY_META_LIST, STRATEGY_PRESETS } from '../domain/strategy.js';
+
+const sameSet = (left: readonly string[], right: readonly string[]): boolean =>
+  left.length === right.length && right.every((id) => left.includes(id));
 
 export function DirectionPicker({
   selected,
   onToggle,
+  onSelectPreset,
   disabled,
 }: {
   selected: string[];
   onToggle: (id: string) => void;
+  onSelectPreset?: (ids: string[]) => void;
   disabled?: boolean;
 }) {
   return (
-    <div style={{ marginTop: 8 }}>
-      <div style={{ fontSize: 11, color: COLORS.muted, marginBottom: 4 }}>这次要执行哪些方向（默认全选；勾掉的这次不执行，报告里会标成「未执行」）</div>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-        {STRATEGY_GROUPS.map((group) => (
-          <div key={group} style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'baseline' }}>
-            <span title={STRATEGY_GROUP_META[group].question} style={{ fontSize: 10, color: COLORS.muted, minWidth: 64 }}>
-              {STRATEGY_GROUP_META[group].label}
-            </span>
-            {STRATEGY_META_LIST.filter((strategy) => strategy.group === group)
-              .map((strategy) => {
-          const checked = selected.includes(strategy.id);
+    <div>
+      {onSelectPreset && (
+        <div className="pt-preset-bar" role="group" aria-label="方向预设">
+          {(['probe', 'governance', 'all'] as const).map((key) => {
+            const preset = STRATEGY_PRESETS[key];
+            const active = sameSet(selected, preset.strategies);
+            return (
+              <button
+                key={key}
+                type="button"
+                className="pt-filter-pill"
+                aria-pressed={active}
+                disabled={disabled}
+                onClick={() => onSelectPreset([...preset.strategies])}
+              >
+                {preset.label}（{preset.strategies.length}）
+              </button>
+            );
+          })}
+        </div>
+      )}
+      <p className="pt-direction-intro">这次要执行哪些方向（可点上方预设快速切换，未勾选的方向会在报告中标记为「未执行」）</p>
+      <div className="pt-direction-picker-grid">
+        {STRATEGY_GROUPS.map((group) => {
+          const strategies = STRATEGY_META_LIST.filter((strategy) => strategy.group === group);
           return (
-            <label
-              key={strategy.id}
-              title={strategy.whenToUse}
-              style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: checked ? COLORS.color : COLORS.muted, cursor: disabled ? 'default' : 'pointer' }}
-            >
-              <input type="checkbox" checked={checked} disabled={disabled} onChange={() => onToggle(strategy.id)} style={{ margin: 0 }} />
-              {strategy.label}
-            </label>
+            <div key={group} className="pt-direction-group">
+              <div className="pt-direction-group-title" title={STRATEGY_GROUP_META[group].question}>
+                <span>{STRATEGY_GROUP_META[group].label}</span>
+                <span>
+                  {strategies.filter((strategy) => selected.includes(strategy.id)).length} / {strategies.length}
+                </span>
+              </div>
+              <div className="pt-direction-options">
+                {strategies.map((strategy) => (
+                  <label key={strategy.id} className="pt-direction-option" data-checked={selected.includes(strategy.id)} title={strategy.whenToUse}>
+                    <input type="checkbox" checked={selected.includes(strategy.id)} disabled={disabled} onChange={() => onToggle(strategy.id)} />
+                    {strategy.label}
+                  </label>
+                ))}
+              </div>
+            </div>
           );
-              })}
-          </div>
-        ))}
+        })}
       </div>
     </div>
   );

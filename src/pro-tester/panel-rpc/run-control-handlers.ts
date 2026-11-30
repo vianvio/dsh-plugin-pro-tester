@@ -2,6 +2,7 @@
  * 「停止」端点：**探测与校验共用**的急停（拆出来是因为 `handlers.ts` 已经很满，
  * 而这件事与"跑一次测试"的主流程是两回事）。
  */
+import { cancelVerifyJob } from '../dispatch/verify-jobs.js';
 import { isTaskActive } from '../domain/run.js';
 import { pushEvent, settleTask } from '../persistence/mutations.js';
 import { textOf, type HandlerDeps, type PanelBody, type PanelHandler } from './panel-deps.js';
@@ -9,17 +10,15 @@ import { textOf, type HandlerDeps, type PanelBody, type PanelHandler } from './p
 export const runControlHandlers: Record<'pro-tester/stop', PanelHandler> = {
 
   /**
- * 「停止」：**探测与校验共用**的急停——取消共享信号 + 把所有子代理显式关掉 + 在跑/排队的任务落成 `aborted`。
-   *
- * 为什么要有它（用户提的需求）：探测与复核都是分钟级的后台活，派出去了没有回头路。
- * 状态不自己发明：判据仍是 `isTaskActive` / `settleTask`，停完的任务就是 `aborted`
- * （报告与面板的统计里 aborted 本来就有归宿）。
+   * 「停止」：**探测与校验共用**的急停——取消复核轮次 + 取消共享信号 + 把所有子代理显式关掉 + 在跑/排队的任务落成 `aborted`。
    */
   'pro-tester/stop': async (body: PanelBody, deps: HandlerDeps) => {
     const sessionId = textOf(body, 'sessionId');
     const store = deps.storeFor(sessionId);
     await store.load();
     const run = store.current();
+    // 先取消该 run 的复核槽位，避免在停子代理期间旧 continuation 醒来继续派发下一批。
+    if (run) cancelVerifyJob(run.id);
     // 先停子代理再落状态：反过来会出现"状态已中止、子代理还在跑"的窗口。
     const stopped = deps.stopSession
       ? await deps.stopSession(sessionId)

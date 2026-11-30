@@ -3,7 +3,7 @@
  *
  * 用 `lib/index.js`（不是源码）+ 一个最小假宿主，走三件在别人的机器上最容易坏的事：
  *
- * 1. 十个工具、skill、面板通道三处注册面都上齐（少一处就是"装了但什么都没有"）；
+ * 1. 九个工具、skill、面板通道三处注册面都上齐（少一处就是"装了但什么都没有"）；
  * 2. 面板那条**真 HTTP 路由**能走通：POST `{type:'client-request'}` 一路到 store 再读回来；
  * 3. 方法论能注册进 **DSH 自己的 skill 注册表**，并按名字取回正文。
  */
@@ -15,10 +15,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fakeHost, invoker, loadBuiltHost } from './helpers/built-host.js';
 import { checkPayload, fakeParent, fakeSubagents, findingsPayload } from './helpers/subagents.js';
-import { STRATEGY_IDS } from '../src/pro-tester/domain/strategy.js';
+import { PROBE_STRATEGIES } from '../src/pro-tester/domain/strategy.js';
 import { runCaseRequest } from '../src/pro-tester/domain/panel-endpoints.js';
 
-test('构建产物的宿主半能 apply：注册 skill、十个工具与面板通道', async (t) => {
+test('构建产物的宿主半能 apply：注册 skill、九个工具与面板通道', async (t) => {
   const host = await loadBuiltHost();
   // 没构建过就**如实记成 skipped**。这里原来是 `return`——node:test 里从测试体 return 等于**通过**，
   // 于是"跳过"会被报成绿的一条（真事故：`mv lib` 之后 4 条全绿、0 断言）。
@@ -26,13 +26,17 @@ test('构建产物的宿主半能 apply：注册 skill、十个工具与面板�
   const fake = fakeHost();
   host.apply(fake.ctx as never);
 
-  assert.deepEqual(fake.tools.sort(), ['tester_coverage', 'tester_dispatch', 'tester_finding', 'tester_plan', 'tester_report', 'tester_resolve', 'tester_run', 'tester_status', 'tester_strategies', 'tester_targets']);
+  assert.deepEqual(fake.tools.sort(), ['tester_coverage', 'tester_dispatch', 'tester_finding', 'tester_report', 'tester_resolve', 'tester_run', 'tester_status', 'tester_strategies', 'tester_targets']);
   assert.equal(fake.skills.length, 1);
   assert.equal(fake.skills[0]!.name, 'pro-tester');
   assert.match(fake.skills[0]!.content, /没有跑过的，不叫发现，叫怀疑/);
   assert.equal(typeof fake.skills[0]!.whenToUse, 'string');
   assert.ok(fake.routes.length >= 1, '面板通道要挂上一条路由（挂不上就是"面板打不开"）');
   assert.deepEqual(host.inject, ['tools', 'connection', 'webServer']);
+
+  // 卸载清理生命周期：dispose 后路由被注销且不会残留活跃路由。
+  fake.dispose();
+  assert.equal(fake.registered.length, 0, '插件卸载时必须注销 webServer 路由');
 });
 
 test('面板那条真 HTTP 路由走得通：新建 → 读状态 → 出报告', async (t) => {
@@ -54,7 +58,7 @@ test('面板那条真 HTTP 路由走得通：新建 → 读状态 → 出报告'
   // 新建 = 开跑：这个假宿主有子代理服务但没有 agents 服务（拿不到父代理），所以派不出去——
   // 那是**如实记下来的失败**，不是新建失败：run 得留下来，原因在时间线里。
   assert.equal(created.result.value.autoDispatch.started, false);
-  assert.match(created.result.value.autoDispatch.reason, /父代理/);
+  assert.match(created.result.value.autoDispatch.reason, /主会话|父代理/);
   assert.match(JSON.stringify(created.result.value.run.events), /自动开跑失败/);
 
   const state = await invoke('pro-tester/state', {});
@@ -138,14 +142,68 @@ test('构建产物：面板新建那一刻探针真的派出去了（父代理�
   const created = await invoke('pro-tester/new', { title: '新建就开跑', sessionId: 'session-abc' });
   assert.equal(created.result.ok, true, created.result.error?.message ?? '');
   assert.equal(created.result.value.autoDispatch.started, true);
-  assert.ok(created.result.value.run.tasks.length >= STRATEGY_IDS.length, '默认把方向全放出去');
-  for (let tick = 0; tick < 200 && fake.prompts.length < STRATEGY_IDS.length; tick += 1) await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.equal(fake.prompts.length, STRATEGY_IDS.length, '探针要真的带着父代理出门（假缝照真契约查了 parent.options/session）');
+  assert.ok(created.result.value.run.tasks.length >= PROBE_STRATEGIES.length, '默认把代码探测方向全放出去');
+  for (let tick = 0; tick < 200 && fake.prompts.length < PROBE_STRATEGIES.length; tick += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(fake.prompts.length, PROBE_STRATEGIES.length, '探针要真的带着父代理出门（假缝照真契约查了 parent.options/session）');
 
   // 拿不到父代理的会话：一个探针都不派，也不假装成功。
   const missing = await invoke('pro-tester/new', { title: '别的会话', sessionId: 'session-other' });
   assert.equal(missing.result.value.autoDispatch.started, false);
   assert.equal(missing.result.value.run.tasks.length, 0);
+});
+
+test('构建产物：0.2.1 能派探针，切换模型后直接从面板启动全部使用最新选择', async (t) => {
+  const host = await loadBuiltHost();
+  if (!host) return t.skip('还没跑 npm run build（npm test 会先构建）');
+  // 0.2.1 的真实形状：服务上没有 start，只有 startActivation。
+  const specs: Record<string, any>[] = [];
+  const seam = {
+    list: () => ['spawn'],
+    async startActivation(spec: Record<string, any>) {
+      specs.push(spec);
+      const label = String(spec.label ?? '');
+      return {
+        childId: `child-${specs.length}`,
+        result: Promise.resolve({ stopReason: 'completed', structured: findingsPayload(label) }),
+        dispose: async () => undefined,
+      };
+    },
+  };
+  const liveAgent = fakeParent();
+  const oldModel = { provider: 'pi-bridge', model: 'glm-5.2', reasoningEffort: 'medium' };
+  const selectedModel = { provider: 'codex-app-bridge', model: 'codex-app@seat:codex%2Fgpt-6.1-sol', reasoningEffort: 'high' };
+  Object.assign(liveAgent.session, { requestHeader: () => ({ config: oldModel }) });
+  const agents = { get: (id: unknown) => (String(id) === 'session-abc' ? liveAgent : undefined), roots: () => [liveAgent] };
+  const built = fakeHost({ seam, agents, projections: { stateOf: (session: unknown, key: string) => {
+    assert.equal(session, liveAgent.session);
+    if (key === 'sessionListMetadata') return { blank: false };
+    assert.equal(key, 'modelSelection');
+    return { pending: selectedModel, lastUsed: oldModel };
+  } } });
+  host.apply(built.ctx as never);
+
+  const invoke = invoker(built.registered[0]!);
+  const created = await invoke('pro-tester/new', { title: '0.2.1 形状', sessionId: 'session-abc' });
+  assert.equal(created.result.ok, true, created.result.error?.message ?? '');
+  assert.equal(created.result.value.autoDispatch.started, true, 'start 删了也必须能派出去：不能被判成"没有 subagents 服务"');
+
+  for (let tick = 0; tick < 400 && specs.length < PROBE_STRATEGIES.length; tick += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(specs.length, PROBE_STRATEGIES.length, '默认方向要全部派出去');
+  assert.equal(specs[0]?.provider, 'spawn');
+  assert.equal(specs[0]?.delivery, 'caller');
+  assert.equal(specs[0]?.request?.parent, liveAgent);
+  for (const spec of specs) assert.deepEqual(spec.request?.agentOptions, selectedModel, '所有方向都必须使用最新选择的 GPT，不需要先发一条主对话消息');
+
+  for (let tick = 0; tick < 600; tick += 1) {
+    const state = await invoke('pro-tester/state', { sessionId: 'session-abc' });
+    const run = state.result.value.run;
+    if (run && run.tasks.every((task: { state: string }) => task.state === 'ok') && run.findings.length === PROBE_STRATEGIES.length * 2) break;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  const state = await invoke('pro-tester/state', { sessionId: 'session-abc' });
+  const run = state.result.value.run;
+  assert.ok(run.tasks.every((task: { state: string }) => task.state === 'ok'), `任务要全部落定：${run.tasks.map((task: { state: string }) => task.state).join(',')}`);
+  assert.equal(run.findings.length, PROBE_STRATEGIES.length * 2, '每个探针的 2 条发现都要回收进 run');
 });
 
 test('构建产物：发现里的**测试用例代码**真能落盘跑起来（工具写发现+用例 → 面板端点跑用例 → 证据归档）', async (t) => {

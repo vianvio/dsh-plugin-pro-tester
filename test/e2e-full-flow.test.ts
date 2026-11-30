@@ -66,11 +66,7 @@ test('端到端：面板选提交记录 → 并行探针 → 回收证据 → �
   const hostStatic = JSON.parse(await call('tester_finding', { title: '宿主的一个怀疑', kind: 'risk', severity: 'minor', area: 'a.txt', cause: '读代码看到的' }));
   assert.equal(hostStatic.evidenceLevel, 'static');
 
-  // 5) 方案 → 报告。
-  await call('tester_plan', {
-    unit: [{ title: '断言未提交改动被覆盖', code: "test('未提交改动', () => { assert.ok(true); });" }],
-    e2e: [{ title: '真机跑一次未提交改动的路径', code: "test('真链路', async () => { assert.equal(await realPath(), 'ok'); });" }],
-  });
+  // 5) 出报告（简化后不再强求单独调 tester_plan，发现与可执行用例直接进报告）。
   const receipt = await call('tester_report');
 
   // —— 交付物断言 ——

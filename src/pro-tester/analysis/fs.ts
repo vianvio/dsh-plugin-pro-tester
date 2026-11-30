@@ -11,6 +11,8 @@
 import { readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { SKIP_DIRS } from '../domain/skip-dirs.js';
+import { createGitIgnoreChecker, type GitIgnoreChecker } from './gitignore.js';
+import { loadRepoConfig } from './repo-config.js';
 
 export { SKIP_DIRS };
 
@@ -45,13 +47,15 @@ export function isSourceFile(path: string): boolean {
 }
 
 /**
- * 一个路径算不算"测试 / 夹具"：`test/`、`tests/`、`__tests__/`、`spec/` 目录下的文件，
- * 或 `.test.*` / `.spec.*` 后缀。
- *
- * 这份判据只有一处（事实层共用）：测试清单用它筛测试文件，分派热点用它把"生产代码"与
- * "测试/夹具"分开计数——同一个文件在两份事实里必须得到同一个归类。
+ * 测试文件名正则（唯一权威定义，与 `tokenize.ts` 同步覆盖 JS/TS/Go/Python）。
  */
-export const TEST_PATH = /(^|[\\/])(test|tests|__tests__|spec)[\\/]|\.(test|spec)\.[^.]+$/;
+export const TEST_FILE_NAME_RE = /(?:\.(?:test|spec)\.[cm]?[jt]sx?|_test\.go|^test_.*\.py|_test\.py)$/i;
+
+/**
+ * 一个路径算不算"测试 / 夹具"：`test/`、`tests/`、`__tests__/`、`spec/` 目录下的文件，
+ * 或多语言测试文件名（`.test.*` / `.spec.*` / `*_test.go` / `test_*.py` / `*_test.py`）。
+ */
+export const TEST_PATH = /(^|[\\/])(test|tests|__tests__|spec)[\\/]|(?:\.(?:test|spec)\.[^.\\/]+|_test\.go|(^|[\\/])test_[^\\/]*\.py|_test\.py)$/i;
 
 export function isTestPath(path: string): boolean {
   return TEST_PATH.test(path);
@@ -89,16 +93,21 @@ export function isOversized(file: string): boolean {
  * （真发现：目录展开只报出 .ts/.js，报告里的"改动文件"跟着少一半）。事实层要读的是源文件，
  * 它自己按 `isSourceFile` 筛。
  */
-export function listAllFilesUnder(dir: string, limit = 2000): string[] {
-  return listUnder(dir, limit, () => true);
+export function listAllFilesUnder(dir: string, limit = 2000, checker?: GitIgnoreChecker): string[] {
+  return listUnder(dir, limit, () => true, checker);
 }
 
-/** 一个目录下的源文件（有界；跳过 SKIP_DIRS 与隐藏目录）。事实工具不该把整块盘读干。 */
-export function listFilesUnder(dir: string, limit = 2000): string[] {
-  return listUnder(dir, limit, isSourceFile);
+/** 一个目录下的源文件（有界；跳过 SKIP_DIRS、隐藏目录与 `.gitignore` 忽略项）。事实工具不该把整块盘读干。 */
+export function listFilesUnder(dir: string, limit = 2000, checker?: GitIgnoreChecker): string[] {
+  return listUnder(dir, limit, isSourceFile, checker);
 }
 
-function listUnder(dir: string, limit: number, keep: (path: string) => boolean): string[] {
+function listUnder(dir: string, limit: number, keep: (path: string) => boolean, checker?: GitIgnoreChecker): string[] {
+  const ignore = checker ?? createGitIgnoreChecker(dir);
+  const absDir = resolve(dir);
+  if (ignore.isIgnoredDir(absDir) || ignore.isIgnored(absDir)) return [];
+  const extraIgnoreDirs = new Set(loadRepoConfig(findRepoRoot(absDir)).config.ignoreDirs ?? []);
+
   const out: string[] = [];
   const walk = (current: string): void => {
     if (out.length >= limit) return;
@@ -113,7 +122,7 @@ function listUnder(dir: string, limit: number, keep: (path: string) => boolean):
       if (entry.name.startsWith('.')) continue;
       const full = join(current, entry.name);
       if (entry.isDirectory()) {
-        if (!SKIP_DIRS.has(entry.name)) walk(full);
+        if (!SKIP_DIRS.has(entry.name) && !extraIgnoreDirs.has(entry.name) && !ignore.isIgnoredDir(full)) walk(full);
       } else if (keep(entry.name)) {
         // 符号链接要解析到**真文件**才算源文件：坏链接（仓库残渣）不是源文件，而且下游按文件读它
         // （`wc`、`readFileSync`）会整批炸——一个坏链接不该让整个范围的事实消失（真事故）。
@@ -128,8 +137,8 @@ function listUnder(dir: string, limit: number, keep: (path: string) => boolean):
       }
     }
   };
-  walk(dir);
-  return out;
+  walk(absDir);
+  return ignore.filterPaths(out).kept;
 }
 
 /** 展示用路径：范围内的用相对路径（命令可复算），范围外用绝对路径。 */

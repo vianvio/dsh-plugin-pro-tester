@@ -4,10 +4,12 @@
  * 任务分片按**模块/链路**切，不按"文件均分"——一份任务必须能独立跑完并给出结论。
  */
 import { defineTool } from '@deepseek-ai/dsh-tools';
-import { dispatch } from '../dispatch/pool.js';
+import { startProbes } from '../dispatch/start.js';
 import { splitStrategies } from '../dispatch/start-run.js';
+import { isRunnable } from '../domain/case.js';
 import { nextActions } from '../reporting/status.js';
 import { STRATEGY_IDS } from '../domain/strategy.js';
+import { configFlag } from '../persistence/config.js';
 import { requireRun, sessionOf, text, type ToolDeps, type ToolExec } from './shared.js';
 
 export function dispatchTool(deps: ToolDeps) {
@@ -47,34 +49,45 @@ export function dispatchTool(deps: ToolDeps) {
     output: text,
     isConcurrencySafe: () => true,
     async execute(args, exec: ToolExec) {
-      const store = deps.storeFor(sessionOf(exec));
+      const sessionId = sessionOf(exec);
+      const store = deps.storeFor(sessionId);
       const run = await requireRun(store);
       const seam = deps.subagents();
-      // 方向合法性**只有一份判据**（`splitStrategies`，与 `pro-tester/new` 和面板的 dispatch 端点同一个）：
-      // 未知方向一律拒，不静默丢。schema 的 enum 在宿主管线里已经先挡一道，但那道挡不住
-      // 绕过 schema 的调用（测试、以后新增的入口），而且它给的错误文案与面板那条路不一样。
       const { strategies, unknown } = splitStrategies(args.strategies ?? [], STRATEGY_IDS);
       if (unknown.length) {
-        deps.log('tester_dispatch：被拒（没有登记这些分析方向）', { sessionId: sessionOf(exec), runId: run.id, unknown });
+        deps.log('tester_dispatch：被拒（没有登记这些分析方向）', { sessionId, runId: run.id, unknown });
         throw new Error(`没有登记这些分析方向：${unknown.join('、')}。这台宿主上的方向：${STRATEGY_IDS.join('、')}。`);
       }
-      const result = await dispatch(
+      const reuse = deps.reuseFor ? deps.reuseFor(sessionId) : deps.reuse;
+      const result = await startProbes(
         {
-          run,
+          store,
+          sessionId,
           subagents: seam,
           parent: exec.agent,
-          signal: deps.signalFor?.(sessionOf(exec)) ?? exec.signal ?? new AbortController().signal,
-          // 会话在这里带上：工具那条路的探针同样要能被「停止」关掉。
-          // 直接调 `dispatch` 时给的是 DispatchDeps（会话已绑定）：在这里把会话带上。
-          ...(deps.trackChild ? { trackChild: (child: { dispose(): Promise<void> }) => deps.trackChild!(sessionOf(exec), child) } : {}),
-          ...(deps.reuse ? { reuse: deps.reuse } : {}),
+          signal: deps.signalFor?.(sessionId) ?? exec.signal ?? new AbortController().signal,
           webRecipe: deps.webRecipe,
           contractRecipe: deps.contractRecipe,
           readResultFile: deps.readResultFile,
-          logWarn: deps.logWarn,
-          mutate: (change) => store.mutate(change),
+          cleanup: deps.cleanup,
+          ...(deps.runCase && configFlag('DSH_PRO_TESTER_AUTO_RUN_CASES', 'autoRunCases')
+            ? {
+                autoRunCases: async (runId: string, findingIds: readonly string[]) => {
+                  const current = store.current();
+                  if (!current || current.id !== runId) return;
+                  for (const fid of findingIds) {
+                    const target = current.findings.find((f) => f.id === fid);
+                    if (target?.case && isRunnable(target.case)) await deps.runCase!(store, runId, fid);
+                  }
+                },
+              }
+            : {}),
+          ...(deps.trackChild ? { trackChild: deps.trackChild } : {}),
+          ...(reuse ? { reuse } : {}),
           log: deps.log,
+          logWarn: deps.logWarn,
         },
+        run,
         {
           tasks: (args.tasks ?? []).map((task) => ({
             label: task.label ?? task.area ?? '探针',
@@ -97,7 +110,7 @@ export function dispatchTool(deps: ToolDeps) {
           started: result.started,
           ...(result.unknownStrategies ? { unknownStrategies: result.unknownStrategies } : {}),
           ...(result.unknownChecks ? { unknownChecks: result.unknownChecks } : {}),
-          ...(result.settled.length ? { settled: result.settled } : { note: '后台执行中：用 tester_status 或右侧面板看进度；回收进来的发现与复核结论会自动写进这次测试。' }),
+          ...(result.settled?.length ? { settled: result.settled } : { note: '后台执行中：用 tester_status 或右侧面板看进度；回收进来的发现与复核结论会自动写进这次测试。' }),
           next: nextActions(run),
         },
         null,

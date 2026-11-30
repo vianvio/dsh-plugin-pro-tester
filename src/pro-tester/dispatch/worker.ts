@@ -29,9 +29,9 @@ import { absorbCheckResult, absorbChildResult, extractText } from './absorb.js';
 import { CHECK_OUTPUT_SCHEMA } from './check.js';
 import { collectDelivered, declaredResultFile, deliveredNote } from './delivery.js';
 import { CHILD_OUTPUT_SCHEMA } from './prompt.js';
-import { salvageStructured } from './salvage.js';
+import { parseContractFile, salvageStructured } from './salvage.js';
 import type { Run, Task } from '../domain/types.js';
-import type { DispatchDeps } from './seam.js';
+import type { ChildSessionError, DispatchDeps } from './seam.js';
 
 /** 改动长什么样：拿到的是 store **当前**那份 run 与它里面的这个任务。 */
 type LiveChange = (run: Run, task: Task) => void;
@@ -76,6 +76,36 @@ export async function createTask(deps: DispatchDeps, input: Parameters<typeof st
   }
 }
 
+/** 常规一次性探针总耗时硬上限（30 分钟）：给大仓库与深度思考模型留足收敛空间，同时防止无限空转。 */
+export const DEFAULT_PROBE_TIMEOUT_MS = 30 * 60 * 1000;
+/** 探针无进展空闲超时（10 分钟）：连续无会话事件即判定桥接或子代理卡死，立即释放并发槽位。 */
+export const DEFAULT_PROBE_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
+const MAX_TRANSIENT_RETRIES = 2;
+const DEFAULT_TRANSIENT_RETRY_DELAY_MS = 2500;
+const TRANSIENT_ERROR_CODES = new Set(['MESH_SEAT_OFFLINE', 'MESH_CONNECT_TIMEOUT', 'MESH_DISCONNECTED', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT']);
+
+function isTransientChildError(error: ChildSessionError | undefined): boolean {
+  if (!error) return false;
+  if (error.code && TRANSIENT_ERROR_CODES.has(error.code)) return true;
+  return /座席当前离线|连接中断|尚未就绪|ECONNREFUSED|ECONNRESET/i.test(error.message);
+}
+
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted || ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 /** 跑一条任务：任何异常都变成任务的 `error`，绝不让一个探针拖垮别的。 */
 export async function runOne(deps: DispatchDeps, task: Task, provider: string): Promise<void> {
   const { subagents } = deps;
@@ -83,6 +113,7 @@ export async function runOne(deps: DispatchDeps, task: Task, provider: string): 
   if (!(await edit(deps, task.id, (_run, live) => void (live.state = 'running')))) return;
   let child: Awaited<ReturnType<NonNullable<DispatchDeps['subagents']>['start']>> | undefined;
   let untrack: (() => void) | undefined;
+  let stopWatch: (() => void) | undefined;
   try {
     // **先试复用**（同 run 同方向重跑 / 同 run 同发现复核；判据在 domain/reuse.ts）：
     // 命中就投一条带 delta 的追问、读它写出来的结果文件；任何一步不成立都回落新起一个。
@@ -96,98 +127,221 @@ export async function runOne(deps: DispatchDeps, task: Task, provider: string): 
       const reused = await runViaReuse(deps, task, reuseKey);
       if (reused) {
         await edit(deps, task.id, (run, live) => {
-          void run;
           live.childId = reused.childId;
           const absorbed = live.checkOf ? absorbCheckResult(run, live, reused.structured) : absorbChildResult(run, live, reused.structured);
           settleTask(run, live, { state: 'ok', ...absorbed });
+          if (deps.autoRunCases && absorbed.findingIds.length) {
+            void deps.autoRunCases(run.id, absorbed.findingIds).catch((err) => {
+              (deps.logWarn ?? deps.log)?.('自动执行探针用例失败（回收本身已完成）', { taskId: live.id, error: err instanceof Error ? err.message : String(err) });
+            });
+          }
           pushEvent(run, 'note', `任务「${live.label}」复用了上次的子代理（缓存命中；结果来自 ${reused.draftPath.split('/').slice(-1)[0]}）`);
         });
         return;
       }
     }
     // 走复用这条路时，新起也要起成**常驻可续话**的（否则下一次没东西可复用）。
-    const resident = deps.reuse?.enabled && reuseKey ? await deps.reuse.startResident?.({ provider, label: taskDisplayName(deps.run, task), text: task.prompt, parent: deps.parent, signal: deps.signal }) : undefined;
-    if (resident) {
-      await edit(deps, task.id, (_run, live) => void (live.childId = resident.childId));
-      if (reuseKey) deps.reuse?.keep(reuseKey.key, resident.childId, deps.parent);
-      // 常驻孩子没有 result 句柄：它的结论同样从结果文件里取（正文里已写清写到哪）。
+    // 结果文件路径直接拼进首轮提示词里，避免起完再追发一整份重复 prompt（2× token）。
+    if (deps.reuse?.enabled && reuseKey && deps.reuse.startResident) {
       const draftPath = turnDraftPath(deps.run.id, `first-${task.label.slice(0, 24).replace(/[^\w\u4e00-\u9fff-]/g, '_')}-${Date.now().toString(36)}`);
       const since = Date.now();
-      await deps.reuse?.followup(resident.childId, `${task.prompt}\n\n## 交回方式（这一版走常驻子代理）\n把最终 JSON **写到这个文件**：\`${draftPath}\`。**不要用 send_message 向父会话回话。**`);
-      const draft = await deps.reuse?.awaitDraft(draftPath, since, 8 * 60 * 1000);
-      const parsed = draft?.trim() ? salvageStructured(draft, task.checkOf ? 'check' : 'probe') ?? safeJson(draft) : undefined;
+      const firstPrompt = `${task.prompt}\n\n## 交回方式（这一版走常驻子代理）\n把最终 JSON **写到这个文件**：\`${draftPath}\`。**不要用 send_message 向父会话回话。**`;
+      const resident = await deps.reuse.startResident({ provider, label: taskDisplayName(deps.run, task), text: firstPrompt, parent: deps.parent, signal: deps.signal });
+      if (resident) {
+        const residentTimeoutMs = deps.probeTimeoutMs && deps.probeTimeoutMs > 0 ? deps.probeTimeoutMs : DEFAULT_PROBE_TIMEOUT_MS;
+        await edit(deps, task.id, (_run, live) => void (live.childId = resident.childId));
+        const draft = await deps.reuse.awaitDraft(draftPath, since, residentTimeoutMs, deps.run);
+        const parsed = draft?.trim() ? parseContractFile(draft, task.checkOf ? 'check' : 'probe') : undefined;
+        if (parsed !== undefined) {
+          deps.reuse.keep(reuseKey.key, resident.childId, deps.parent);
+        } else {
+          await deps.reuse.drain?.(resident.childId, deps.parent);
+        }
+        await edit(deps, task.id, (run, live) => {
+          const absorbed = parsed !== undefined ? (live.checkOf ? absorbCheckResult(run, live, parsed) : absorbChildResult(run, live, parsed)) : { findingIds: [] };
+          settleTask(run, live, {
+            state: parsed !== undefined ? 'ok' : deps.signal.aborted ? 'aborted' : 'failed',
+            ...absorbed,
+            ...(parsed !== undefined ? {} : { error: deps.signal.aborted ? '任务已中止' : `常驻子代理没有按约定写出合法契约结果文件（${Math.round(residentTimeoutMs / 1000)} 秒内）` }),
+          });
+          if (parsed !== undefined && deps.autoRunCases && absorbed.findingIds.length) {
+            void deps.autoRunCases(run.id, absorbed.findingIds).catch((err) => {
+              (deps.logWarn ?? deps.log)?.('自动执行探针用例失败（回收本身已完成）', { taskId: live.id, error: err instanceof Error ? err.message : String(err) });
+            });
+          }
+        });
+        return;
+      }
+    }
+    const timeoutMs = deps.probeTimeoutMs && deps.probeTimeoutMs > 0 ? deps.probeTimeoutMs : DEFAULT_PROBE_TIMEOUT_MS;
+    const rawIdleMs = deps.probeIdleTimeoutMs && deps.probeIdleTimeoutMs > 0 ? deps.probeIdleTimeoutMs : DEFAULT_PROBE_IDLE_TIMEOUT_MS;
+    const idleTimeoutMs = Math.min(rawIdleMs, timeoutMs);
+    const retryBaseMs = deps.transientRetryDelayMs !== undefined && deps.transientRetryDelayMs >= 0 ? deps.transientRetryDelayMs : DEFAULT_TRANSIENT_RETRY_DELAY_MS;
+
+    for (let attempt = 0; ; attempt += 1) {
+      // 复核任务走封闭契约（没有 findings 字段）；探针走发现契约。
+      child = await subagents.start(provider, {
+        // 名字由 domain 的判据给（`未命名的一次测试` 这类占位符不进名字，见 domain/task-name.ts）。
+        label: taskDisplayName(deps.run, task),
+        prompt: [{ type: 'text', text: task.prompt }],
+        parent: deps.parent,
+        signal: deps.signal,
+        outputSchema: task.checkOf ? CHECK_OUTPUT_SCHEMA : CHILD_OUTPUT_SCHEMA,
+      });
+      // 立刻挂上活动与错误观察（抢在异步写盘之前，避免 500ms 内瞬态失败漏掉 `turn/end` 错误原因）。
+      let activityEvents = 0;
+      let childError: ChildSessionError | undefined;
+      let onBeat: (() => void) | undefined;
+      if (child.watchActivity) {
+        try {
+          stopWatch = child.watchActivity(
+            () => { activityEvents += 1; onBeat?.(); },
+            (err) => { childError = err; },
+          );
+        } catch (error) {
+          (deps.logWarn ?? deps.log)?.('挂接子会话活动观测失败，退回总时长超时保护', {
+            taskId: task.id,
+            childId: String(child.id),
+            attempt,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+      const childId = String(child.id);
+      await edit(deps, task.id, (_run, live) => void (live.childId = childId));
+      // 登记到"停止"开关上：用户点停止时要能把这个子代理**显式关掉**（不只是取消信号）。
+      untrack = deps.trackChild?.(child);
+
+      // 双层超时保护：活跃探针按总上限（默认 30 分钟）保底，真正无响应/桥接卡死按空闲上限（默认 10 分钟）早杀。
+      const settledResult = await raceTimeout(child.result, {
+        totalMs: timeoutMs,
+        idleMs: idleTimeoutMs,
+        hasWatcher: Boolean(stopWatch),
+        bindBeat: (fn) => { onBeat = fn; },
+        getActivityCount: () => activityEvents,
+      });
+      if (settledResult.timedOut) {
+        // 超时前先抢救盘上已落盘的合法交付文件（探针可能已写完校验过，仅差最后一步收尾）。
+        const salvagedDelivered = await collectDelivered(deps, task, undefined);
+        if (salvagedDelivered && 'delivered' in salvagedDelivered) {
+          const delivered = salvagedDelivered.delivered;
+          await edit(deps, task.id, (run, live) => {
+            const absorbed = live.checkOf ? absorbCheckResult(run, live, delivered.payload) : absorbChildResult(run, live, delivered.payload);
+            settleTask(run, live, { state: 'ok', ...absorbed });
+            if (deps.autoRunCases && absorbed.findingIds.length) {
+              void deps.autoRunCases(run.id, absorbed.findingIds).catch((err) => {
+                (deps.logWarn ?? deps.log)?.('自动执行探针用例失败（回收本身已完成）', { taskId: live.id, error: err instanceof Error ? err.message : String(err) });
+              });
+            }
+            const why = settledResult.reason === 'idle'
+              ? `连续 ${Math.round(idleTimeoutMs / 1000)} 秒无新事件`
+              : `达到 ${Math.round(timeoutMs / 1000)} 秒总上限`;
+            pushEvent(run, 'note', `任务「${live.label}」执行超时（${why}），但交付文件已落盘：已从 ${delivered.path} 抢救回收结果`, { task: live.id });
+          });
+          return;
+        }
+        const errorMsg = settledResult.reason === 'idle'
+          ? `探针无响应超时（连续 ${Math.round(idleTimeoutMs / 1000)} 秒无新会话事件，累计观察到 ${settledResult.activityEvents} 次事件，已自动终止并释放子代理 ${childId}）。可在面板或 tester_dispatch 中单独重跑该方向。`
+          : `探针执行超时（超过 ${Math.round(timeoutMs / 1000)} 秒总上限仍未交回${settledResult.activityEvents > 0 ? `，期间观察到 ${settledResult.activityEvents} 次会话事件，说明仍在推进而非卡死` : ''}，已自动终止并释放子代理 ${childId}）。可收窄范围、在设置中开启「探针思考档位封顶」或在 .pro-tester/config.json 调大 probeTimeoutMs 后重跑。`;
+        await edit(deps, task.id, (run, live) => settleTask(run, live, { state: 'failed', error: errorMsg }));
+        return;
+      }
+      const result = settledResult.value;
+      const text = extractText(result.output);
+      // **交付优先级：文件 → 结构化回传 → 文本捞回**（判据与理由在 `dispatch/delivery.ts`）。
+      const collected = await collectDelivered(deps, task, declaredResultFile(result.structured));
+      const delivered = collected && 'delivered' in collected ? collected.delivered : undefined;
+      const deliveredFailure = collected && 'failure' in collected ? collected.failure : undefined;
+      const structured = delivered?.payload ?? result.structured;
+      const salvaged = structured === undefined ? salvageStructured(text, task.checkOf ? 'check' : 'probe') : undefined;
+      const recovered = structured ?? salvaged;
+
+      // 重启后桥接座席刚上线前的瞬态离线（如 MESH_SEAT_OFFLINE）：退避重跑，避免 1 秒内连挂整批探针。
+      if (recovered === undefined && !deps.signal.aborted && result.stopReason === 'error' && isTransientChildError(childError) && attempt < MAX_TRANSIENT_RETRIES) {
+        const prev = child;
+        child = undefined;
+        stopWatch?.();
+        stopWatch = undefined;
+        untrack?.();
+        untrack = undefined;
+        try {
+          await prev.dispose();
+        } catch (error) {
+          (deps.logWarn ?? deps.log)?.('瞬态重试前释放旧子代理失败（继续重试）', {
+            taskId: task.id,
+            childId: String(prev.id),
+            attempt,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+        const delayMs = retryBaseMs * (attempt + 1);
+        await edit(deps, task.id, (run, live) =>
+          pushEvent(run, 'note', `任务「${live.label}」遇到瞬态通道异常（${childError!.message}），${Math.max(1, Math.round(delayMs / 1000))} 秒后自动重试（第 ${attempt + 1}/${MAX_TRANSIENT_RETRIES} 次）`, {
+            task: live.id,
+            ...(childError?.code ? { code: childError.code } : {}),
+          }),
+        );
+        await sleepAbortable(delayMs, deps.signal);
+        if (deps.signal.aborted) {
+          await edit(deps, task.id, (run, live) => settleTask(run, live, { state: 'aborted', error: '任务已中止' }));
+          return;
+        }
+        continue;
+      }
+
       await edit(deps, task.id, (run, live) => {
-        const absorbed = parsed ? (live.checkOf ? absorbCheckResult(run, live, parsed) : absorbChildResult(run, live, parsed)) : { findingIds: [] };
-        settleTask(run, live, { state: parsed ? 'ok' : 'failed', ...absorbed, ...(parsed ? {} : { error: '常驻子代理没有按约定写出结果文件（8 分钟内）' }) });
+        if (recovered !== undefined) {
+          const absorbed = live.checkOf ? absorbCheckResult(run, live, recovered) : absorbChildResult(run, live, recovered);
+          settleTask(run, live, { state: 'ok', ...absorbed });
+          if (deps.autoRunCases && absorbed.findingIds.length) {
+            void deps.autoRunCases(run.id, absorbed.findingIds).catch((err) => {
+              (deps.logWarn ?? deps.log)?.('自动执行探针用例失败（回收本身已完成）', { taskId: live.id, error: err instanceof Error ? err.message : String(err) });
+            });
+          }
+          if (delivered) {
+            pushEvent(run, 'note', deliveredNote(live.label, delivered), { task: live.id });
+          } else if (salvaged) {
+            pushEvent(run, 'note', `任务「${live.label}」的契约 JSON 是从它的文本输出里捞回来的（驱动没按契约交回：stopReason=${result.stopReason ?? 'unknown'}）——按捞到的结果回收，结论照旧由证据推。`, {
+              task: live.id,
+            });
+          }
+          return;
+        }
+        // 用户点击停止 / 父中止：DSH 正常 resolve 为 stopReason=aborted，应如实记为 aborted 而非 failed。
+        if (deps.signal.aborted || result.stopReason === 'aborted') {
+          settleTask(run, live, { state: 'aborted', error: '任务已中止' });
+          return;
+        }
+        // 捕获到子会话底层错误（如座席离线、额度不足、请求拒收）：直接亮出真因，不再误导成"没按契约交回"。
+        if (childError) {
+          settleTask(run, live, {
+            state: 'failed',
+            error: `子代理执行出错：${childError.message}${childError.code ? `（${childError.code}）` : ''}${attempt > 0 ? `（自动重试 ${attempt} 次后仍失败）` : ''}（子会话 ${childId}）。`,
+            ...(text ? { summary: text.slice(0, 400) } : {}),
+          });
+          return;
+        }
+        // 真的没有可回收的契约：把它的自由文本留成一句摘要，状态记 `failed`。
+        settleTask(run, live, {
+          state: 'failed',
+          error: [
+            result.diagnostic ?? `探针没有按契约回结构化结果（stopReason=${result.stopReason ?? 'unknown'}），它的文本里也没有可回收的契约 JSON。`,
+            deliveredFailure ? `交付文件也没读到：${deliveredFailure}` : '',
+            `它未必"没跑起来"——去子会话 ${childId} 看它最后做了什么。`,
+            text ? `它最后说的是：「${text.slice(-400)}」` : '（它没有留下任何文本输出。）',
+          ].join(''),
+          ...(text ? { summary: text.slice(0, 400) } : {}),
+        });
       });
       return;
     }
-    // 复核任务走封闭契约（没有 findings 字段）；探针走发现契约。
-    child = await subagents.start(provider, {
-      // 名字由 domain 的判据给（`未命名的一次测试` 这类占位符不进名字，见 domain/task-name.ts）。
-      label: taskDisplayName(deps.run, task),
-      prompt: [{ type: 'text', text: task.prompt }],
-      parent: deps.parent,
-      signal: deps.signal,
-      outputSchema: task.checkOf ? CHECK_OUTPUT_SCHEMA : CHILD_OUTPUT_SCHEMA,
-    });
-    // 子代理会话 id 记在任务上：它挂了的时候，"去看它自己的日志"要指得出来（模型/桥接拒绝、
-    // 额度不足这类原因只写在它那边）。
-    const childId = String(child.id);
-    await edit(deps, task.id, (_run, live) => void (live.childId = childId));
-    // 登记到"停止"开关上：用户点停止时要能把这个子代理**显式关掉**（不只是取消信号）。
-    untrack = deps.trackChild?.(child);
-
-    const result = await child.result;
-    const text = extractText(result.output);
-    // **交付优先级：文件 → 结构化回传 → 文本捞回**（判据与理由在 `dispatch/delivery.ts`）。
-    const collected = await collectDelivered(deps, task, declaredResultFile(result.structured));
-    const delivered = collected && 'delivered' in collected ? collected.delivered : undefined;
-    const deliveredFailure = collected && 'failure' in collected ? collected.failure : undefined;
-    const structured = delivered?.payload ?? result.structured;
-    // 驱动没给结构化结果时，从它的**文本**里把契约捞回来：跑了六分钟的探针不该因为结算方式不同
-    // 就被记成"没回契约、0 条发现"（真事故：契约 JSON 明明就在它的输出里）。
-    // 顺序就是优先级：**文件 → 参数 → 文本**，前一条没有才轮到下一条。
-    const salvaged = structured === undefined ? salvageStructured(text, task.checkOf ? 'check' : 'probe') : undefined;
-    const recovered = structured ?? salvaged;
-    await edit(deps, task.id, (run, live) => {
-      if (recovered !== undefined) {
-        const absorbed = live.checkOf ? absorbCheckResult(run, live, recovered) : absorbChildResult(run, live, recovered);
-        settleTask(run, live, { state: 'ok', ...absorbed });
-        // 探针产出的用例**自动进治理清单**（探测只用/新增，整合与淘汰归治理）——见 host/finding-cases.ts。
-        // 这一步失败不影响这次回收的结论（回收已经成功），只如实留一行。
-        if (deps.registerCases && absorbed.findingIds.length) {
-          void deps.registerCases(run, absorbed.findingIds).then((report) => {
-            if (report.errors.length) (deps.logWarn ?? deps.log)?.('探针用例没能进治理清单（回收本身已完成）', { taskId: live.id, errors: report.errors });
-          });
-        }
-        if (delivered) {
-          pushEvent(run, 'note', deliveredNote(live.label, delivered), { task: live.id });
-        } else if (salvaged) {
-          pushEvent(run, 'note', `任务「${live.label}」的契约 JSON 是从它的文本输出里捞回来的（驱动没按契约交回：stopReason=${result.stopReason ?? 'unknown'}）——按捞到的结果回收，结论照旧由证据推。`, {
-            task: live.id,
-          });
-        }
-        return;
-      }
-      // 真的没有可回收的契约：把它的自由文本留成一句摘要，状态记 `failed`。
-      settleTask(run, live, {
-        state: 'failed',
-        error: [
-          result.diagnostic ?? `探针没有按契约回结构化结果（stopReason=${result.stopReason ?? 'unknown'}），它的文本里也没有可回收的契约 JSON。`,
-          deliveredFailure ? `交付文件也没读到：${deliveredFailure}` : '',
-          `它未必"没跑起来"——去子会话 ${childId} 看它最后做了什么。`,
-          text ? `它最后说的是：「${text.slice(-400)}」` : '（它没有留下任何文本输出。）',
-        ].join(''),
-        ...(text ? { summary: text.slice(0, 400) } : {}),
-      });
-    });
   } catch (error) {
     await edit(deps, task.id, (_run, live) =>
       settleTask(_run, live, { state: deps.signal.aborted ? 'aborted' : 'failed', error: error instanceof Error ? error.message : String(error) }),
     );
   } finally {
     try {
+      stopWatch?.();
       untrack?.();
       await child?.dispose();
     } catch (error) {
@@ -229,12 +383,53 @@ function copyTaskState(target: Task, from: Task): void {
   if (from.childId !== undefined) target.childId = from.childId;
 }
 
-/** 常驻孩子那条路读的是结果文件本身：纯 JSON 就用它，否则交给 `salvageStructured`（与探针同一套判据）。 */
-function safeJson(text: string): unknown {
+type TimeoutOutcome<T> =
+  | { timedOut: false; value: T }
+  | { timedOut: true; reason: 'idle' | 'total'; activityEvents: number };
+
+async function raceTimeout<T>(
+  promise: Promise<T>,
+  opts: { totalMs: number; idleMs: number; hasWatcher: boolean; bindBeat: (fn: (() => void) | undefined) => void; getActivityCount: () => number },
+): Promise<TimeoutOutcome<T>> {
+  let totalTimer: ReturnType<typeof setTimeout> | undefined;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  let done = false;
+  const cleanup = (): void => {
+    done = true;
+    opts.bindBeat(undefined);
+    if (totalTimer !== undefined) clearTimeout(totalTimer);
+    if (idleTimer !== undefined) clearTimeout(idleTimer);
+  };
   try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    return undefined;
+    return await new Promise<TimeoutOutcome<T>>((resolve, reject) => {
+      const finish = (outcome: TimeoutOutcome<T>): void => {
+        if (done) return;
+        cleanup();
+        resolve(outcome);
+      };
+      totalTimer = setTimeout(() => finish({ timedOut: true, reason: 'total', activityEvents: opts.getActivityCount() }), opts.totalMs);
+      totalTimer.unref?.();
+      if (opts.hasWatcher && opts.idleMs < opts.totalMs) {
+        const armIdle = (): void => {
+          if (done) return;
+          if (idleTimer !== undefined) clearTimeout(idleTimer);
+          idleTimer = setTimeout(() => finish({ timedOut: true, reason: 'idle', activityEvents: opts.getActivityCount() }), opts.idleMs);
+          idleTimer.unref?.();
+        };
+        opts.bindBeat(armIdle);
+        armIdle();
+      }
+      promise.then(
+        (value) => finish({ timedOut: false, value }),
+        (error) => {
+          if (done) return;
+          cleanup();
+          reject(error);
+        },
+      );
+    });
+  } finally {
+    cleanup();
   }
 }
 

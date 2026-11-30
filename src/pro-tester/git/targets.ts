@@ -19,7 +19,7 @@ import { realpathSync } from 'node:fs';
 import { resolve, relative } from 'node:path';
 import { gitRead, message, mapPool, GIT_CONCURRENCY } from './exec.js';
 import { baseBranchOf, scanRepos } from './scan.js';
-import { parseSelections, problemTarget } from './selections.js';
+import { isSafeGitRef, parseSelections, problemTarget } from './selections.js';
 import { lines, statusPath, type ScanResult } from './parse.js';
 import { isDirectory, listAllFilesUnder } from '../analysis/fs.js';
 import { isArtifactPath } from '../domain/skip-dirs.js';
@@ -70,14 +70,23 @@ async function expandDirs(root: string, paths: string[]): Promise<string[]> {
   return out;
 }
 
+const SHA_RE = /^[0-9a-f]{40,64}$/i;
+
+async function resolveCommitSha(root: string, ref: string): Promise<string> {
+  if (!isSafeGitRef(ref)) throw new Error(`不合法的 git 引用（禁止以 - 开头、空白或 ..）：${ref}`);
+  const sha = (await gitRead(root, ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`])).trim();
+  if (!SHA_RE.test(sha)) throw new Error(`git rev-parse 未返回有效提交哈希：${sha || '(空)'}`);
+  return sha;
+}
+
 async function filesOfCommit(root: string, sha: string): Promise<string[]> {
   // `--root` 让首个提交也能列出文件（否则 `show --name-only` 对根提交是空的）。
-  const out = await gitRead(root, ['show', '--name-only', '--format=', '--root', sha]);
+  const out = await gitRead(root, ['show', '--name-only', '--format=', '--root', '--end-of-options', sha]);
   return lines(out).filter((path) => !isArtifactPath(path)).slice(0, MAX_FILES);
 }
 
 async function commitsOfRange(root: string, range: string): Promise<{ sha: string; subject: string }[]> {
-  const out = await gitRead(root, ['log', `--max-count=${MAX_COMMITS}`, '--format=%H%x09%s', range]);
+  const out = await gitRead(root, ['log', `--max-count=${MAX_COMMITS}`, '--format=%H%x09%s', '--end-of-options', range]);
   return lines(out).map((line) => {
     const [sha = '', subject = ''] = line.split('\t');
     return { sha, subject };
@@ -111,8 +120,8 @@ export async function expandTarget(selection: TargetSelection, scan: ScanResult)
     }
     if (selection.kind === 'commit') {
       const ref = selection.ref ?? 'HEAD';
-      const sha = (await gitRead(root, ['rev-parse', ref])).trim();
-      const subject = (await gitRead(root, ['log', '-1', '--format=%s', sha])).trim();
+      const sha = await resolveCommitSha(root, ref);
+      const subject = (await gitRead(root, ['log', '-1', '--format=%s', '--end-of-options', sha])).trim();
       base.ref = sha;
       base.commits = [{ sha, subject }];
       base.files = await filesOfCommit(root, sha);
@@ -121,6 +130,7 @@ export async function expandTarget(selection: TargetSelection, scan: ScanResult)
     }
     // 分支：相对基线。
     const ref = selection.ref ?? repo?.branch ?? 'HEAD';
+    if (!isSafeGitRef(ref)) throw new Error(`不合法的分支引用（禁止以 - 开头、空白或 ..）：${ref}`);
     base.ref = ref;
     // 基线**只认真正的基线分支**（main/master/develop/trunk）。这里曾经退到 `repo.commits.at(-1)`——
     // 那是"列表窗口里最老的那条"，而窗口被 `maxCommits` 这样的展示参数截断：同一个选择会随
@@ -129,7 +139,7 @@ export async function expandTarget(selection: TargetSelection, scan: ScanResult)
     if (!baseBranch || baseBranch === ref) {
       // 没有基线（或就在基线上）：退化成"这条分支最近一次提交"，并在 label 里**说清为什么**——
       // 不知道基线就说不知道，别拿一个看着像基线的提交去凑范围。
-      const sha = (await gitRead(root, ['rev-parse', ref])).trim();
+      const sha = await resolveCommitSha(root, ref);
       base.base = baseBranch ?? undefined;
       const single = await singleCommitRange(root, sha, ref);
       base.commits = single.commits;
@@ -138,9 +148,10 @@ export async function expandTarget(selection: TargetSelection, scan: ScanResult)
       base.label = single.label(baseBranch);
       return base;
     }
+    if (!isSafeGitRef(baseBranch)) throw new Error(`不合法的基线分支名：${baseBranch}`);
     base.base = baseBranch;
     base.commits = await commitsOfRange(root, `${baseBranch}..${ref}`);
-    const out = await gitRead(root, ['diff', '--name-only', `${baseBranch}...${ref}`]);
+    const out = await gitRead(root, ['diff', '--name-only', '--end-of-options', `${baseBranch}...${ref}`]);
     base.files = lines(out).filter((path) => !isArtifactPath(path)).slice(0, MAX_FILES);
     base.label = `分支 ${ref} 相对 ${baseBranch}（${base.commits.length} 个提交 / ${base.files.length} 个文件）`;
     return base;
@@ -216,7 +227,7 @@ async function singleCommitRange(root: string, sha: string, ref: string): Promis
   }
   if (rootCommit && !filesError) {
     // 根提交：不假装"相对父提交"，而是明说"这就是仓库的第一个提交，按它自己算"。
-    const subject = (await gitRead(root, ['log', '-1', '--format=%s', sha]).catch(() => '')).trim();
+    const subject = (await gitRead(root, ['log', '-1', '--format=%s', '--end-of-options', sha]).catch(() => '')).trim();
     return {
       commits: [{ sha, subject }],
       files,

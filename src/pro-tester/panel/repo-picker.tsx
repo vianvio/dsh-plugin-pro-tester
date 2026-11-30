@@ -8,7 +8,7 @@
  * 全铺开会把下方的「开始执行」顶到看不见的地方——而那个按钮才是这一栏的目的。展开/收起按仓库各记各的。
  */
 import { useState, type ReactNode } from 'react';
-import { card, secondaryButton } from './parts.js';
+import { secondaryButton } from './parts.js';
 import { COLORS } from './theme.js';
 import { selectionKey, type RepoScan, type Selection } from './types.js';
 
@@ -39,18 +39,18 @@ export interface RepoPickerProps {
 
 /** 一行勾选：标签 + 一行副标题（数字与状态都写在这里）。 */
 const row = (key: string, label: string, sub: string, checked: boolean, onToggleRow: () => void) => (
-  <label key={key} style={{ display: 'flex', gap: 6, alignItems: 'flex-start', padding: '3px 0', cursor: 'pointer' }}>
+  <label key={key} className="pt-selection-row">
     <input type="checkbox" checked={checked} onChange={onToggleRow} style={{ marginTop: 3 }} />
-    <span style={{ fontSize: 12, lineHeight: 1.5 }}>
+    <span >
       {label}
-      <span style={{ color: COLORS.muted, fontSize: 11 }}> {sub}</span>
+      <small>{sub}</small>
     </span>
   </label>
 );
 
 const group = (title: string, children: ReactNode) => (
-  <div style={{ marginTop: 6 }}>
-    <div style={{ fontSize: 11, color: COLORS.muted, letterSpacing: 0.3 }}>{title}</div>
+  <div className="pt-repo-group">
+    <div className="pt-repo-group-title">{title}</div>
     {children}
   </div>
 );
@@ -63,7 +63,7 @@ export function RepoPicker(props: RepoPickerProps) {
   const toggleExpanded = (root: string) => setExpanded((current) => (current.includes(root) ? current.filter((item) => item !== root) : [...current, root]));
 
   return (
-    <div style={{ flex: 1, minHeight: 0, overflow: 'auto', marginTop: 8, paddingRight: 2 }}>
+    <div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         <span style={{ color: COLORS.muted, fontSize: 11 }}>
           {loadingRepos ? '正在读提交记录…' : repos ? `${repos.length} 个仓库${repos.some((repo) => repo.uncommitted) ? '，有未提交改动' : ''}` : '还没读'}
@@ -74,22 +74,22 @@ export function RepoPicker(props: RepoPickerProps) {
             清空选择（{selections.length}）
           </button>
         )}
-        <button type="button" onClick={onLoadRepos} style={secondaryButton}>
+        <button type="button" onClick={onLoadRepos} disabled={loadingRepos} style={secondaryButton}>
           重新读
         </button>
       </div>
       {reposError && <div style={{ marginTop: 6, color: COLORS.bad, fontSize: 11 }}>{reposError}</div>}
       {/* 空结果必须给出**宿主那句诊断**（看的是哪个目录、为什么空）：只说"没找到仓库"会把"看错目录"说成"这里没有"。 */}
       {repos?.length === 0 && (
-        <div style={{ marginTop: 8, color: COLORS.muted, fontSize: 11, lineHeight: 1.6 }}>
+        <div className="pt-empty" style={{ marginTop: 16 }}>
           {reposNote || '这个工作区里没找到 git 仓库。可以改用「按描述」。'}
         </div>
       )}
       {repos?.map((repo) => (
-        <div key={repo.root} style={card}>
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
+        <div key={repo.root} className="pt-repo">
+          <div className="pt-repo-head">
             <strong style={{ fontSize: 12 }}>{repo.name}</strong>
-            <span style={{ color: COLORS.muted, fontSize: 11 }}>{repo.branch ? `当前 ${repo.branch}` : 'detached HEAD'}</span>
+            <span className="pt-repo-branch">{repo.branch ? `当前 ${repo.branch}` : 'detached HEAD'}</span>
           </div>
           {repo.error && <div style={{ color: COLORS.warn, fontSize: 11, marginTop: 4 }}>{repo.error}</div>}
 

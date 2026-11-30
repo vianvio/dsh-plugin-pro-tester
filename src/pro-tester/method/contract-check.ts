@@ -64,12 +64,11 @@ export function contractCheckRecipe(input: ContractCheckInput): string {
     `node "${input.validator}" "${input.resultPath}" --schema "${input.schema}"`,
     '```',
     '',
-    '- **退出码 0**（打印 `OK`）：通过 → 再去调 `structured_output`，把**这份文件的内容**交回；',
+    '- **退出码 0**（打印 `OK`）：通过 → 再调一次 `structured_output` 触发交付（参数按上面「结果交回」填 `resultFile` 与最小必填占位即可，**不要**把完整正文再抄进工具参数）；',
     '- **退出码 1**：**你的结果**有问题——它会逐条列出 JSON 路径（例如 `result.findings[0].cause 是必填的`），',
     '  或者直接告诉你"不是合法 JSON"（多半是字符串里有没转义的双引号）并指出位置。**改文件 → 再跑 → 直到 0**；',
     '- **退出码 2**：用法或 schema 的问题（路径写错、少了参数）——那不是你的结果错，按提示改命令重跑。',
     '',
-    `**这个文件只是给你自己校的草稿**：交回那条路不变（一次 \`structured_output\`），宿主不读它。`,
-    '校过再交回；交回之后就别再改这个文件了。',
+    '**这份文件就是权威交付物**：宿主会直接读取它；校过再调 `structured_output`，交回之后就别再改这个文件了。',
   ].join('\n');
 }

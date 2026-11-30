@@ -139,3 +139,26 @@ test('复核成「场景已变」的条目照样进「开始修复」（它从�
   assert.match(html.match(/<button[^>]*>校验完成情况<\/button>/)![0], /disabled/, '这批已经不复核了：两颗主按钮的目标从今天起不一样');
   assert.match(render(run, { initialHelp: true }), /「场景已变」的那几条会连/, '说明里写清它带着"场景如何改变"的说明与当时的命令一起投');
 });
+
+test('需人工确认卡片：直接呈现待确认说明与「确认要修 / 已解决 / 不修」操作项（无需先展开），已决卡片展开可「重新打开」', () => {
+  const run = EMPTY_RUN('run_manual', '人工确认', { paths: ['src'], mode: 'describe', targets: [] });
+  const { finding } = recordFinding(run, { title: '4 条核心场景待拍板', kind: 'test-gap', severity: 'major', area: 'governance', cause: 'governance.json:3', source: 'probe' });
+  run.checklist = { results: { [finding.id]: { status: 'manual', at: 10, note: '请拍板是否纳入 4 条候选场景' } } };
+
+  const collapsed = render(run);
+  assert.match(collapsed, /待人工确认/);
+  assert.match(collapsed, /请拍板是否纳入 4 条候选场景/);
+  assert.match(collapsed, /aria-label="人工确认补充说明"/);
+  assert.match(collapsed, />确认要修<\/button>/);
+  assert.match(collapsed, />已解决<\/button>/);
+  assert.match(collapsed, />不修<\/button>/);
+
+  const expanded = render(run, { openFinding: finding.id });
+  assert.equal((expanded.match(/请拍板是否纳入 4 条候选场景/g) ?? []).length, 1, '待人工确认说明已在醒目操作区展示，展开后不重复打印第二遍');
+
+  run.checklist = { results: { [finding.id]: { status: 'wontfix', at: 11, note: '人工确认：决定不修' } } };
+  const wontfixExpanded = render(run, { openFinding: finding.id });
+  assert.doesNotMatch(wontfixExpanded, />确认要修<\/button>/);
+  assert.match(wontfixExpanded, />重新打开<\/button>/, '已标不修的卡片展开后可重新打开放回待检查');
+  assert.match(render(run, { initialHelp: true }), /确认要修 \/ 已解决 \/ 不修/);
+});

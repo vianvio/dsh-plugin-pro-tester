@@ -27,7 +27,7 @@ export const slimRun = (run: Run): Run => ({ ...run, tasks: run.tasks.map(slimTa
  * `reportPath` / `reportWrittenAt` 在里面：出报告时会新出现或变一次，读盘重放要能把它们带回来
  * （否则面板与 `tester_status` 只知道"出过报告"，不知道报告在哪、也不知道它是哪一刻写出来的）。
  */
-const SCALAR_KEYS = ['id', 'title', 'scope', 'phase', 'createdAt', 'updatedAt', 'reportAt', 'reportPath', 'reportWrittenAt'] as const;
+const SCALAR_KEYS = ['id', 'sessionId', 'title', 'scope', 'phase', 'createdAt', 'updatedAt', 'reportAt', 'reportPath', 'reportWrittenAt'] as const;
 
 type KeyedPatch<T> = { put?: T[]; del?: string[] };
 

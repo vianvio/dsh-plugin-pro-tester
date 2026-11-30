@@ -14,7 +14,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { COLORS } from './theme.js';
 
 /** 弹窗正文的颜色：比 `COLORS.muted` 亮一档（说明是要读的，不是背景注解）。 */
-const DIALOG_TEXT = '#cfd5dc';
+const DIALOG_TEXT = COLORS.color;
 
 export function HelpTip({ children, defaultOpen = false, title = '说明' }: { children: ReactNode; defaultOpen?: boolean; title?: string }) {
   const [open, setOpen] = useState(defaultOpen);
@@ -61,7 +61,7 @@ export function HelpTip({ children, defaultOpen = false, title = '说明' }: { c
         // 遮罩铺满整个视口：面板挂在 dock 的层叠上下文里，`fixed` 就能盖住整屏——侧栏的 overflow 裁不掉它。
         <div
           onMouseDown={() => setOpen(false)}
-          style={{ position: 'fixed', inset: 0, zIndex: 9999, background: '#000000a6', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}
+          style={{ position: 'fixed', inset: 0, zIndex: 9999, background: COLORS.mask, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}
         >
           <div
             role="dialog"
@@ -72,11 +72,11 @@ export function HelpTip({ children, defaultOpen = false, title = '说明' }: { c
               width: 'min(700px, 100%)',
               maxHeight: '82vh',
               overflow: 'auto',
-              background: '#20262e',
-              border: '1px solid #ffffff38',
+              background: COLORS.elevated,
+              border: `1px solid ${COLORS.border}`,
               borderRadius: 10,
               padding: '12px 16px 14px',
-              boxShadow: '0 24px 60px #000000cc',
+              boxShadow: `0 24px 60px ${COLORS.shadow}`,
               textAlign: 'left',
               fontSize: 12,
               lineHeight: 1.85,

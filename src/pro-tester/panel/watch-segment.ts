@@ -15,6 +15,9 @@
  */
 import { STOP_REASON_LABEL, type FixLoopStopReason } from '../domain/fix-loop.js';
 
+/** 修复进度轮询间隔（ms）：状态条段与兜底芯片共用同一份常量。 */
+export const WATCH_POLL_MS = 5000;
+
 /** 与宿主 `domain/fix-watch.ts` 的 `FixWatchSummary` 同形（客户端不 import 宿主代码）。 */
 export interface WatchSummary {
   state: 'watching' | 'finished' | 'stopped';
@@ -65,7 +68,7 @@ export function segmentOf(summary: WatchSummary | null, broken = '', seenFix = f
   if (summary.state === 'finished') {
     return { id: 'pro-tester-fix', order: 30, align: 'start', label: '修复完成', status: '', tone: 'pass', dot: true };
   }
-  const why = summary.stopReason ? STOP_REASON_LABEL[summary.stopReason] : (summary.note ?? '');
+  const why = (summary.stopReason && STOP_REASON_LABEL[summary.stopReason]) ?? summary.note ?? '';
   return { id: 'pro-tester-fix', order: 30, align: 'start', label: '修复已停', status: why, tone: 'idle', dot: true };
 }
 

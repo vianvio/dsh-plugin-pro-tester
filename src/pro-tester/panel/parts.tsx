@@ -5,14 +5,14 @@
  * 各占一个文件。
  */
 import { useState, type ReactNode } from 'react';
-import { COLORS } from './theme.js';
+import { COLORS, tint } from './theme.js';
 import { ABBREVIATED_COMMAND_NOTE, isAbbreviatedCommand } from '../domain/temp-files.js';
 import type { Run } from './types.js';
 
 export const chip = (label: ReactNode, color: string, title?: string) => (
   <span
     title={title}
-    style={{ display: 'inline-block', padding: '1px 6px', marginRight: 4, borderRadius: 999, border: `1px solid ${color}66`, color, fontSize: 11, lineHeight: '16px' }}
+    style={{ display: 'inline-block', padding: '1px 6px', marginRight: 2, borderRadius: 4, border: `1px solid ${tint(color, 19)}`, background: tint(color, 4), color, fontSize: 10, lineHeight: '17px', whiteSpace: 'normal', overflowWrap: 'anywhere' }}
   >
     {label}
   </span>
@@ -33,7 +33,7 @@ export const Pulse = () => (
 /**
  * 按钮上的 loading 转圈：**同一个动作正在跑**（面板在投递 / 复核在核验 / 主对话在干活）。
  *
- * 颜色走 `currentColor`：主按钮是深色字、次按钮是灰字，各按各的来，不再开第二张配色表。
+ * 颜色走 `currentColor`：按宿主按钮各自的前景色显示，不再开第二张配色表。
  */
 export const Spinner = () => (
   <span
@@ -48,10 +48,10 @@ export const Spinner = () => (
  * 从前这行内联在 4 个文件里逐字重复——改一处颜色要满屏找，找漏一处就是"同一屏上两种按钮"。
  * 颜色也走 `COLORS`（字面量 `#ffffff33` 是上一版的分叉点）。
  */
-export const secondaryButton = { background: 'transparent', border: '1px solid #ffffff33', color: COLORS.muted, borderRadius: 6, padding: '2px 8px', fontSize: 11, cursor: 'pointer' } as const;
+export const secondaryButton = { background: 'transparent', border: `1px solid ${COLORS.border}`, color: COLORS.muted, borderRadius: 6, padding: '5px 9px', fontSize: 11, cursor: 'pointer' } as const;
 
 /** 面板上的卡片容器：边框/底色/圆角只在这里写一次（以前 process / repo-picker / direction-bar 各一份）。 */
-export const card = { border: '1px solid #ffffff1a', borderRadius: 8, padding: 8, marginTop: 8, background: '#ffffff08' } as const;
+export const card = { border: `1px solid ${COLORS.border}`, borderRadius: 10, padding: 14, marginTop: 12, background: COLORS.surface } as const;
 
 export const section = (title: string, extra?: ReactNode) => (
   <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', margin: '14px 0 6px' }}>
@@ -67,7 +67,7 @@ export const section = (title: string, extra?: ReactNode) => (
  * 同一屏里就是两种代码块（真发现 f_b57cdd8c）。高度由调用点传：证据折叠 96 / 展开 420；方案 320。
  */
 export const codeBlock = (maxHeight: number) =>
-  ({ margin: '4px 0 0', padding: 8, background: '#00000040', borderRadius: 6, fontSize: 11, lineHeight: 1.5, whiteSpace: 'pre-wrap' as const, maxHeight, overflow: 'auto' as const });
+  ({ margin: '4px 0 0', padding: 8, background: COLORS.code, borderRadius: 6, fontSize: 11, lineHeight: 1.5, whiteSpace: 'pre-wrap' as const, maxHeight, overflow: 'auto' as const });
 
 /** 一条命令的输出：默认收起来，展开才看全文——面板是给人扫的，不是日志窗口。 */
 export function Output({ evidence }: { evidence: Run['evidence'][number] }) {

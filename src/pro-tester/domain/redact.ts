@@ -18,13 +18,15 @@
 export function redactSecrets(text: string): string {
   return (
     text
-      // **先处理 Bearer**：`authorization: Bearer <token>` 里如果先跑 key 规则，`Bearer` 这个词会被
-      // 当成"值"吃掉，后面那句 Bearer 规则就再也匹配不到，**令牌反而原样留下**。
-      .replace(/\bBearer\s+[A-Za-z0-9._-]{8,}/gi, 'Bearer <redacted>')
-      // key 名要连变形一起认：`x-api-key`、`api_key`、`apikey`、`access_token`、`authorization`
-      // 都是同一种东西的不同拼法。判据不写在调用点，只在这里——它是**兜底**，而兜底漏一种写法
-      // 就等于没兜（真发现：`curl -H "x-api-key: …"` 原样进了报告）。
-      .replace(/([\w-]*(?:password|passwd|api[-_]?key|authorization|credential|token|secret)[\w-]*"?[ \t]*[:=][ \t]*"?)([^"\s,}]{4,})/gi, '$1<redacted>')
+      // **先处理认证头方案**：覆盖 Bearer / Basic / Token / Digest / ApiKey 以及含 +/= 的 Base64 令牌，
+      // 防止后面 key=value 规则先吃掉方案名而把真实令牌原样留下。
+      .replace(/\b(Bearer|Basic|Token|Digest|ApiKey)\s+[A-Za-z0-9._+/=-]{8,}/gi, '$1 <redacted>')
+      // URL 嵌入凭据：`https://user:password@host`
+      .replace(/(https?:\/\/[^:/\s@]+:)([^@\s]+)(@)/gi, '$1<redacted>$3')
+      // 常见云与模型提供商的明文密钥前缀（独立出现也必须抹掉）。
+      .replace(/\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g, '<redacted>')
+      // key 名连同单/双引号包裹值一起认：`x-api-key`、`api_key`、`apikey`、`access_token`、`authorization` 等。
+      .replace(/([\w-]*(?:password|passwd|api[-_]?key|authorization|credential|token|secret)[\w-]*['"]?[ \t]*[:=][ \t]*['"]?)([^'"\s,}]{4,})/gi, '$1<redacted>')
       .replace(/\bendpoint_[A-Za-z0-9._-]{8,}\b/g, 'endpoint_<redacted>')
       .replace(/(sup_[a-z0-9]{6,32})/g, (match) => match) // 供给 id 是公开标识，留着好对账
       .replace(/(dsh-auth-[A-Za-z0-9]+=[^\s;]+)/g, 'dsh-auth-<redacted>')

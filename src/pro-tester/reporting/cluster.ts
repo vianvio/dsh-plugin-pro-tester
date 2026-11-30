@@ -9,9 +9,10 @@
  * 2. **覆盖面**——方向是这次测试的覆盖范围，不是选项。只要有方向跑过，汇总就把**全部方向**摆上桌，
  *    没跑过的标成未覆盖：缺了哪一块必须看得见，而不是悄悄没有。
  */
+import { parseWhereLocation } from '../domain/finding.js';
 import { directionOf, isTaskActive, latestAttempts, taskSucceeded } from '../domain/run.js';
 import { SEVERITIES, type Finding, type Run, type Severity } from '../domain/types.js';
-import { STRATEGY_GROUPS, STRATEGY_GROUP_META, STRATEGY_IDS, STRATEGY_META, strategyIdOf, type StrategyGroup } from '../domain/strategy.js';
+import { STRATEGY_GROUPS, STRATEGY_GROUP_META, STRATEGY_IDS, STRATEGY_META, intendedStrategiesOf, strategyIdOf, type StrategyGroup } from '../domain/strategy.js';
 
 export interface Cluster {
   /** 位置：文件级（去掉 `:行号`）；没有 where 就用 area。 */
@@ -30,7 +31,7 @@ export interface Cluster {
 export function clusterFindings(run: Run): Cluster[] {
   const clusters = new Map<string, Cluster>();
   for (const finding of run.findings) {
-    const key = (finding.where ?? finding.area ?? '未分类').replace(/:\d+(?:-\d+)?$/, '');
+    const key = parseWhereLocation(finding.where)?.file ?? finding.area?.trim() ?? '未分类';
     const cluster = clusters.get(key) ?? { key, findings: [], sources: [], strategies: [], severity: finding.severity, verified: 0, corroborated: false };
     cluster.findings.push(finding);
     if (!cluster.sources.includes(finding.source)) cluster.sources.push(finding.source);
@@ -83,8 +84,10 @@ export function strategySummary(run: Run): StrategySummary[] {
   const summaries = new Map<string, StrategySummary>();
   const blank = (strategy: string, label: string, custom = false): StrategySummary => ({ strategy, label, custom, tasks: 0, findings: 0, verified: 0, blockers: 0, facts: 0, covered: false });
 
-  // 有方向跑过：先把全部方向摆上桌（含没跑的）——结论的覆盖面一眼可查。
-  if (anyStrategy) for (const id of STRATEGY_IDS) summaries.set(id, blank(id, STRATEGY_META[id].label));
+  // 有方向跑过：按本次模式/意图的目标方向摆上桌（代码探测 11 项 / 套件治理 3 项 / 显式全选 14 项），
+  // 既让缺口一眼可查，又不让治理 run 报 11 个代码方向"未执行"。
+  const tableIds = intendedStrategiesOf(run);
+  if (anyStrategy) for (const id of tableIds) summaries.set(id, blank(id, STRATEGY_META[id].label));
 
   const entryFor = (key: string, label: string, custom: boolean): StrategySummary => {
     const existing = summaries.get(key) ?? blank(key, label, custom);
@@ -144,18 +147,19 @@ export interface GroupCoverage {
 export function groupCoverage(run: Run): GroupCoverage[] {
   const summaries = strategySummary(run);
   const byId = new Map(summaries.map((item) => [item.strategy, item]));
+  const ran = summaries.some((item) => !item.custom);
+  if (!ran) return [];
+  const tableIds = new Set(intendedStrategiesOf(run));
   return STRATEGY_GROUPS.map((group) => {
-    const ids = STRATEGY_IDS.filter((id) => STRATEGY_META[id].group === group);
+    const ids = STRATEGY_IDS.filter((id) => STRATEGY_META[id].group === group && tableIds.has(id));
     const covered = ids.filter((id) => byId.get(id)?.covered).length;
-    // 判据与方向那条完全一致：**只有真派过方向任务时**才谈覆盖（没跑过任何方向的 run 不显示 0/3）。
-    const ran = summaries.some((item) => !item.custom);
     return {
       group,
       label: STRATEGY_GROUP_META[group].label,
       question: STRATEGY_GROUP_META[group].question,
-      total: ran ? ids.length : 0,
-      covered: ran ? covered : 0,
-      empty: ran && covered === 0,
+      total: ids.length,
+      covered,
+      empty: ids.length > 0 && covered === 0,
     };
   }).filter((item) => item.total > 0);
 }

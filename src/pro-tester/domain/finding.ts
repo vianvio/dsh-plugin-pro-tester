@@ -66,3 +66,17 @@ export function compareFindings(left: Finding, right: Finding): number {
   if (level !== 0) return level;
   return left.at - right.at;
 }
+
+/**
+ * 发现位置 `where`（如 `src/foo.ts:42`、`src/foo.ts:10-20`、`src/foo.ts:10:4`、`C:\app\a.ts:8`）
+ * 的**唯一权威解析器**：拆出规范化文件路径与起始正行号（mutations、cluster、gitignore、location-gate 共用）。
+ */
+export function parseWhereLocation(where: string | undefined): { file: string; line?: number } | undefined {
+  const raw = (where ?? '').trim();
+  if (!raw) return undefined;
+  const match = /^(.*?)(?::(\d+)(?:[-:,]\d+)*)?$/.exec(raw);
+  const file = match?.[1]?.trim();
+  if (!file) return undefined;
+  const line = match?.[2] ? Number(match[2]) : undefined;
+  return Number.isFinite(line) && line! > 0 ? { file, line: line! } : { file };
+}

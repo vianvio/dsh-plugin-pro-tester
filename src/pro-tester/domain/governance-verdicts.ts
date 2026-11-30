@@ -20,8 +20,11 @@ export interface TargetVerdict {
  *
  * "没测"与"没达标"必须分开说：没测是**还没做**（该去跑），没达标是**做完了不够**（该去补）。
  */
-export function governanceVerdicts(state: GovernanceState): { scenario: TargetVerdict; e2e: TargetVerdict; total: TargetVerdict } {
-  const stats = scenarioStats(state);
+export function governanceVerdicts(
+  state: GovernanceState,
+  diskCases?: readonly { scenarioId?: string; path?: string; command?: string }[],
+): { scenario: TargetVerdict; e2e: TargetVerdict; total: TargetVerdict } {
+  const stats = scenarioStats(state, diskCases);
   const measured = normalizeMeasurement(state.coverage);
   // 达标 = **至少有一个已确认的场景**、没有缺口、没有待确认。
   // "一个场景都没有"不算达标（与"场景覆盖率 100%"是同一类错：空集合不能说已经做到了）。

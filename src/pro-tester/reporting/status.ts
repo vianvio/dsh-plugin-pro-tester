@@ -101,14 +101,9 @@ export function nextActions(run: Run): string[] {
   if (checks.open > 0) actions.push(`还有 ${checks.open} 条待检查项没复核：用 tester_dispatch({checks:[…]}) 复核（只回答每条还在不在，不产生新发现），面板上也有「校验完成情况」。`);
   if (checks.unclear > 0) actions.push(`有 ${checks.unclear} 条复核为"说不清"：复核者拿不准——要么补一个可执行的检查，要么人工看一眼。`);
   if (checks.obsolete > 0) actions.push(`有 ${checks.obsolete} 条复核为"场景已变"：修复/重构后原判据已经不存在，清单不再追它们（每条的原因写在复核说明里）。`);
-  // 方案：面板的「方案」页签**暂时收起**（只留 TODO 占位，见 panel/tabs/plan.tsx）——所以这里不再
-  // 让人去那一页点「运行」；能跑的是**发现上的用例**（上面那几条动作）。
-  const plans = planStats(run);
-  if (run.findings.length && (!plans.unit || !plans.e2e)) actions.push('整体测试方案还没记全：用 tester_plan 补单测与端到端各若干条（每条都要带**可执行的测试用例代码**，不是描述）。');
-  else if (plans.unit + plans.e2e > plans.runnable) actions.push(`方案里有 ${plans.unit + plans.e2e - plans.runnable} 条还只是描述（没有代码）：补上用例代码——那一段代码本身就是要交付的东西。`);
   // 出报告这一步的**走向变了**：报告写进文件，进对话的是路径。所以出过报告之后要提醒的是"读它 /
   // 引用它"，而不是再让它出一次（从前那句会诱使模型把整份报告贴进对话）。
   if (run.reportPath) actions.push(`报告已经落在 ${run.reportPath}：要细节读它，交回用户的结论里引用这个路径，别把报告正文贴进对话。`);
-  else if (cards.verified > 0 && run.plan.unit.length && run.plan.e2e.length) actions.push('材料齐了：用 tester_report 出报告（整份报告写进文件，回执里只给路径——面板「复制报告」拿到的是同一份）。');
+  else if (cards.verified > 0) actions.push('材料齐了：用 tester_report 出报告（整份报告写进文件，回执里只给路径——面板「复制报告」拿到的是同一份）。');
   return actions;
 }

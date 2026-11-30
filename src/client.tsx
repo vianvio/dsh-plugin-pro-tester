@@ -1,33 +1,47 @@
 /**
  * dsh-pro-tester —— 客户端半（显示名：测试专家）。
  *
- * 两个挂载点：
+ * 主要挂载点：
  *
  * * **对话区的视图**（`conversation.view`，id `pro-tester`）——与「对话 / 轨迹」同一行的一个 tab，
  *   点它就把对话主区切成测试专家面板。**它既是入口，也是面板的家**；
+ * * 新会话输入框下的「测试专家」（`conversation.input.dock`）——空白会话没有 tab，点这里打开同一份表单；
  * * 设置里的「测试专家」（`settings.section`）——**只放插件设置表单**（开关 + 只读信息），不放面板本体。
  *
  * 为什么从"右上角按钮 + 右侧共享栏"搬到这里：右侧那根栏是**窄栏**（面板里的表格、证据块、方向行
  * 在那里都要横着挤），而对话主区本来就是给"一整块内容"用的；搬过来之后入口与内容在同一个地方，
  * 不用"先点按钮、再去找面板"。（`shell.overlay` 与输入框旁那两处兜底挂载随之删掉：面板不再住在那里。）
  *
- * 面板本体在 `pro-tester/panel/`（按页签与小件分开）；这里只负责把两个挂载点接上，
+ * 面板本体在 `pro-tester/panel/`（按页签与小件分开）；这里只负责把挂载点接上，
  * 并把 RPC 失败翻译成人能看懂的话。
  */
 import React from 'react';
-import { ProTesterPanel } from './pro-tester/panel/index.js';
+import { ProTesterPanel, type PanelProps } from './pro-tester/panel/index.js';
 import { SettingsForm } from './pro-tester/panel/settings-form.js';
+import { NewConversationEntry } from './pro-tester/panel/new-conversation-entry.js';
+import { bindPanelSession } from './pro-tester/panel/session-binding.js';
 import { FixWatchItem } from './pro-tester/panel/watch-item.js';
 import { wireWatch } from './pro-tester/panel/watch-wire.js';
 import { currentSessionId, sessionCwdOf, type SessionListLike } from './pro-tester/panel/current-session.js';
 import { describeRpcFailure } from './utils/rpc-error.js';
-import { logRpc, sharedLog } from './utils/diag.js';
+import { logRpc, redactSecrets, sharedLog } from './utils/diag.js';
 
 /** 构建期由 `build.mjs` 注入；源码直跑（测试）时不存在。 */
 declare const __PLUGIN_VERSION__: string;
 const PLUGIN_VERSION = typeof __PLUGIN_VERSION__ === 'string' ? __PLUGIN_VERSION__ : '0.0.0-dev';
 
 const diag = sharedLog('pro-tester-client');
+
+/** Error fields must survive JSON serialization and be redacted before entering the buffer. */
+function failureData(error: unknown) {
+  const failure = error as { name?: unknown; message?: unknown; stack?: unknown } | null;
+  return {
+    error: redactSecrets(String(failure?.message ?? error)),
+    name: redactSecrets(String(failure?.name ?? 'Error')),
+    stack: redactSecrets(String(failure?.stack ?? '')),
+    version: PLUGIN_VERSION,
+  };
+}
 
 /**
  * 需要的服务。
@@ -39,6 +53,15 @@ const diag = sharedLog('pro-tester-client');
 export const inject = ['slots', 'sessions', 'connection'];
 type Call = (endpoint: string, payload?: unknown) => Promise<any>;
 
+/** The slot must shrink inside DSH's resident conversation scrollport. */
+export function ProTesterView(props: PanelProps) {
+  return (
+    <div data-pro-tester-view="" style={{ flex: '1 1 0', minHeight: 0, minWidth: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+      <ProTesterPanel key={props.sessionId ?? props.session?.().id} {...props} />
+    </div>
+  );
+}
+
 export function apply(ctx: any) {
   const call: Call = async (endpoint, payload = {}) => {
     const started = Date.now();
@@ -46,13 +69,19 @@ export function apply(ctx: any) {
     try {
       result = await ctx.connection.rpc.call('/pro-tester', endpoint, payload);
     } catch (error) {
+      diag.warn('rpc', `${endpoint} 传输失败`, {
+        ...failureData(error), endpoint, stage: 'transport',
+        sessionId: (payload as { sessionId?: unknown })?.sessionId,
+        ms: Date.now() - started,
+      });
       throw describeRpcFailure(error, { label: '测试专家', channel: '/pro-tester', endpoint, marker: '[pro-tester-host …]' });
     }
+    const sid = typeof (payload as { sessionId?: unknown })?.sessionId === 'string' ? (payload as { sessionId: string }).sessionId : undefined;
     if (!result.ok) {
-      logRpc(diag, endpoint, { ok: false, ms: Date.now() - started, error: result.error.message });
+      logRpc(diag, endpoint, { ok: false, ms: Date.now() - started, error: result.error.message, ...(sid ? { sessionId: sid } : {}), ...(result.error?.code ? { code: result.error.code } : {}) });
       throw new Error(result.error.message);
     }
-    logRpc(diag, endpoint, { ok: true, ms: Date.now() - started });
+    logRpc(diag, endpoint, { ok: true, ms: Date.now() - started, ...(sid ? { sessionId: sid } : {}) });
     return result.value;
   };
   diag.info('load', '客户端半 apply', { version: PLUGIN_VERSION });
@@ -60,7 +89,7 @@ export function apply(ctx: any) {
   /**
    * 当前会话（id + 工作区）。
    *
-   * 两件事都从 DSH 的会话状态里**现取**，不靠 slot 传参：会话可以随时切换——视图开着不动时也得跟着切。
+   * 用于旧宿主未传 slot 会话 id 时确定初始归属；面板创建后由 panelBinding 固定，不再随界面切换。
    *
    * 「哪个会话是当前的」这份判据住在 `panel/current-session.ts`：0.2.0 把快照上的 `current`
    * 删了，只认它的写法在新版里会**静默**变成"没有工作区"（面板照开，只是找仓库时回落到宿主进程
@@ -68,23 +97,34 @@ export function apply(ctx: any) {
    *
    * 找仓库必须按**用户的工作区**找，不能按宿主进程的 cwd（那是 app 自己的目录）。
    */
-  const currentSession = (): { id?: string; cwd?: string } => {
+  const currentSession = (sessionId?: string): { id?: string; cwd?: string } => {
     try {
       const state = ctx.sessions.list.getSnapshot() as SessionListLike | undefined;
-      const id = currentSessionId(state);
+      const id = sessionId ?? currentSessionId(state);
       const cwd = sessionCwdOf(state, id);
       return { ...(id ? { id } : {}), ...(cwd ? { cwd } : {}) };
-    } catch {
-      return {};
+    } catch (error) {
+      diag.warn('session', '读取会话快照失败', { ...failureData(error), stage: 'session-snapshot', sessionId });
+      throw error;
     }
   };
 
-  /** 视图本体：填满对话主区，面板自己管内部滚动（窄栏里那套 `flex:1/minHeight:0` 照旧生效）。 */
-  const ProTesterView = ({ call: viewCall, session }: { call: Call; session?: () => { id?: string; cwd?: string } }) => (
-    <div style={{ height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-      <ProTesterPanel call={viewCall} session={session} />
-    </div>
-  );
+  /**
+   * **唯一一个注入会话 id 的地方**：客户端里所有按会话取数的请求都走它。
+   * 必须声明在 `panelBinding` 与 `conversation.view` 之前（避免同步 inject 触发 TDZ），
+   * 且注入的 `sessionId` 放在展开后，防止 `{ sessionId: undefined }` 覆盖有效会话 id。
+   */
+  const sessionCall: Call = async (endpoint, payload = {}) => {
+    const record = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+    const explicitId = typeof record.sessionId === 'string' && record.sessionId ? record.sessionId : undefined;
+    const id = explicitId ?? currentSession().id;
+    return call(endpoint, { ...record, ...(id ? { sessionId: id } : {}) });
+  };
+
+  const panelBinding = (sessionId?: string) => {
+    const owner = currentSession(sessionId);
+    return bindPanelSession(sessionCall, owner);
+  };
 
   /**
    * 入口 = 面板的家：「对话 / 轨迹」那一行多一个「测试专家」tab。
@@ -101,40 +141,29 @@ export function apply(ctx: any) {
         id: 'pro-tester',
         order: 30,
         label: () => '测试专家',
-        inject: () => ({ call: sessionCall, session: currentSession }),
+        inject: (sessionId?: string) => panelBinding(sessionId),
       },
       ProTesterView,
     ),
   );
 
-  /**
-   * **修复进度**：优先注册成状态条容器（`dsh-plugin-status-bar`）里的一个**段**；容器不在时退回
-   * 自己的芯片（`conversation.input.dock`）。两条路的取舍与时序写在 `panel/watch-wire.tsx` 的文件头。
-   */
-  /**
-   * **唯一一个注入会话 id 的地方**：客户端里所有按会话取数的请求都走它。
-   *
-   * 真 bug（2026-10-16）：状态栏那段调 `call('pro-tester/watch')` **不带 sessionId**，而宿主是
-   * `stores.for(textOf(body,'sessionId'))`——不带就落到 `__no-session__` 那个桶，那里永远没有 run，
-   * 于是永远回 `null`、段永远不画（面板一直正常，因为它的每个请求都显式带了 sessionId）。
-   *
-   * 当时的修法是"给状态栏那条路补上 sessionId"——那只修了一半：面板那条路仍然是**每个 hook 各自
-   * 记得带**，谁忘了就是同一个 bug 的第二份（端到端那条守卫测试当场就抓出了这一处）。
-   * 所以现在**只留一个注入点**：面板视图、状态栏段、兜底芯片拿到的都是这个 `call`，
-   * 调用方给的值优先（显式指定会话仍然有效），没给就补当前会话。
-   * 会话随时可切，所以每次现取（轮询 5 秒一轮，自然跟着切）。
-   */
-  const sessionCall: Call = (endpoint, payload = {}) => {
-    const { id } = currentSession();
-    return call(endpoint, { ...(id ? { sessionId: id } : {}), ...(payload as Record<string, unknown>) });
-  };
+  ctx.slots.inject('conversation.input.dock', () => ctx.slots.register(
+    { name: 'conversation.input.dock', id: 'pro-tester-new', order: 30, inject: (sessionId?: string) => {
+      const binding = panelBinding(sessionId);
+      return { call: binding.call, panelSession: binding.session };
+    } },
+    NewConversationEntry,
+  ));
 
   const watch = wireWatch({
     ctx,
     call: sessionCall,
+    onWarn: (message, data) => diag.warn('watch', message, data),
     registerFallback: () => {
+      let cancelled = false;
       let dispose: (() => void) | undefined;
-      ctx.slots.inject('conversation.input.dock', () => {
+      const stopInject = ctx.slots.inject('conversation.input.dock', () => {
+        if (cancelled) return;
         dispose = ctx.slots.register(
           { name: 'conversation.input.dock', id: 'pro-tester-watch', order: 20, inject: () => ({ call: sessionCall }) },
           function ProTesterWatch({ call: fallbackCall }: { call: Call }) {
@@ -143,17 +172,18 @@ export function apply(ctx: any) {
           },
         );
       });
-      return () => dispose?.();
+      return () => {
+        cancelled = true;
+        if (typeof stopInject === 'function') stopInject();
+        dispose?.();
+        dispose = undefined;
+      };
     },
   });
   void watch;
 
   /**
-   * 设置页：**只放插件设置表单**（不放面板本体）。
-   *
-   * 用户口径（2026-10-14）：设置里该是"配置的地方"——把功能页挂进去会让人在设置里找活干，
-   * 还找不到任何开关。干活的界面在**对话区**那个 tab（表单顶部直接写明），设置页只留开关 +
-   * 只读信息（开关文件路径、状态目录、宿主半版本）。
+   * 设置页：**只放插件设置表单**（全局级挂载，传基础 `call`，不耦合当前会话快照）。
    */
   ctx.slots.inject('settings.section', () =>
     ctx.slots.register(
@@ -162,7 +192,7 @@ export function apply(ctx: any) {
         id: 'pro-tester',
         order: 17,
         label: () => '测试专家',
-        inject: () => ({ call: sessionCall, session: currentSession }),
+        inject: () => ({ call }),
       },
       function ProTesterSettings({ call: settingsCall }: { call: Call }) {
         return <SettingsForm call={settingsCall} />;

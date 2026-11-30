@@ -10,7 +10,7 @@
 ```
 入口      src/index.ts（宿主）              src/client.tsx（浏览器）
 装配      host/            skill + 工具 + RPC 通道
-接口      tools/ 十个工具   panel-rpc/ 18 个端点        panel/ 浏览器界面
+接口      tools/ 九个工具   panel-rpc/ 19 个端点        panel/ 浏览器界面
 执行      dispatch/ 并行分派    git/ 只读提交记录
 事实      analysis/ 按策略采集客观事实（规模 / 依赖 / 重复 / 测试面 / 可删减）
 持久化    persistence/ run 的落盘与变更
@@ -42,22 +42,20 @@
 
 两条补充规则：
 
-* **`import type` 不计入耦合**——它在编译期被擦除，所以面板可以借 `git/parse.ts` 的类型而不把
-  宿主代码带进浏览器产物；
-* **客户端半不许出现 `node:` 或 `@deepseek-ai/*` 的运行期 import**——它的症状是浏览器白屏，
-  单独有一条测试盯。
+* **`import type` 不计入耦合**（但 `host/` 与 `panel-rpc/` 禁止反向依赖 `panel/`，含 `import type`，跨端类型下沉至 `domain/`）——面板可借 `git/parse.ts` 的类型而不把宿主代码带进浏览器产物；
+* **运行期 ESM 图无环且客户端半不许出现 `node:` 或 `@deepseek-ai/*` 的运行期 import**——由 `test/architecture.test.ts` 守卫（Tarjan SCC 环检 + 客户端可达图扫描）。
 
 ## 三、模块地图
 
 ```
 src/index.ts                    宿主入口：inject、加载日志、apply → host/install
 src/client.tsx                  客户端入口：三个挂载点 + RPC 失败翻译
-src/types/
-  @deepseek-ai/dsh-atomic-write/index.d.ts  上游缺 lib/types/index.d.ts 的本地垫片（白名单与删除条件见 test/type-shims.test.ts）
 src/pro-tester/
   host/
-    install.ts                  装配：注册 skill、十个工具、/pro-tester 通道
+    install.ts                  装配：注册 skill、九个工具、/pro-tester 通道
     services.ts                 可选服务安全读取（ctx.get；读不到不抛）
+    model-selection.ts          读 DSH modelSelection 投影的最新选择，统一覆盖一次性 / 常驻子代理的模型路由
+    main-session.ts             空白主会话先开始真实回合，等它正式建立后才派子代理
     agents.ts                   「这个会话的活代理是哪一个」的唯一答案（派探针的父代理 / 投消息的目标）
     diagnostics.ts              构建标记、版本、产物 mtime、日志
     notify.ts                   把待检查清单投进主对话（agents 服务 + agent.inject）
@@ -65,7 +63,6 @@ src/pro-tester/
     result-file.ts              读交付文件的宿主侧适配器（相对路径的锚 = 本次 run 的范围根），注入 dispatch
     agent-run.ts                按会话找到那份 run（与那个活 agent）；读不出来一律当没有
     fix-loop.ts                 修复监督：拦住这一轮草草结束，直到每条问题都有归宿（只针对点过开始修复的会话）
-    finding-cases.ts            探针产出的用例自动进治理清单（状态"待整合"；只登记不复制代码）
     resident.ts                 平台侧：起常驻子代理 / 追问 / 收干净（唯一跟平台形状绑在一起的地方）
     reuse.ts                    续话子代理的名册（TTL/上限）+ 追问 + 等结果文件 + 收干净
     panel-wiring.ts             面板通道那条路的依赖装配（install.ts 保持只剩接线）
@@ -73,6 +70,7 @@ src/pro-tester/
     temp-clean.ts               收尾清理的 IO：删 `<范围根>/.pro-tester/` 与本次探针的会话记录（判据在 domain/temp-files.ts）
     report-io.ts                报告落盘的 IO 边缘适配器（mkdir + writeFile），由 install 注入 tester_report 与面板「复制报告」（路径判据在 domain/report-file.ts）
   domain/
+    run-session.ts              诊断主会话的绑定判据：已绑定的 run 禁止改投其它 session
     types.ts                    Run / Task / Finding / Evidence / Checklist / 上限常量（范围转出 scope.ts、用例转出 case.ts）
     task.ts                     探针任务的形状（Task / TaskState / TASK_STATES），types.ts 转载（状态名单是唯一来源）
     governance-cases.ts         用例清单：一条用例的形状、规整、规范落点、该不该留在项目目录里
@@ -83,7 +81,6 @@ src/pro-tester/
     task-name.ts                派出去的子代理叫什么：范围 + 这件事（占位标题"未命名的一次测试"不进名字）
     governance-verdicts.ts      治理的三条达标判词（场景全覆盖 / 端到端 ≥70% / 总覆盖 ≥85%）
     governance.ts               测试方案治理的判据：场景覆盖、缺口、覆盖率目标（70%/85%）、达标判词
-    governance-request.ts       「开始治理」投进主对话的任务书（现状 + 目标 + 顺序 + 纪律 + 缺口逐条点名）
     temp-files.ts               中间文件的判据：什么算临时（`.pro-tester/`）、缩写命令怎么认、清理结果怎么说
     report-file.ts              报告落在哪：`<范围根>/.pro-tester/reports/<run id>.md` + 报告文件的读写契约（IO 在 host/report-io.ts）
     scope.ts                    范围：形状（RunScope / ScopeTarget / TargetSelection）+ 构造（buildScope）+ 说法（describeScope / describeTargets）
@@ -108,6 +105,9 @@ src/pro-tester/
   analysis/
     types.ts                    FactScope / Fact / FactProvider
     fs.ts                       源文件遍历、仓库根识别（跳过清单来自 domain/skip-dirs.ts）
+    gitignore.ts                `.gitignore` 过滤（git check-ignore + 忽略目录剪枝 + 可观测报告）与 `where` 位置解析
+    location-gate.ts            确定性假阳性闸门（核验 `where` 文件存在性、行号越界与范围归属，fail-open）
+    repo-config.ts              被测仓库可选配置（`.pro-tester/config.json`：忽略目录、阈值、默认方向、runner、超时）
     scope.ts                    范围 → 事实作用域（targets / paths / 全仓）
     json-contract.ts            随包资产（schema + 校验器）的路径解析（产物/源码两种布局；找不到就如实说没有）
     result-path.ts              「交付文件写哪」的纯判据：从正文/声明里认出路径、只认本次 run 的目录
@@ -120,7 +120,8 @@ src/pro-tester/
     entries.ts                  运行期入口的发现（package.json / 构建 entryPoints / 惯例目录）：测试面与可删减事实共用一份
     deletion.ts                 可删减的形状判据：导出符号、引用索引、可达性、自成一圈的簇、单实现者的抽象
     residue.ts                  残留痕迹：标记、被注释掉的代码、纯转发文件、只剩注释的空壳
-    case-overlaps.ts            重复用例候选：同模块 / 标题撞车（治理要解决的"同一件事两份测试"）
+    suite-scan.ts               `.pro-tester/cases/` 实时磁盘盘点：规范头、碎片/同模块重叠与野生残留检测
+    facts/suite.ts              测试套件治理面事实：`.pro-tester/cases/` 盘点、场景覆盖、重复碎片与规范卫生
     facts/size.ts               wc -l + 顶层声明数
     facts/deps.ts               import 边、目录边、环、外部包
     facts/duplicates.ts         相同文件、同键映射块、重名导出
@@ -139,6 +140,7 @@ src/pro-tester/
   persistence/
     config.ts                   插件自己的开关文件（~/.agent-mesh/pro-tester/config.json；环境变量是覆盖）
     home.ts                     状态落在哪：**按会话隔离**（runs/<会话 id>.json；MESH_PRO_TESTER_HOME 可覆盖）
+    log-sink.ts                 宿主脱敏诊断日志的按日 JSONL 持久化落盘（logs/host-YYYY-MM-DD.jsonl，5MB 轮转）
     stores.ts                   会话 → RunStore 的唯一取用口（工具按 exec.agent、面板按 sessionId）
     mutations.ts                所有对 run 的写入：事件/任务/证据/发现/阶段（转出 events/evict）
     report-state.ts              报告交付在 run 上的状态：`reportPath` / `reportWrittenAt` / `reportAt`（`markReported` 推阶段、`rememberReport` 只记落点）
@@ -189,7 +191,7 @@ src/pro-tester/
     detail.ts                   展开一条发现/一个探针（含支撑证据）
   tools/
     shared.ts                   依赖、输出契约、requireRun
-    run.ts / targets.ts / strategies.ts / dispatch.ts / finding.ts / plan.ts / coverage.ts / resolve.ts / status.ts / report.ts
+    run.ts / targets.ts / strategies.ts / dispatch.ts / finding.ts / coverage.ts / resolve.ts / status.ts / report.ts
     index.ts                    工具清单与组装（TOOL_NAMES）
   panel-rpc/
     router.ts                   端点分发与错误封装（未知端点被拒）；端点清单转出 domain/panel-endpoints
@@ -198,18 +200,22 @@ src/pro-tester/
     watch-handlers.ts           状态栏芯片的两条端点（读结构化监督状态 / 手动停）
     settings-handlers.ts        插件设置表单的两条端点（读开关 + 保存；设置页不再挂面板本体）
     fix-handlers.ts             「开始修复」（投工单 + 武装修复监督）与「清空」
-    governance-handlers.ts      治理的两个动作端点（场景确认/否决、开始治理）
+    governance-handlers.ts      测试基线的场景确认端点（`pro-tester/scenario`；治理执行已统一并入 `pro-tester/new`）
     read-handlers.ts            读侧四件（state / detail / report / repos）：只读，不碰 run
     panel-deps.ts              端点共用的三件：HandlerDeps / PanelHandler 形状（读侧与写侧都从这里取，注册表只是用户之一）+ 会话分派依赖 + 「按提交记录」的选择展开
   panel/
+    session-binding.ts          固定面板的主会话 id / 工作区与 RPC 路由，切换界面不改诊断归属
+    new-conversation-entry.tsx  空白新会话的输入框下入口，使用原生 dialog 打开测试工作台
     index.ts                    对外出口：ProTesterPanel / ProTesterToggle
-    view.tsx                    面板主体：概览、阶段条、页签
+    view.tsx                    宿主内嵌页面：顶部能力切换、两步新建、紧凑统计；默认分析方向，另有发现与时间线
+    workspace-style.ts          容器响应式布局、面板样式；通过自有 data-pro-tester-view 标记约束宿主滚动容器与 viewArea
+    icons.tsx                   统一线性 SVG 图标
     hooks.ts                    状态轮询、报告、仓库列表（轮询带 rev；"没变"时保住 run 的引用）
     current-session.ts          「现在屏幕上是哪个会话」的唯一判据（两代 DSH：`current` / `retainedBy.mainView`）
     merge-state.ts              客户端半那份状态的两件事：轮询发什么（带 rev）、收到怎么并（没变就别换引用）
-    types.ts / theme.ts / labels.ts / parts.tsx（codeBlock 等样式原语唯一一份）
+    types.ts / theme.ts（DSH 主题变量、深浅备用配色、tint 透明度）/ labels.ts / parts.tsx（codeBlock 等样式原语唯一一份）
     direction-bar.tsx / filter-row.tsx / use-detail.ts
-    finding-card.tsx / repo-picker.tsx / new-run-form.tsx / direction-picker.tsx / toggle.tsx
+    finding-card.tsx / repo-picker.tsx / new-run-form.tsx（范围 → 方向的分步表单）/ direction-picker.tsx / toggle.tsx
     finding-case.tsx            「用例」那一块：状态 chip + 代码块 + 「跑用例」按钮（判据在 domain/case.ts）
     report-copy.ts             「复制报告」按下去之后按钮说什么（纯判据：落盘成功给落点、失败直说没落盘）
     finding-filters.ts          「发现」页那四行筛选标签的判据：状态（含「清单 / 已移除」）/ 证据 / 类别 / 方向 + 分面计数
@@ -217,7 +223,7 @@ src/pro-tester/
     help-tip.tsx                说明 ⓘ 点开的**全局弹窗**（遮罩 + 居中对话框；× / 遮罩 / Esc 关闭）
     findings-help.tsx           「发现」页那份解释文案（弹窗正文；数字来自 domain 的统计）
     tabs/process.tsx / tabs/findings.tsx
-                                探测那项能力的两个页签（报告不再是页签：内容与发现重复，交付走表头的「复制报告」）
+                                发现与时间线的详情页签；默认页签由 direction-bar.tsx 显示分析方向，报告走表头复制
     governance-cases.tsx        「单测」页签的用例卡片（第一行就是这条用例干什么用）
     watch-segment.ts            摘要 → 状态条容器的一个「段」（纯映射：文案 / 色调）
     watch-menu.tsx              段点开后的面板：还剩哪几条没结论

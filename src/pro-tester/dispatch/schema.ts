@@ -26,20 +26,18 @@ export const COMMANDS_SCHEMA = {
  * 否则宿主收下来的东西会一半能跑一半跑不了。
  */
 /**
- * 用例三个字段的**说明文本**：探针的 JSON Schema 与两个工具（`tester_finding` 的 case、
- * `tester_plan` 的每一条）读的是同一份。
+ * 用例三个字段的**说明文本**：探针的 JSON Schema 与 `tester_finding` 的 case 读的是同一份。
  *
- * 为什么必须是同一份（真发现）：从前这三句话在 `dispatch/schema.ts`、`tools/finding.ts`、
- * `tools/plan.ts` 各写一遍，而且已经漂了——schema 那边什么也不说明，两个工具那边说"不给就落到
- * `.pro-tester/<发现 id>.test.mjs`"。于是**模型从两条路读到的东西不一样**：走探针那条路不知道
- * 有默认落点，走工具那条路知道。用例的落点/命令决定了它能不能跑，这种差异必须在源头就消掉。
+ * 为什么必须是同一份（真发现）：从前这三句话在多处各写一遍，而且已经漂了——schema 那边什么也不说明，
+ * 工具那边说"不给就落到 `.pro-tester/<发现 id>.test.mjs`"。于是**模型从两条路读到的东西不一样**。
+ * 用例的落点/命令决定了它能不能跑，这种差异必须在源头就消掉。
  */
 export const CASE_FIELD_DOC = {
   code: '测试用例代码（node:test 风格：import + test(...) + 断言）。**不是描述**——它要能真跑起来。',
   target:
-    '落到哪个文件（相对仓库根）。不给就落到 .pro-tester/<这条发现的 id>.test.mjs（纯 JS，node 自带 --test 即可跑）。',
+    '落到哪个文件（相对仓库根，须在 .pro-tester/ 内）。不给就落到 .pro-tester/tmp/<runId>/<这条发现的 id>.test.mjs（纯 JS，node 自带 --test 即可跑）。',
   command:
-    '跑它的命令。不给用默认：.mjs/.js → node --test <target>；.ts/.tsx → node --import tsx --test <target>。要用仓库自己的 runner（vitest/pnpm test…）或 import 仓库的 TS 源码，就显式给。',
+    '跑它的命令。不给用默认：.mjs/.js → node --test --test-timeout=30000 <target>；.ts/.tsx → node --import tsx --test --test-timeout=30000 <target>。要用仓库自己的 runner（vitest/pnpm test…）或 import 仓库的 TS 源码，就显式给。',
 } as const;
 
 export const CASE_SCHEMA = {
@@ -85,18 +83,36 @@ export const RESULT_FILE_CONTRACT = [
   '## 结果交回（**写文件优先；这一步定这次跑得算不算数**）',
   '1. 把最终 JSON（就是上面那个契约的**全部内容**）写成文件：`{resultPath}`（目录不存在就先 `mkdir -p`）；',
   '2. 用 JSON 校准工具把它校到 **exit 0**（见下面「交回之前」那一段）；',
-  '3. 最后调一次 `structured_output`，参数**只回文件路径**：',
+  '3. 最后调一次 `structured_output`，**不要把完整正文塞进参数**——只填 `resultFile` 与满足 schema 校验的极简必填占位：',
   '',
   '```json',
-  '{ "resultFile": "{resultPath}" }',
+  '{ "resultFile": "{resultPath}", "summary": "一句话结论", "commandsRun": [], "findings": [] }',
   '```',
   '',
-  '**不要把 JSON 正文塞进 `structured_output` 的参数里**——那是整轮白跑最常见的原因（真事故：32 KB 参数里',
-  '一个没转义好的反斜杠，工具调用根本没成立，宿主拿不到结果也拿不到文本）。正文只放文件里。',
-  '路径按**逐字**给的那条写（相对路径按你的工作区算；宿主会去读它）。',
+  '宿主会**直接读取 `{resultPath}` 里的完整正文**作为权威结果（参数里的 `commandsRun` / `findings` 留空数组即可，避免 30 KB 大参数转义翻车）。',
+  '路径按**逐字**给的那条写（相对路径按你的工作区算）。',
   '只有在**实在写不了文件**（没有写权限之类）时，才退而把完整 JSON 放进 `structured_output` 的参数，',
   '并在 `notes` 里如实说明为什么写不了文件。',
 ].join('\n');
+
+/** 按任务类型（探针 / 复核）渲染文件交付契约：保证示例参数一次通过对应 schema 的必填校验。 */
+export function resultFileContract(kind: 'probe' | 'check', resultPath: string, findingId?: string): string {
+  if (kind === 'probe') return RESULT_FILE_CONTRACT.replaceAll('{resultPath}', resultPath);
+  const id = findingId || 'f_xxx';
+  return [
+    '## 结果交回（**写文件优先；这一步定这次跑得算不算数**）',
+    `1. 把最终 JSON（就是上面那个复核契约的**全部内容**）写成文件：\`${resultPath}\`（目录不存在就先 \`mkdir -p\`）；`,
+    '2. 用 JSON 校准工具把它校到 **exit 0**（见下面「交回之前」那一段）；',
+    '3. 最后调一次 `structured_output`，**不要把完整正文塞进参数**——只填 `resultFile` 与满足复核 schema 的极简必填占位：',
+    '',
+    '```json',
+    `{ "resultFile": "${resultPath}", "findingId": "${id}", "status": "fixed | unfixed | unclear | obsolete", "commandsRun": [] }`,
+    '```',
+    '',
+    `宿主会**直接读取 \`${resultPath}\` 里的完整正文**作为权威结果（\`commandsRun\` 留空数组即可，\`status\` 填你的最终结论）。`,
+    '只有在**实在写不了文件**时，才退而把完整 JSON 放进 `structured_output` 的参数。',
+  ].join('\n');
+}
 
 /**
  * 没有交付路径时的退路（宿主的契约渲染器没被注入时会出现：那支正文里没有路径）。
@@ -126,7 +142,7 @@ export const RESULT_FILE_UNAVAILABLE = [
  */
 export const JSON_DELIVERY_DISCIPLINE = [
   '## 交回 JSON 的纪律（**整轮白跑最常见的原因**）',
-  '- 结论**写在结果文件里**（上面那条契约），`structured_output` 的参数只回路径——正文不进工具参数，就没有"再打一遍、再赌一次转义"这一步。',
+  '- 结论**写在结果文件里**（上面那条契约），`structured_output` 参数只填 `resultFile` 与最小必填占位字段——正文不进工具参数，就没有"再打一遍、再赌一次转义"这一步。',
   '- 真要退而把 JSON 放进 `structured_output` 参数：必须是**合法 JSON**，别在前后加解释性文字。',
   '- 字符串内部**不要出现没转义的 ASCII 双引号 `"`**：中文引号用 「」，需要强调用 **；代码里的 `"` 必须写成 `\\"`。',
   '- 代码/命令里的换行写成 `\\n`（反斜杠 + n），不要真的换行；反斜杠写成 `\\\\`。',
