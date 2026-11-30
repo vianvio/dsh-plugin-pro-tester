@@ -26,6 +26,7 @@ test('面板能渲染：空状态的引导（两种入口都在）', () => {
   const state = emptyPanelState;
   const html = renderToStaticMarkup(createElement(ProTesterPanel, { call: emptyCall, state } as never));
   assert.match(html, /测试专家/);
+  assert.match(html, /<style>[^<]*@keyframes pt-pulse[^<]*\.pt-topbar\{/, 'React 19 SSR 必须把 style 作为单一字符串渲染，不能因多子节点静默丢空样式');
   assert.match(html, /新建测试/);
   // 第一步只选择范围，执行按钮留在第二步，避免跳过配置直接开跑。
   assert.match(html, /下一步/);

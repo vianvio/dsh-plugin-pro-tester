@@ -463,11 +463,15 @@ const page = (body, height) => `<!doctype html><html><head><meta charset="utf-8"
     const wizardBody = root.querySelector('.pt-wizard-body');
     const extraWizard = wizardBody ? Math.max(0, wizardBody.scrollHeight - wizardBody.clientHeight) : 0;
     const contentHeight = Math.ceil((topbar ? topbar.offsetHeight : 0) + (content ? content.scrollHeight : (main ? main.scrollHeight : root.scrollHeight)) + extraWizard);
+    const topbarDisplay = topbar ? getComputedStyle(topbar).display : 'missing';
+    const styleBytes = [...root.querySelectorAll('style')].reduce((n, el) => n + (el.textContent?.length || 0), 0);
     const metrics = {
       width: ${WIDTH},
       viewport: ${height},
       contentHeight,
       clipped: contentHeight > ${height} + 4,
+      topbarDisplay,
+      styleBytes,
       findings: root.querySelectorAll('.pt-finding').length,
       events: root.querySelectorAll('.pt-event').length,
       directions: root.querySelectorAll('.pt-direction-row').length,
@@ -538,7 +542,7 @@ const caseRun = {
 
 // [文件名, React元素, 固定高度(null=自动贴合内容高度), allowClip]
 const shots = [
-  ['panel-new.png', createElement(ProTesterPanel, { call: noop, state: { run: null, parallelism: { available: true, providers: ['spawn'] } }, repos, cwd: fixture }), 740, false],
+  ['panel-new.png', createElement(ProTesterPanel, { call: noop, state: { run: null, parallelism: { available: true, providers: ['spawn'] } }, repos, cwd: fixture }), 980, false],
   ['panel-directions.png', createElement(ProTesterPanel, { call: async () => state(), state: state(), initialTab: 'directions' }), null, false],
   ['panel-findings.png', createElement(ProTesterPanel, { call: async () => state(), state: state(), initialTab: 'findings' }), null, false],
   [
@@ -626,7 +630,13 @@ for (const [file, element, fixedHeight, allowClip] of shots) {
   const dom = chrome(['--virtual-time-budget=500', '--dump-dom', `file://${htmlPath}`]);
   const metrics = /<div id="metrics">([^<]*)<\/div>/.exec(dom)?.[1];
   console.log(`docs/assets/${file}  ${metrics ?? '(没有读到自检数据)'}`);
-  if (metrics && JSON.parse(metrics).clipped && !allowClip) console.warn(`  [警告] ${file} 内容超出视口，可能被裁`);
+  if (metrics) {
+    const parsed = JSON.parse(metrics);
+    if (parsed.topbarDisplay !== 'flex' || parsed.styleBytes < 5000) {
+      throw new Error(`${file} 样式未生效（topbarDisplay=${parsed.topbarDisplay}, styleBytes=${parsed.styleBytes}）`);
+    }
+    if (parsed.clipped && !allowClip) console.warn(`  [警告] ${file} 内容超出视口，可能被裁`);
+  }
 }
 
 console.log(`\n截图完成（${shots.length} 张）。复核结论（脚本机械化重跑取证）：`);

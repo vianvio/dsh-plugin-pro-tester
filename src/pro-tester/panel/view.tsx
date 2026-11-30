@@ -176,7 +176,7 @@ export function ProTesterPanel(props: PanelProps) {
 
   return (
     <div className="pt-app pt-embedded" aria-label="测试专家">
-      <style>{PANEL_KEYFRAMES}{WORKSPACE_STYLE}</style>
+      <style>{`${PANEL_KEYFRAMES}${WORKSPACE_STYLE}`}</style>
       <header className="pt-topbar">
         <div className="pt-topbar-left">
           <span className="pt-brand"><Icon name="scan" size={16} />测试专家</span>
