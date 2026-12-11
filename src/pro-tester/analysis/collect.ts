@@ -152,8 +152,11 @@ export function renderFacts(facts: Fact[], limit = 6000): string {
   const blocks: string[] = [];
   let used = 0;
   for (const [index, fact] of facts.entries()) {
-    const output = fact.output.length > 1800 ? `${fact.output.slice(0, 1800)}\n…（输出被截断，完整内容在证据里）` : fact.output;
-    const block = commandBlock({ index, command: fact.command, output, ...(fact.exitCode === undefined ? {} : { exitCode: fact.exitCode }) });
+    // 防御性清洗 NUL 字节：避免外部命令或异常输出夹带 `\u0000` 进入子代理提示词，导致下游 argv runner 启动失败。
+    const command = fact.command.includes('\u0000') ? fact.command.replaceAll('\u0000', '\uFFFD') : fact.command;
+    const rawOutput = fact.output.includes('\u0000') ? fact.output.replaceAll('\u0000', '\uFFFD') : fact.output;
+    const output = rawOutput.length > 1800 ? `${rawOutput.slice(0, 1800)}\n…（输出被截断，完整内容在证据里）` : rawOutput;
+    const block = commandBlock({ index, command, output, ...(fact.exitCode === undefined ? {} : { exitCode: fact.exitCode }) });
     if (used + block.length > limit) {
       blocks.push(`…（还有 ${facts.length - index} 条事实未在提示词里展开，完整内容见 run 的证据）`);
       break;

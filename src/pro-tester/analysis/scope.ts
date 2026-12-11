@@ -9,7 +9,7 @@
  */
 import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { findRepoRoot, isDirectory, isFile, isSourceFile, listFilesUnder } from './fs.js';
+import { findRepoRoot, isBinaryFile, isDirectory, isFile, isOversized, isSourceFile, listFilesUnder } from './fs.js';
 import { createGitIgnoreChecker } from './gitignore.js';
 import type { Run } from '../domain/types.js';
 import type { FactScope } from './types.js';
@@ -21,8 +21,12 @@ export function scopesOfRun(run: Run, cwd = process.cwd()): FactScope[] {
   for (const target of run.scope.targets ?? []) {
     // **按文件判**（`isFile`）：porcelain 里可能有目录条目（`?? skills/`）或已被删掉的文件——
     // 目录喂给事实层会读成 EISDIR / 被静默跳过（真发现）。
+    // 同时挡掉二进制文件（图片/字体/压缩包/含 NUL 字节的文件）与超限大文件：
+    // 它们不是文本源码，放进作用域既会污染语言覆盖统计，又会被 duplicates/对象字面量正则扫出乱码甚至 `\u0000`（真事故）。
     const checker = createGitIgnoreChecker(target.repo);
-    const raw = target.files.map((file) => resolve(target.repo, file)).filter((file) => isFile(file));
+    const raw = target.files
+      .map((file) => resolve(target.repo, file))
+      .filter((file) => isFile(file) && !isOversized(file) && !isBinaryFile(file));
     const files = checker.filterPaths(raw).kept;
     if (files.length) scopes.push({ root: target.repo, files, repoRoot: findRepoRoot(target.repo), ignore: checker.report() });
   }
@@ -42,7 +46,7 @@ export function scopesOfRun(run: Run, cwd = process.cwd()): FactScope[] {
       if (isDir) {
         files.push(...listFilesUnder(abs, 2000, checker));
         root = root ?? abs;
-      } else if (isSourceFile(abs)) {
+      } else if (isSourceFile(abs) && !isOversized(abs) && !isBinaryFile(abs)) {
         files.push(abs);
         root = root ?? dirname(abs);
       }

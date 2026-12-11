@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-pro-tester",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "DSH 测试专家插件：以真实运行证据为核心，支持按提交记录/描述/测试套件治理发起多方向并行探针、可执行用例验证、逐条修复监督、人工裁决与覆盖率门禁治理。",
   "type": "module",
   "license": "MIT",
@@ -65,7 +65,7 @@
   "dsh": {
     "id": "pro-tester",
     "name": "测试专家",
-    "version": "0.3.0",
+    "version": "0.3.1",
     "permissions": "宿主侧：注册 pro-tester skill、九个 tester_* 工具（含按分析策略并行与事实采集、测试方案治理的 tester_coverage）、挂一条 /pro-tester 面板通道；只读执行 git（rev-parse/status/branch/log/diff）以列出提交记录；在本机读取测试范围内的源码与跑只读命令（wc/grep 等）以采集客观事实；**面板与探针可用插件自带的联网检索脚本（阿里云 IQS）核对框架最佳实践与 API 语义——只发技术查询词，不外传仓库内容，密钥可用 ALIYUN_IQS_API_KEY 覆盖，脚本路径可用 DSH_PRO_TESTER_WEB_SEARCH / DSH_PRO_TESTER_WEB_READ 覆盖**；状态落在 ~/.agent-mesh/pro-tester/。",
     "bundle": {
       "patch": "./cordis.patch.yml"

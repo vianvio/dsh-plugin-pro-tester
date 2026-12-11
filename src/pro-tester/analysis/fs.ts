@@ -8,7 +8,7 @@
  * `SKIP_DIRS` 的家在 `domain/skip-dirs.ts`（真发现 f_6950884d：它原先住在这里，git 层要横穿到
  * 事实层去取一份**与事实无关**的目录名单）。这里转出去，是给事实层内部沿用旧引用。
  */
-import { readdirSync, statSync } from 'node:fs';
+import { closeSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { SKIP_DIRS } from '../domain/skip-dirs.js';
 import { createGitIgnoreChecker, type GitIgnoreChecker } from './gitignore.js';
@@ -82,6 +82,53 @@ export function isOversized(file: string): boolean {
     return stat.isFile() && stat.size > MAX_FILE_BYTES;
   } catch {
     return false;
+  }
+}
+
+/** 常见二进制资源/字体/媒体/压缩包/数据库/编译产物后缀（不作为文本源码扫描）。 */
+const BINARY_EXT =
+  /\.(?:png|jpe?g|gif|webp|bmp|ico|icns|avif|tiff?|psd|heic|heif|mp3|wav|flac|ogg|m4a|aac|mp4|mov|avi|mkv|webm|ttf|otf|woff2?|eot|zip|tar|gz|tgz|bz2|xz|7z|rar|zst|pdf|docx?|xlsx?|pptx?|wasm|exe|dll|so|dylib|a|o|obj|pyc|pyo|class|jar|war|ear|bin|dat|db|sqlite3?|parquet|feather|arrow|npy|npz|pt|pth|onnx|safetensors|pb)$/i;
+
+/** 二进制内容嗅探上限（8 KiB，与 git / ripgrep 判据一致）：只读开头一小段判断是否含 `0x00`。 */
+const BINARY_PROBE_BYTES = 8192;
+
+export function isBinaryPath(path: string): boolean {
+  return BINARY_EXT.test(path);
+}
+
+/** 缓冲区前 `limit` 字节内含 NUL (`0x00`) 即判为二进制（或 UTF-16 等非 UTF-8 文本）。 */
+export function isBinaryBuffer(buf: Uint8Array, limit = buf.length): boolean {
+  const end = Math.min(buf.length, limit);
+  if (end <= 0) return false;
+  return Buffer.from(buf.buffer, buf.byteOffset, end).indexOf(0) !== -1;
+}
+
+/**
+ * 这个文件是不是二进制文件（不应进入文本源码分析作用域）。
+ *
+ * 先按已知二进制后缀快速命中（零磁盘 IO）；其余文件只嗅探前 8 KiB 是否含 `0x00`。
+ * 读不到、不存在、不是常规文件一律给 `false`（与 `isOversized` 同一语义，由调用方按各自判据处理）。
+ */
+export function isBinaryFile(file: string): boolean {
+  if (isBinaryPath(file)) return true;
+  let fd: number | undefined;
+  try {
+    const stat = statSync(file);
+    if (!stat.isFile() || stat.size === 0) return false;
+    fd = openSync(file, 'r');
+    const probe = Buffer.allocUnsafe(Math.min(stat.size, BINARY_PROBE_BYTES));
+    const read = readSync(fd, probe, 0, probe.length, 0);
+    return isBinaryBuffer(probe, read);
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore close error
+      }
+    }
   }
 }
 

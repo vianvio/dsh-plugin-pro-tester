@@ -12,7 +12,7 @@
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { MAX_FILE_BYTES, isOversized } from './fs.js';
+import { MAX_FILE_BYTES, isBinaryBuffer, isBinaryPath, isFile, isOversized } from './fs.js';
 import { lineAt, lineStarts, scanLanguageOf, scanSource, specifiersFromScan, type ScanResult } from './tokenize.js';
 
 /** 读一份文件的结果：读不到时**必须**带原因，不许压成空串。 */
@@ -35,7 +35,14 @@ export function readSource(file: string): ReadResult {
     if (isOversized(file)) {
       return { ok: false, reason: `文件超过 ${MAX_FILE_BYTES / 1048576}MB：不进范围、也不读` };
     }
-    return { ok: true, text: readFileSync(file, 'utf8') };
+    if (isBinaryPath(file) && isFile(file)) {
+      return { ok: false, reason: '二进制文件：不作为文本源码读取' };
+    }
+    const buf = readFileSync(file);
+    if (isBinaryBuffer(buf)) {
+      return { ok: false, reason: '二进制文件（含 NUL 字节）：不作为文本源码读取' };
+    }
+    return { ok: true, text: buf.toString('utf8') };
   } catch (error) {
     const reason = error instanceof Error && error.message ? error.message : String(error);
     return { ok: false, reason };
