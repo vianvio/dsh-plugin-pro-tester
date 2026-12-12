@@ -27,8 +27,8 @@ import { mkdir, readFile } from 'node:fs/promises';
  */
 const watch = process.argv.includes('--watch');
 const MODULE_ID = 'dsh-plugin-pro-tester';
-/** 从 external 名单里"捞"回来、必须打进产物的包。 */
-const BUNDLED = ['@deepseek-ai/dsh-atomic-write'];
+/** 从 external 名单里"捞"回来、必须打进产物的包（0.3.0 起 atomic-write 依赖 dsh-error，一并内联）。 */
+const BUNDLED = ['@deepseek-ai/dsh-atomic-write', '@deepseek-ai/dsh-error'];
 
 const pkg = JSON.parse(await readFile(new URL('./package.json', import.meta.url), 'utf8'));
 await mkdir('lib', { recursive: true });
@@ -38,7 +38,9 @@ const bundleListed = {
   name: 'bundle-listed-packages',
   setup(pluginBuild) {
     const pattern = new RegExp(`^(${BUNDLED.join('|')})$`);
-    pluginBuild.onResolve({ filter: pattern }, (args) => ({ path: createRequire(import.meta.url).resolve(args.path) }));
+    pluginBuild.onResolve({ filter: pattern }, (args) => ({
+      path: createRequire(args.importer || import.meta.url).resolve(args.path),
+    }));
   },
 };
 

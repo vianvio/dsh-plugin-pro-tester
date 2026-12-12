@@ -114,13 +114,43 @@ test('会话 → 活代理的找法：明确给了主会话 id 时，派探针�
   assert.equal(liveAgentFor({ get: () => undefined } as never, 'session-1'), undefined);
 });
 
-test('agents 服务的形状对着**真包**校一遍：get / roots / list 都在（不是对着替身想当然）', async () => {
-  // 「开始修复」与「派探针」都靠这个形状：`liveAgentFor` 调 `get(id)`，退一步时用 `roots()`。
+test('DSH 0.3.0（无 roots，仅有 list）：按 session header 筛顶层根代理，不误把子代理当主会话，且尊重 workingDirectory', async () => {
+  const { panelAgentSeams, sessionCwdOf } = await import('../src/pro-tester/host/agents.js');
+  const root = { id: 'root-1', session: { header: { cwd: '/repo/orig' } } };
+  const rewind = { id: 'rewind-1', session: { header: { cwd: '/repo/orig', origin: 'rewind', parentSession: 'archived-0' } } };
+  const childByOrigin = { id: 'child-1', session: { header: { cwd: '/repo/orig', origin: 'subagent', parentSession: 'root-1' } } };
+  const childByDepth = { id: 'child-2', session: { header: { cwd: '/repo/orig', delegationDepth: 1 } } };
+
+  const onlyOneRoot = {
+    get: (name: string) =>
+      name === 'agents' ? { get: (id: unknown) => (String(id) === 'root-1' ? root : undefined), list: () => [root, childByOrigin, childByDepth] } : undefined,
+  } as never;
+  assert.equal(liveAgentFor(onlyOneRoot, undefined, { guessSoleRoot: true }), root, '过滤掉 subagent 后仅剩唯一顶层会话时可命中');
+
+  const withRewind = {
+    get: (name: string) =>
+      name === 'agents' ? { get: () => undefined, list: () => [root, rewind, childByOrigin] } : undefined,
+  } as never;
+  assert.equal(liveAgentFor(withRewind, undefined, { guessSoleRoot: true }), undefined, 'rewind 属于普通顶层会话，两个顶层并存时不猜');
+
+  const withWorktree = {
+    get: (name: string) => {
+      if (name === 'agents') return { get: (id: unknown) => (String(id) === 'root-1' ? root : undefined), list: () => [root] };
+      if (name === 'workingDirectory') return { get: (session: unknown) => (session === root.session ? '/repo/.worktrees/feat' : '/default') };
+      return undefined;
+    },
+  } as never;
+  assert.equal(panelAgentSeams(withWorktree).sessionCwd('root-1'), '/repo/.worktrees/feat', '存在 workingDirectory 服务时跟随 worktree 目录');
+  assert.equal(sessionCwdOf({ inject: () => undefined, session: { header: {} } }, { get: () => '/default' }), undefined, '无 header.cwd 的会话不误用 deployment defaultDirectory');
+});
+
+test('agents 服务的形状对着**真包**校一遍：get / list 都在（0.3.0 已移除 roots，由 list 兜底）', async () => {
+  // 「开始修复」与「派探针」都靠这个形状：`liveAgentFor` 调 `get(id)`，0.2.x 退一步用 `roots()`、0.3.0 用 `list()`。
   // 替身比真实现宽容正是最危险的地方（`test/helpers/subagents.ts` 的注释自己就写着这句），
   // 所以这里 import 的是**真的** @deepseek-ai/dsh-agent。
   const { AgentRegistry } = await import('@deepseek-ai/dsh-agent');
   const proto = AgentRegistry.prototype as unknown as Record<string, unknown>;
-  for (const method of ['get', 'roots', 'list']) {
+  for (const method of ['get', 'list']) {
     assert.equal(typeof proto[method], 'function', `真包的 agents 服务必须有 ${method}()——我们读它`);
   }
 });

@@ -100,3 +100,81 @@ test('正常一轮不许报 warn：别让留痕变成噪音', async () => {
   assert.deepEqual(fake.warns(), []);
   assert.equal(fake.logged.some((line) => line.level === 'error'), false);
 });
+
+test('DSH 0.3.0：仅有 admit + rpc.handle（无 requestRejection）时优先走官方 rpc.handle、零警告且卸载可清理', async () => {
+  const logged: Logged[] = [];
+  const log = {
+    info: (scope: string, message: string, data?: Record<string, unknown>) => logged.push({ level: 'info', scope, message, ...(data ? { data } : {}) }),
+    warn: (scope: string, message: string, data?: Record<string, unknown>) => logged.push({ level: 'warn', scope, message, ...(data ? { data } : {}) }),
+    error: (scope: string, message: string, data?: Record<string, unknown>) => logged.push({ level: 'error', scope, message, ...(data ? { data } : {}) }),
+  };
+  let registeredChannel = '';
+  let disposed = false;
+  const cleanups: (() => void)[] = [];
+  installRpcChannel({
+    ctx: {
+      webServer: { register: () => { throw new Error('0.3.0 有 rpc.handle 时不应再绕道自挂路由'); } },
+      connection: {
+        admit: () => ({ peer: { id: 'p1' } }),
+        rpc: {
+          handle: (channel: string) => {
+            registeredChannel = channel;
+            return async () => { disposed = true; };
+          },
+        },
+      },
+      effect: (fn: () => () => void) => { cleanups.push(fn()); },
+    },
+    channel: '/pro-tester',
+    dispatch: async () => ({ ok: true, value: { v: 3 } }),
+    label: 'pro-tester',
+    log,
+    scopedToServices: () => {},
+  });
+  assert.equal(registeredChannel, '/pro-tester');
+  assert.deepEqual(logged.filter((l) => l.level !== 'info'), [], 'DSH 0.3.0 正常注册不得产生 warn/error');
+  for (const cleanup of cleanups) cleanup();
+  await Promise.resolve();
+  assert.equal(disposed, true, '卸载时必须触发 rpc.handle 返回的异步 disposer');
+});
+
+test('DSH 0.3.0 兜底：仅有 admit（无 rpc.handle）时照常自挂路由并按 admit 拒/放行', async () => {
+  const logged: Logged[] = [];
+  let handler: ((req: unknown, res: unknown, peer?: unknown) => Promise<void>) | undefined;
+  let admitResult: { peer?: unknown; rejection?: number } = { rejection: 503 };
+  installRpcChannel({
+    ctx: {
+      webServer: { register: (route: { handler?: typeof handler }) => { handler = route.handler; return () => {}; } },
+      connection: { admit: () => admitResult },
+    },
+    channel: '/pro-tester/rpc',
+    dispatch: async (method) => ({ ok: true, value: { method } }),
+    label: 'pro-tester',
+    log: {
+      info: (scope, message, data) => logged.push({ level: 'info', scope, message, ...(data ? { data } : {}) }),
+      warn: (scope, message, data) => logged.push({ level: 'warn', scope, message, ...(data ? { data } : {}) }),
+      error: (scope, message, data) => logged.push({ level: 'error', scope, message, ...(data ? { data } : {}) }),
+    },
+    scopedToServices: () => {},
+  });
+  assert.ok(handler);
+  const run = async (peer?: unknown) => {
+    const reply: { status?: number; body?: string } = {};
+    await handler!({ headers: {}, ...bodyOf(JSON.stringify({ type: 'client-request', rpcId: 'r4', method: 'pro-tester/state' })) }, {
+      writeHead: (status: number) => { reply.status = status; },
+      end: (body?: string) => { reply.body = body; },
+    }, peer);
+    return reply;
+  };
+  const denied = await run();
+  assert.equal(denied.status, 503);
+  assert.equal(denied.body, 'authentication unavailable');
+  // webServer 已鉴权并传入 peer 时不再重复拦截
+  const preAdmitted = await run({ id: 'peer-from-webserver' });
+  assert.equal(preAdmitted.status, 200);
+  assert.match(String(preAdmitted.body), /"ok":true/);
+  admitResult = { peer: { id: 'p2' } };
+  const admitted = await run();
+  assert.equal(admitted.status, 200);
+  assert.match(String(admitted.body), /"ok":true/);
+});

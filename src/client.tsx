@@ -53,10 +53,10 @@ function failureData(error: unknown) {
 export const inject = ['slots', 'sessions', 'connection'];
 type Call = (endpoint: string, payload?: unknown) => Promise<any>;
 
-/** The slot must shrink inside DSH's resident conversation scrollport. */
+/** The slot must shrink inside DSH's resident conversation scrollport and isolate z-index from the active tab bar. */
 export function ProTesterView(props: PanelProps) {
   return (
-    <div data-pro-tester-view="" style={{ flex: '1 1 0', minHeight: 0, minWidth: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+    <div data-pro-tester-view="" style={{ flex: '1 1 0', minHeight: 0, minWidth: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden', isolation: 'isolate' }}>
       <ProTesterPanel key={props.sessionId ?? props.session?.().id} {...props} />
     </div>
   );

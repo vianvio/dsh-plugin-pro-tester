@@ -59,9 +59,38 @@ interface NodeishRequest {
   on(event: 'data' | 'end' | 'error', listener: (chunk?: unknown) => void): void;
 }
 interface NodeishResponse { writeHead(status: number, headers?: Record<string, string>): void; end(body?: string): void }
+type TrustFence = (request: unknown) => number | undefined;
+interface ConnectionLike {
+  /** DSH 0.2.x 的信任检查方法；0.3.0 移除，改由 `admit()` 与 `webServer` 路由级鉴权取代。 */
+  requestRejection?: TrustFence;
+  /** DSH 0.3.0 的统一准入方法：返回 `{ peer }` 或 `{ rejection: 401 | 403 | 503 }`。 */
+  admit?: (request: unknown) => { peer?: unknown; rejection?: number } | undefined;
+  rpc?: {handle: (channel: string, handler: RpcDispatch) => unknown};
+}
 interface Scope {
   webServer?: {register?: (route: unknown) => unknown};
-  connection?: {requestRejection?: (request: unknown) => number | undefined; rpc?: {handle: (channel: string, handler: RpcDispatch) => unknown}};
+  connection?: ConnectionLike;
+}
+
+/** 归一化两代 DSH 的信任检查：0.2.x 用 `requestRejection`，0.3.0 用 `admit`。 */
+function resolveFence(connection: ConnectionLike | undefined): TrustFence | undefined {
+  if (typeof connection?.requestRejection === 'function') {
+    const fn = connection.requestRejection;
+    return (request) => fn.call(connection, request);
+  }
+  if (typeof connection?.admit === 'function') {
+    const fn = connection.admit;
+    return (request) => {
+      const admission = fn.call(connection, request);
+      return typeof admission?.rejection === 'number' ? admission.rejection : undefined;
+    };
+  }
+  return undefined;
+}
+
+/** 是否为 DSH 0.3.0+ 的 connection（移除 `requestRejection`，新增 `admit`，`rpc.handle` 内置鉴权与 bridge）。 */
+function isV03Connection(connection: ConnectionLike | undefined): boolean {
+  return typeof connection?.requestRejection !== 'function' && typeof connection?.admit === 'function';
 }
 
 export function installRpcChannel(input: {
@@ -104,20 +133,51 @@ export function installRpcChannel(input: {
     webServer: readDirect(() => direct.webServer),
     connection: readDirect(() => direct.connection),
   };
+  const tryConnectionRpc = (scope: Scope, owner: unknown): boolean => {
+    const rpc = scope.connection?.rpc;
+    if (typeof rpc?.handle !== 'function') return false;
+    try {
+      const disposeHandle = rpc.handle(channel, dispatch);
+      if (typeof disposeHandle === 'function') {
+        registerEffect(owner, () => {
+          try {
+            const pending = (disposeHandle as () => unknown)();
+            if (pending && typeof (pending as PromiseLike<unknown>).then === 'function') {
+              void Promise.resolve(pending).catch(() => {});
+            }
+          } catch { /* 卸载清理不向外抛 */ }
+        }, `${label}: unregister ${channel} rpc`);
+      }
+      log.info('rpc', `${channel} 已注册（DSH connection）`);
+      live = true; via = 'connection';
+      clearWatchdog();
+      return true;
+    } catch (error) {
+      log.warn('rpc', `${channel} 通过 DSH connection 注册失败`, {error: error instanceof Error ? error.message : String(error)});
+      return false;
+    }
+  };
   const tryRegister = (scope: Scope, owner: unknown): boolean => {
+    // DSH 0.3.0+ 的 `connection.rpc.handle` 已修复隔离读取并统一走 `auth: 'required'` + `bridge`，优先走官方路径。
+    if (isV03Connection(scope.connection) && tryConnectionRpc(scope, owner)) return true;
+
     // **不要把方法拆出来单独调用**：`register` 内部要读 `this.prefixes`，拆出来 `this` 就丢了
     // （第一版就是这么错的，真 DSH 上回 `Cannot read properties of undefined (reading 'prefixes')`）。
     const webServer = scope.webServer;
     const connection = scope.connection;
-    const fence = connection?.requestRejection;
+    const fence = resolveFence(connection);
 
     // 自己挂：只借 DSH 的 webServer 与它自己的信任检查。
-    if (typeof webServer?.register !== 'function' || typeof fence !== 'function') {
-      log.warn('rpc', `${channel} 这条 context 上看不到 webServer/信任检查`, {webServer: typeof webServer?.register === 'function', requestRejection: typeof fence === 'function'});
+    if (typeof webServer?.register !== 'function' || !fence) {
+      log.warn('rpc', `${channel} 这条 context 上看不到 webServer/信任检查`, {
+        webServer: typeof webServer?.register === 'function',
+        requestRejection: typeof connection?.requestRejection === 'function',
+        admit: typeof connection?.admit === 'function',
+      });
       return false;
     }
     try {
-      const disposeRoute = webServer.register({kind: 'prefix', path: channel, handler: makeOwnHandler({channel, dispatch, label, fence, connection, log})});
+      const disposeRoute = webServer.register({kind: 'prefix', path: channel, handler: makeOwnHandler({channel, dispatch, label, fence, log})});
       if (typeof disposeRoute === 'function') {
         registerEffect(owner, () => { (disposeRoute as () => void)(); }, `${label}: unregister ${channel} route`);
       }
@@ -143,16 +203,8 @@ export function installRpcChannel(input: {
   input.scopedToServices(ctx, ['connection', 'webServer'], (scoped) => {
     if (tryRegister(scoped as Scope, scoped)) return;
     // 3) 都挂不上 → 退回 DSH 的规范路径。
-    try {
-      const disposeHandle = (scoped as Scope).connection?.rpc?.handle(channel, dispatch);
-      if (typeof disposeHandle === 'function') {
-        registerEffect(scoped, () => { (disposeHandle as () => void)(); }, `${label}: unregister ${channel} rpc`);
-      }
-      log.info('rpc', `${channel} 已注册（DSH connection）`);
-      live = true; via = 'connection';
-      clearWatchdog();
-    } catch (error) {
-      log.error('rpc', `${channel} 三种注册方式都失败`, {error: error instanceof Error ? error.message : String(error), hint: '客户端会看到 HTTP 405'});
+    if (!tryConnectionRpc(scoped as Scope, scoped)) {
+      log.error('rpc', `${channel} 三种注册方式都失败`, {hint: '客户端会看到 HTTP 405'});
     }
   });
   finish();
@@ -173,10 +225,10 @@ export function installRpcChannel(input: {
   }
 }
 
-/** 我们自己那条路由：协议照 DSH 的 `rpcFetchHandler`，信任检查用它自己的。 */
-function makeOwnHandler(input: {channel: string; dispatch: RpcDispatch; label: string; fence: (request: unknown) => number | undefined; connection: unknown; log: RpcLog}) {
-  const {channel, dispatch, label, fence, connection, log} = input;
-  return async (request: NodeishRequest, response: NodeishResponse) => {
+/** 我们自己那条路由：协议照 DSH 的 `rpcFetchHandler`，信任检查用它自己的（0.3.0 已由 webServer 鉴权传入 peer 时不再重复拦截）。 */
+function makeOwnHandler(input: {channel: string; dispatch: RpcDispatch; label: string; fence: TrustFence; log: RpcLog}) {
+  const {channel, dispatch, label, fence, log} = input;
+  return async (request: NodeishRequest, response: NodeishResponse, peer?: unknown) => {
     // 与 DSH 一致：只收 POST，其余一律 404（这条路径上没有别的东西）。
     // **每一条静默拒绝都留一行 warn**（真发现）：从前这几处什么都不记，客户端只看到 404/413/400，
     // 而日志里一个字都没有——"面板打不开"这类问题因此完全查不到（宿主半的日志是唯一的现场）。
@@ -184,11 +236,11 @@ function makeOwnHandler(input: {channel: string; dispatch: RpcDispatch; label: s
       log.warn('rpc', `${channel} 收到非 POST 请求（回 404）`, {method: request.method ?? 'GET', url: request.url});
       response.writeHead(404); response.end('not found'); return;
     }
-    const rejection = fence.call(connection, request);
+    const rejection = peer === undefined ? fence(request) : undefined;
     if (rejection !== undefined) {
       log.warn('rpc', `${channel} 被信任检查挡下（回 ${rejection}）`, {status: rejection, url: request.url});
       response.writeHead(rejection);
-      response.end(rejection === 401 ? 'unauthorized' : 'forbidden');
+      response.end(rejection === 401 ? 'unauthorized' : rejection === 503 ? 'authentication unavailable' : 'forbidden');
       return;
     }
     const endpoint = new URL(request.url ?? '/', 'http://dsh.internal').pathname.slice(channel.length).replace(/^\//, '');

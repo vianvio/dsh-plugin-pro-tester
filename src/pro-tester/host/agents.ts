@@ -19,27 +19,61 @@ import { readService } from './services.js';
 export interface AgentSeam {
   inject(message: unknown): void;
   /**
-   * 这个 agent 的会话。**工作区在 `session.header.cwd`**——那是官方契约，不是我们发明的：
-   * `@deepseek-ai/dsh-tool-bash` 的 `resolveWorkdir` 与 `dsh-tool-fs` 的 `sessionCwd()` 读的都是它，
-   * 工具那条路（`tools/shared.ts` 的 `cwdOf`）读的也是它。面板那条路按会话 id 反查，靠的就是这里。
+   * 这个 agent 的会话。**工作区在 `session.header.cwd`**（DSH 0.3.0 另有 `workingDirectory.get(session)`
+   * 跟踪 worktree 等目录迁移）——工具那条路（`tools/shared.ts` 的 `cwdOf`）与面板反查共用这组契约。
    */
-  session?: { header?: { cwd?: unknown } };
+  session?: {
+    header?: {
+      cwd?: unknown;
+      origin?: unknown;
+      parentSession?: unknown;
+      delegationDepth?: unknown;
+    };
+  };
+}
+
+export interface WorkingDirectorySeam {
+  get?(session: unknown): string;
 }
 
 /**
- * 某个 agent 的工作区：`session.header.cwd`（非空字符串才算数，别的类型一律"读不到"）。
+ * 某个 agent 的工作区：有 `session.header.cwd` 时优先读 0.3.0 `workingDirectory.get(session)`
+ * （覆盖 worktree 迁移后的真实目录），否则回退 `session.header.cwd`。
  *
  * 拿不到就返回 `undefined`——面板那条路（`cwdForPanel`）会退到进程目录，但**来源会一起报出去**，
  * 让"取不到"变成一句看得见的话，而不是一个看起来正常的错误目录。
  */
-export function sessionCwdOf(agent: AgentSeam | undefined): string | undefined {
-  const cwd = agent?.session?.header?.cwd;
-  return typeof cwd === 'string' && cwd.trim() ? cwd.trim() : undefined;
+export function sessionCwdOf(agent: AgentSeam | undefined, workingDirectory?: WorkingDirectorySeam): string | undefined {
+  const session = agent?.session;
+  const headerCwd = typeof session?.header?.cwd === 'string' && session.header.cwd.trim()
+    ? session.header.cwd.trim()
+    : undefined;
+  if (headerCwd && session && typeof workingDirectory?.get === 'function') {
+    try {
+      const active = workingDirectory.get(session);
+      if (typeof active === 'string' && active.trim()) return active.trim();
+    } catch { /* 读不到 workingDirectory 时回退 session.header.cwd */ }
+  }
+  return headerCwd;
 }
 
 export interface AgentsSeam {
   get(id: unknown): AgentSeam | undefined;
+  /** DSH 0.2.x 提供 `roots()`；DSH 0.3.0 移除 `roots()`，改为经 `list()` 按 session header 筛顶层会话。 */
   roots?(): AgentSeam[];
+  list?(): AgentSeam[];
+}
+
+function isSubagent(agent: AgentSeam): boolean {
+  const header = agent.session?.header;
+  return header?.origin === 'subagent'
+    || (typeof header?.delegationDepth === 'number' && header.delegationDepth > 0);
+}
+
+function rootAgentsOf(agents: AgentsSeam): AgentSeam[] | undefined {
+  if (typeof agents.roots === 'function') return agents.roots();
+  if (typeof agents.list === 'function') return agents.list().filter((agent) => !isSubagent(agent));
+  return undefined;
 }
 
 /** agents 服务（没有就是 undefined：这台宿主接不上会话）。 */
@@ -62,7 +96,7 @@ export function liveAgentFor(ctx: Context, sessionId?: string, options: { guessS
   if (!agents) return undefined;
   const exact = sessionId ? agents.get(SessionId(sessionId)) : undefined;
   if (exact || sessionId || !options.guessSoleRoot) return exact;
-  const roots = agents.roots?.();
+  const roots = rootAgentsOf(agents);
   return roots?.length === 1 ? roots[0] : undefined;
 }
 
@@ -70,7 +104,7 @@ export function liveAgentFor(ctx: Context, sessionId?: string, options: { guessS
  * 面板要的那两个"按会话 id 拿活 Agent"的口子，**成对给出**：
  *
  * * `resolveParent` —— 派探针的父代理（**不猜**根 agent：猜错就是把探针派到别人的会话上去跑）；
- * * `sessionCwd` —— 那个会话的工作区（`session.header.cwd`，与 bash/fs 工具读的是同一个字段）。
+ * * `sessionCwd` —— 那个会话的工作区（`workingDirectory.get` / `session.header.cwd`）。
  *
  * 成对给的理由：两个口子必须由**同一个** `liveAgentFor` 决定"谁是这个会话的 agent"，分成两处接线
  * 迟早会出现"派探针看的是 A、工作区算的是 B"。而 `sessionCwd` 是面板那条路的第二道保险：
@@ -79,5 +113,8 @@ export function liveAgentFor(ctx: Context, sessionId?: string, options: { guessS
  */
 export function panelAgentSeams(ctx: Context): { resolveParent: (sessionId?: string) => AgentSeam | undefined; sessionCwd: (sessionId?: string) => string | undefined } {
   const agentOf = (sessionId?: string): AgentSeam | undefined => liveAgentFor(ctx, sessionId);
-  return { resolveParent: agentOf, sessionCwd: (sessionId) => sessionCwdOf(agentOf(sessionId)) };
+  return {
+    resolveParent: agentOf,
+    sessionCwd: (sessionId) => sessionCwdOf(agentOf(sessionId), readService<WorkingDirectorySeam>(ctx, 'workingDirectory')),
+  };
 }
