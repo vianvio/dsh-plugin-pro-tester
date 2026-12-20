@@ -16,6 +16,7 @@ import { pushEvent, settleOrphans } from '../persistence/mutations.js';
 import { RunStores } from '../persistence/stores.js';
 import { goodTesterTools, TOOL_NAMES } from '../tools/index.js';
 import { caseIo, disposeActiveCases } from './case-io.js';
+import { workingDirectoryFor } from './agents.js';
 import { attachHostDiagnostics, BUILD_MARKER, diag, PLUGIN_VERSION } from './diagnostics.js';
 import { installFixLoopFor } from './fix-loop.js';
 import { logPanelCall, panelWiring, reuseSeam, sessionIdOfPayload, stopAllSessions } from './panel-wiring.js';
@@ -28,7 +29,8 @@ import type { RunStore } from '../persistence/run-store.js';
 import type { SubagentSeam } from '../dispatch/seam.js';
 
 export function install(ctx: Context) {
-  attachHostDiagnostics(ctx as never);
+  let closeChannel: ReturnType<typeof installRpcChannel> | undefined;
+  attachHostDiagnostics(ctx as never, () => closeChannel?.());
 
   const stores = new RunStores({
     log: (message, data) => diag.info('store', message, data),
@@ -42,7 +44,7 @@ export function install(ctx: Context) {
   ctx.effect(() => () => {
     cancelAllVerifyJobs();
     disposeActiveCases();
-    void stopAllSessions(subagents());
+    return stopAllSessions(subagents());
   }, 'pro-tester: dispose active probes, verify sweeper, and case processes');
 
   // 0) 后台清理上一进程遗留的孤儿探针任务。
@@ -92,6 +94,7 @@ export function install(ctx: Context) {
 
   // 2) 工具与面板共享同一套停止/追踪/清理/用例执行与复用能力。
   const toolDeps: Parameters<typeof goodTesterTools>[0] = {
+    sessionCwd: (agent) => workingDirectoryFor(ctx, agent),
     storeFor: (sessionId) => stores.for(sessionId), subagents, webRecipe: webRecipeNow, contractRecipe: contractRecipeNow,
     reportFile: reportFileIo, readResultFile: readResultFileFor, cleanup: cleanupProbeArtifacts, runCase, signalFor, trackChild,
     reuseFor: (sessionId) => reuseSeam({ service: subagents(), sessionId, signalFor }),
@@ -102,7 +105,7 @@ export function install(ctx: Context) {
   diag.info('load', '工具已注册', { tools: [...TOOL_NAMES] });
 
   // 3) 面板 RPC 通道。
-  installRpcChannel({
+  closeChannel = installRpcChannel({
     ctx, channel: '/pro-tester', label: 'pro-tester', log: diag, scopedToServices,
     onFailure: (reason: string) => ctx.logger?.error?.(`[pro-tester] RPC 通道注册失败，面板不可用：${reason}`),
     dispatch: async (endpoint, payload) => {

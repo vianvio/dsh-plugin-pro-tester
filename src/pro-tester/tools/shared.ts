@@ -20,6 +20,8 @@ export interface ToolExec {
 }
 
 export interface ToolDeps {
+  /** 由宿主读取调用者的当前工作树，避免工具层依赖 Cordis。 */
+  sessionCwd?: (agent: ToolExec['agent']) => string | undefined;
   /**
    * **这个会话**的那份 run（按会话隔离：不同会话互不干扰）。
    * 会话 id 从 `exec.agent.session.id` 来——工具总是某个 agent 调起来的；拿不到时落进"无会话"桶。
@@ -92,18 +94,15 @@ export interface CallCwd {
  * （`~/.dsh/profiles/<profile>` 或某个模块目录）——在那里扫仓库只会得到 `repos: []`；而内置工具与面板
  * 走的是另一条路（`agent.session.header.cwd`），于是"只有这个插件掉队"（用户报的真实故障）。
  *
- * 会话工作区是官方契约：`@deepseek-ai/dsh-tool-bash` 的 `resolveWorkdir` 用
- * `exec.agent?.session.header.cwd`，`dsh-tool-fs` 的 `sessionCwd()` 同源（它自己的注释写着"不是服务器的
- * 启动目录"），17 个官方包在读它。我们本来就在同一个 `exec.agent.session` 上取 id（`sessionOf`），
- * 取 cwd 不需要任何新能力。
+ * 有宿主解析器时现读会话工作区。独立使用工具时保留旧会话头的兼容路径。
  *
  * `process.cwd()` 只留作最后兜底（无 agent 的 SDK/PTC 调用、会话头里没有 cwd）——但**来源会跟着返回值
  * 一起报出去**，让"找错目录"变成一句看得见的话，而不是一个看起来正常的空结果。
  */
-export function cwdOf(exec: ToolExec | undefined, explicit?: string): CallCwd {
+export function cwdOf(exec: ToolExec | undefined, explicit?: string, sessionCwd?: ToolDeps['sessionCwd']): CallCwd {
   const asked = explicit?.trim();
   if (asked) return { cwd: asked, source: 'args' };
-  const header = exec?.agent?.session?.header?.cwd;
-  if (typeof header === 'string' && header.trim()) return { cwd: header, source: 'session' };
+  const current = sessionCwd?.(exec?.agent) ?? exec?.agent?.session?.header?.cwd;
+  if (typeof current === 'string' && current.trim()) return { cwd: current.trim(), source: 'session' };
   return { cwd: process.cwd(), source: 'process' };
 }

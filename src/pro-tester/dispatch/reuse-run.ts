@@ -46,6 +46,7 @@ export async function runViaReuse(deps: DispatchDeps, task: DispatchTaskInput, k
   // 在投追问**之前**采样 since：避免同步或极快写出草稿时 mtime 早于 since 被判陈旧。
   const since = Date.now();
   const sent = await reuse.followup(kept.childId, text);
+  if (deps.signal.aborted) return undefined;
   if (!sent.ok) {
     (deps.logWarn ?? deps.log)?.(`复用失败（追问没投出去）：${sent.error ?? ''}——已摘除并改新起`, { task: task.label, childId: kept.childId });
     await reuse.evict?.(key.key, deps.parent);
@@ -55,6 +56,7 @@ export async function runViaReuse(deps: DispatchDeps, task: DispatchTaskInput, k
 
   const draftTimeoutMs = deps.probeTimeoutMs && deps.probeTimeoutMs > 0 ? deps.probeTimeoutMs : DRAFT_TIMEOUT_MS;
   const draft = await reuse.awaitDraft(draftPath, since, draftTimeoutMs, deps.run);
+  if (deps.signal.aborted && !draft?.trim()) return undefined;
   if (!draft?.trim()) {
     (deps.logWarn ?? deps.log)?.('复用失败（等不到结果文件）——已摘除并改新起', { task: task.label, childId: kept.childId });
     await reuse.evict?.(key.key, deps.parent);

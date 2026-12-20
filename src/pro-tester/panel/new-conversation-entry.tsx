@@ -60,7 +60,7 @@ export function NewConversationEntry({ session, call, panelSession }: NewConvers
             </button>
           </header>
           <div className="pt-new-entry-body">
-            <ProTesterPanel call={call} session={panelSession} sessionId={current.id} cwd={current.cwd} />
+            <ProTesterPanel call={call} session={panelSession} sessionId={current.id} />
           </div>
         </dialog>
       )}

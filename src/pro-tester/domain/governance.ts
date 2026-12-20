@@ -8,6 +8,7 @@
 import { isRunnable } from './case.js';
 import {
   GOVERNANCE_DIR,
+  caseScenarioIds,
   caseTargetOf,
   isManagedCaseTarget,
   managedCases,
@@ -186,19 +187,25 @@ export interface GovernanceSnapshot extends GovernanceState {
   note?: string;
 }
 
+export interface ScenarioCoverCase {
+  scenarioId?: string;
+  scenarioIds?: readonly string[];
+  status?: string;
+  target?: string;
+  path?: string;
+  command?: string;
+}
+
 /**
  * 某条场景被哪些正式用例覆盖（单一真相：同时供 `scenarioStats`、工具回执与面板卡片消费）。
  *
- * 优先认 `.pro-tester/cases/` 磁盘扫描出的 `@scenario` 绑定，兼容 `GovernanceState.cases` 与旧 `coveredBy`。
+ * 优先认 `.pro-tester/cases/` 磁盘扫描出的 `@scenario` 绑定（支持多行），兼容 `GovernanceState.cases` 与旧 `coveredBy`。
  */
-export function scenarioCoverRefs(
-  scenario: Scenario,
-  cases: readonly { scenarioId?: string; status?: string; target?: string; path?: string; command?: string }[],
-): string[] {
+export function scenarioCoverRefs(scenario: Scenario, cases: readonly ScenarioCoverCase[]): string[] {
   const refs = new Set<string>();
   for (const item of cases) {
     if (item.status === 'dropped') continue;
-    if (item.scenarioId === scenario.id) {
+    if (caseScenarioIds(item).includes(scenario.id)) {
       const ref = item.path ?? item.target ?? item.command;
       if (ref) refs.add(ref);
     }
@@ -210,10 +217,7 @@ export function scenarioCoverRefs(
 }
 
 /** 某条场景有没有被覆盖（单一判据：彻底消除"顶部显示 100%、卡片标缺口"的分叉）。 */
-export function isScenarioCovered(
-  scenario: Scenario,
-  cases: readonly { scenarioId?: string; status?: string; target?: string; path?: string; command?: string }[],
-): boolean {
+export function isScenarioCovered(scenario: Scenario, cases: readonly ScenarioCoverCase[]): boolean {
   return scenarioCoverRefs(scenario, cases).length > 0;
 }
 
@@ -224,8 +228,8 @@ export function isScenarioCovered(
  */
 export function effectiveCoverPool(
   state: GovernanceState,
-  diskCases?: readonly { scenarioId?: string; path?: string; command?: string }[],
-): readonly { scenarioId?: string; status?: string; target?: string; path?: string; command?: string }[] {
+  diskCases?: readonly ScenarioCoverCase[],
+): readonly ScenarioCoverCase[] {
   if (!diskCases) return managedCases(state);
   const external = managedCases(state).filter((item) => {
     const target = (item.target ?? caseTargetOf(item)).replace(/^\.\//, '');
@@ -237,7 +241,7 @@ export function effectiveCoverPool(
 /** 场景覆盖的现状（面板的数字行、工具的回执、探针事实读的都是它）。 */
 export function scenarioStats(
   state: GovernanceState,
-  diskCases?: readonly { scenarioId?: string; path?: string; command?: string }[],
+  diskCases?: readonly ScenarioCoverCase[],
 ): ScenarioStats {
   const scenarios = state.scenarios;
   const confirmed = scenarios.filter((item) => item.status === 'confirmed');
@@ -267,7 +271,7 @@ export interface GovernanceSummary {
 
 export function governanceSummary(
   state: GovernanceState,
-  diskCases?: readonly { scenarioId?: string; path?: string; command?: string }[],
+  diskCases?: readonly ScenarioCoverCase[],
 ): GovernanceSummary {
   const stats = scenarioStats(state, diskCases);
   const measured = normalizeMeasurement(state.coverage);

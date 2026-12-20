@@ -123,7 +123,7 @@ test('DSH 0.3.0（无 roots，仅有 list）：按 session header 筛顶层根�
 
   const onlyOneRoot = {
     get: (name: string) =>
-      name === 'agents' ? { get: (id: unknown) => (String(id) === 'root-1' ? root : undefined), list: () => [root, childByOrigin, childByDepth] } : undefined,
+      name === 'agents' ? { get: (id: unknown) => (String(id) === 'root-1' ? root : undefined), list: () => [root, childByOrigin] } : undefined,
   } as never;
   assert.equal(liveAgentFor(onlyOneRoot, undefined, { guessSoleRoot: true }), root, '过滤掉 subagent 后仅剩唯一顶层会话时可命中');
 
@@ -133,6 +133,18 @@ test('DSH 0.3.0（无 roots，仅有 list）：按 session header 筛顶层根�
   } as never;
   assert.equal(liveAgentFor(withRewind, undefined, { guessSoleRoot: true }), undefined, 'rewind 属于普通顶层会话，两个顶层并存时不猜');
 
+  let inspected = 0;
+  const later = { get session() { inspected++; return root.session; } };
+  const agents = { get: () => undefined, list: () => [root, childByDepth, later] };
+  const runtimeCtx = (rootOf?: (a: unknown) => unknown) => ({
+    get: (name: string) => name === 'agents' ? agents : name === 'subagents' && rootOf ? { rootOf } : undefined,
+  } as never);
+  for (const ctx of [runtimeCtx(), runtimeCtx((a) => a), runtimeCtx(() => { throw new Error('unknown owner'); })]) {
+    assert.equal(liveAgentFor(ctx, undefined, { guessSoleRoot: true }), undefined);
+  }
+  assert.equal(inspected, 0, '遇到第二个根即停止，不触碰后续会话头');
+  assert.equal(liveAgentFor(runtimeCtx(() => root), undefined, { guessSoleRoot: true }), root);
+
   const withWorktree = {
     get: (name: string) => {
       if (name === 'agents') return { get: (id: unknown) => (String(id) === 'root-1' ? root : undefined), list: () => [root] };
@@ -141,7 +153,13 @@ test('DSH 0.3.0（无 roots，仅有 list）：按 session header 筛顶层根�
     },
   } as never;
   assert.equal(panelAgentSeams(withWorktree).sessionCwd('root-1'), '/repo/.worktrees/feat', '存在 workingDirectory 服务时跟随 worktree 目录');
-  assert.equal(sessionCwdOf({ inject: () => undefined, session: { header: {} } }, { get: () => '/default' }), undefined, '无 header.cwd 的会话不误用 deployment defaultDirectory');
+  const blank = { session: { header: {} } };
+  assert.equal(sessionCwdOf(blank, { get: () => '/default' }), undefined, '无 header.cwd 的会话不误用 deployment defaultDirectory');
+  const service = { get: () => '/default', defaultDirectory: '/default' };
+  assert.equal(sessionCwdOf(blank, service), undefined);
+  assert.equal(sessionCwdOf(blank, { ...service, get: () => '/worktree' }), '/worktree');
+  const projections = { getProjections: () => ({ values: { workingDirectory: '/default' } }) };
+  assert.equal(sessionCwdOf(blank, service, { projections }), '/default', '明确迁移至部署默认路径也应采用');
 });
 
 test('agents 服务的形状对着**真包**校一遍：get / list 都在（0.3.0 已移除 roots，由 list 兜底）', async () => {

@@ -12,12 +12,14 @@ import { basename, join, relative, sep } from 'node:path';
 import {
   CASES_DIR,
   GOVERNANCE_DIR,
+  GOVERNANCE_FILE,
   caseCommandOf,
   parseCaseHeader,
   type SuiteCaseInfo,
   type SuiteOverlapGroup,
   type SuiteScan,
 } from '../domain/governance-cases.js';
+import { normalizeGovernance } from '../domain/governance.js';
 import { MANAGED_ROOT_ENTRIES, TEMP_RUNS_SUBDIR } from '../domain/temp-files.js';
 import { TEST_FILE_NAME_RE } from './fs.js';
 import { countAsserts, countCases, createSourceAccess, type SourceAccess } from './imports.js';
@@ -193,11 +195,35 @@ function suiteSignature(repoRoot: string, files: string[]): string {
   }
   const cfgPath = join(rootDir, 'config.json');
   try {
-    parts.push(`cfg:${statSync(cfgPath).mtimeMs}`);
+    const st = statSync(cfgPath);
+    parts.push(`cfg:${st.mtimeMs}:${st.size}`);
   } catch {
     parts.push('cfg:0');
   }
+  const govPath = join(repoRoot, GOVERNANCE_FILE);
+  try {
+    const st = statSync(govPath);
+    parts.push(`gov:${st.mtimeMs}:${st.size}`);
+  } catch {
+    parts.push('gov:0');
+  }
   return parts.join('|');
+}
+
+function loadKnownScenarioIds(repoRoot: string, reader: SourceAccess): Set<string> | undefined {
+  const govPath = join(repoRoot, GOVERNANCE_FILE);
+  if (!existsSync(govPath)) return undefined;
+  const read = reader.read(govPath);
+  if (!read.ok) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(read.text);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+    if (!Array.isArray((parsed as Record<string, unknown>).scenarios)) return undefined;
+    const state = normalizeGovernance(parsed, repoRoot);
+    return new Set(state.scenarios.map((s) => s.id));
+  } catch {
+    return undefined;
+  }
 }
 
 /** 扫描 `<repoRoot>/.pro-tester/cases/` 正式套件与 `.pro-tester/` 野生残留（自动复用 mtime 缓存）。 */
@@ -213,6 +239,7 @@ export function scanManagedSuite(repoRoot: string, source?: SourceAccess): Suite
 
   const reader = source ?? createSourceAccess();
   const testRunner = loadRepoConfig(repoRoot).config.testRunner;
+  const knownScenarioIds = loadKnownScenarioIds(repoRoot, reader);
   const profiled: { info: SuiteCaseInfo; titles: string[] }[] = [];
 
   for (const file of files) {
@@ -221,7 +248,16 @@ export function scanManagedSuite(repoRoot: string, source?: SourceAccess): Suite
     const raw = read.text;
     const relPath = toPosix(relative(repoRoot, file));
     const header = parseCaseHeader(raw);
+    const declaredIds = header.scenarioIds ?? [];
+    const invalidSet = new Set<string>(header.invalidScenarios ?? []);
+    if (knownScenarioIds) {
+      for (const sid of declaredIds) {
+        if (!knownScenarioIds.has(sid)) invalidSet.add(sid);
+      }
+    }
+    const invalidScenarios = [...invalidSet];
     const kind = inferKind(relPath);
+    const missingScenario = kind === 'e2e' && declaredIds.length === 0;
     const maskedComments = reader.comments(file);
     const maskedCode = reader.code(file);
     const tests = countCases(maskedCode);
@@ -238,7 +274,10 @@ export function scanManagedSuite(repoRoot: string, source?: SourceAccess): Suite
       kind,
       purpose,
       missingHeader: !header.purpose,
-      ...(header.scenarioId ? { scenarioId: header.scenarioId } : {}),
+      ...(declaredIds[0] ? { scenarioId: declaredIds[0] } : {}),
+      ...(declaredIds.length ? { scenarioIds: declaredIds } : {}),
+      ...(missingScenario ? { missingScenario: true } : {}),
+      ...(invalidScenarios.length ? { invalidScenarios } : {}),
       command: header.command ?? caseCommandOf({ kind, id, target: relPath }, testRunner),
       lines,
       tests,
@@ -259,6 +298,8 @@ export function scanManagedSuite(repoRoot: string, source?: SourceAccess): Suite
     e2e: cases.filter((c) => c.kind === 'e2e').length,
     unit: cases.filter((c) => c.kind === 'unit').length,
     missingHeaders: cases.filter((c) => c.missingHeader).length,
+    missingScenarios: cases.filter((c) => c.missingScenario).length,
+    invalidScenarios: cases.filter((c) => (c.invalidScenarios?.length ?? 0) > 0).length,
     zeroAsserts: cases.filter((c) => c.zeroAsserts).length,
     fragments: cases.filter((c) => c.fragment).length,
     misplaced: cases.filter((c) => c.misplaced).length,

@@ -31,7 +31,8 @@ export function ProTesterPanel(props: PanelProps) {
   const { call } = props;
   const mainRef = useRef<HTMLElement>(null);
   const ownerSession = props.session?.() ?? {};
-  const cwd = props.cwd ?? ownerSession.cwd;
+  // 只有显式选择的目录可覆盖实时工作区。绑定层另传原会话快照。
+  const cwd = props.cwd;
   const sessionId = props.sessionId ?? ownerSession.id;
   const { state, error, busy, act, setError } = useRunState(call, sessionId, props.state ?? null);
   const baseline = useGovernance(call, cwd, sessionId);

@@ -4,7 +4,7 @@
  * 单独成文件是为了让 `domain/governance.ts` 留在文件预算内；判据本身只有这一份——
  * 面板的四个数字、工具回执、注入主对话的任务书读的都是它。
  */
-import { COVERAGE_TARGETS, normalizeMeasurement, percent, scenarioStats, type GovernanceState } from './governance.js';
+import { COVERAGE_TARGETS, normalizeMeasurement, percent, scenarioStats, type GovernanceState, type ScenarioCoverCase } from './governance.js';
 
 /** 一条目标的达标判词（面板上的 chip 与工具回执共用）。 */
 export interface TargetVerdict {
@@ -22,7 +22,7 @@ export interface TargetVerdict {
  */
 export function governanceVerdicts(
   state: GovernanceState,
-  diskCases?: readonly { scenarioId?: string; path?: string; command?: string }[],
+  diskCases?: readonly ScenarioCoverCase[],
 ): { scenario: TargetVerdict; e2e: TargetVerdict; total: TargetVerdict } {
   const stats = scenarioStats(state, diskCases);
   const measured = normalizeMeasurement(state.coverage);

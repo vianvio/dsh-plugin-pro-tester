@@ -24,10 +24,10 @@ import {
   type Scenario,
 } from '../domain/governance.js';
 import { governanceVerdicts } from '../domain/governance-verdicts.js';
-import { caseStats, isManagedCaseTarget, normalizeCaseItem, type CaseItem } from '../domain/governance-cases.js';
+import { applyScenarioRejection, caseScenarioIds, caseStats, isManagedCaseTarget, normalizeCaseItem, type CaseItem } from '../domain/governance-cases.js';
 import { scanManagedSuite } from '../analysis/suite-scan.js';
 import { loadRepoConfig } from '../analysis/repo-config.js';
-import { mutateGovernance, saveGovernance } from '../persistence/governance-store.js';
+import { mutateGovernance, saveGovernance, unlinkScenarioFromCaseFiles } from '../persistence/governance-store.js';
 import { cwdOf, sessionOf, text, type ToolDeps, type ToolExec } from './shared.js';
 
 /**
@@ -65,6 +65,7 @@ const CASE_SCHEMA = {
     purpose: { type: 'string', description: '**这条用例是干什么的**（一句话；单测卡片上会显示它）。' },
     code: { type: 'string', description: '用例代码（含断言）。会写到项目目录 .pro-tester/cases/ 下，要能真跑。' },
     scenarioId: { type: 'string', description: '它覆盖哪条场景（e2e 应该都有；单测可以没有）。' },
+    scenarioIds: { type: 'array', items: { type: 'string' }, description: '共享模块覆盖的多条场景 id（各自独占一行 // @scenario <id>；兼容单值 scenarioId）。' },
     target: { type: 'string', description: '落点（相对仓库根；默认 .pro-tester/cases/<kind>/<id>.test.mjs）。' },
     command: { type: 'string', description: '跑它的命令（默认 `node --test <target>`）。' },
     status: { type: 'string', enum: ['new', 'kept', 'dropped'], description: 'new=探测刚新增；kept=治理评估后保留；dropped=淘汰（文件会被删掉）。' },
@@ -98,7 +99,7 @@ export function coverageTool(deps: ToolDeps) {
     isConcurrencySafe: () => true,
     async execute(args, exec: ToolExec) {
       // 治理是**按仓库**的：仓库 = 这次调用的工作区（`cwdOf` 的判据与 bash/fs 同源，别再猜一次）。
-      const repo = cwdOf(exec).cwd;
+      const repo = cwdOf(exec, undefined, deps.sessionCwd).cwd;
       const wanted = args.scenarios ?? [];
       const hasRates = args.e2e !== undefined || args.total !== undefined;
       const hasCases = Boolean(args.cases?.length) || Boolean(args.drop?.length);
@@ -115,20 +116,26 @@ export function coverageTool(deps: ToolDeps) {
         const updated: string[] = [];
         const removed: string[] = [];
         const dropped: string[] = [];
+        const rejectedUnlinks: { id: string; files: string[] }[] = [];
+        const retainedCases = new Set<string>();
+        const diskSnapshot = wanted.some((raw) => raw.status === 'rejected')
+          ? scanManagedSuite(repo).cases.map((c) => ({ ...c, ...(c.scenarioIds ? { scenarioIds: [...c.scenarioIds] } : {}) }))
+          : [];
         for (const raw of wanted) {
           const name = String(raw.name ?? '').trim();
           const existing = current.scenarios.find((item) => (raw.id ? item.id === raw.id : item.name === name));
           if (existing) {
-            // **被标"不需要"的场景直接删掉**（用户拍的：没必要记录）——顺带把台账与磁盘上绑定该场景的受管用例一并淘汰。
+            // **被标"不需要"的场景直接删掉**（用户拍的：没必要记录）——单场景受管用例一并淘汰，共享多场景文件仅解除绑定并保留。
             if (raw.status === 'rejected') {
-              current.scenarios = current.scenarios.filter((item) => item.id !== existing.id);
-              for (const item of current.cases) if (item.scenarioId === existing.id) item.status = 'dropped';
-              for (const disk of scanManagedSuite(repo).cases) {
-                if (disk.scenarioId !== existing.id) continue;
-                const already = current.cases.find((item) => item.target === disk.path);
-                if (already) already.status = 'dropped';
-                else current.cases.push({ id: nextCaseId(), kind: disk.kind, purpose: disk.purpose, code: '', target: disk.path, scenarioId: existing.id, status: 'dropped', at: Date.now() });
+              const plan = applyScenarioRejection(current, existing.id, diskSnapshot, nextCaseId);
+              for (const disk of diskSnapshot) {
+                const nextIds = caseScenarioIds(disk).filter((id) => id !== existing.id);
+                disk.scenarioId = nextIds[0];
+                if (nextIds.length) disk.scenarioIds = nextIds;
+                else delete disk.scenarioIds;
               }
+              if (plan.unlinkFiles.length) rejectedUnlinks.push({ id: existing.id, files: plan.unlinkFiles });
+              for (const retained of plan.retainedCases) retainedCases.add(retained);
               removed.push(existing.name);
               continue;
             }
@@ -160,7 +167,18 @@ export function coverageTool(deps: ToolDeps) {
           if (existing) {
             if (typeof raw.purpose === 'string' && raw.purpose.trim()) existing.purpose = raw.purpose.trim();
             if (typeof raw.code === 'string' && raw.code.trim()) existing.code = raw.code;
-            if (typeof raw.scenarioId === 'string') existing.scenarioId = raw.scenarioId.trim() || undefined;
+            if (Array.isArray(raw.scenarioIds)) {
+              const ids = caseScenarioIds({
+                scenarioId: typeof raw.scenarioId === 'string' ? raw.scenarioId : undefined,
+                scenarioIds: raw.scenarioIds.map((entry) => String(entry)),
+              });
+              existing.scenarioId = ids[0];
+              if (ids.length > 1) existing.scenarioIds = ids;
+              else delete existing.scenarioIds;
+            } else if (typeof raw.scenarioId === 'string') {
+              existing.scenarioId = raw.scenarioId.trim() || undefined;
+              delete existing.scenarioIds;
+            }
             if (typeof raw.target === 'string' && raw.target.trim()) existing.target = raw.target.trim();
             if (typeof raw.command === 'string' && raw.command.trim()) existing.command = raw.command.trim();
             if (raw.status) existing.status = raw.status;
@@ -215,11 +233,27 @@ export function coverageTool(deps: ToolDeps) {
         if (repoCfg.error) deps.logWarn?.('仓库 .pro-tester/config.json 解析失败，已忽略自定义配置', { repo, error: repoCfg.error });
         const pruned = await saveGovernance(current, repoCfg.config.testRunner);
         if (pruned.errors.length) deps.logWarn?.('治理淘汰清理部分文件失败', { repo, errors: pruned.errors });
+        const prunedSet = new Set(pruned.removed);
+        const keptShared = [...retainedCases].filter((path) => !prunedSet.has(path));
+        const unlinkErrors: { path: string; reason: string }[] = [];
+        for (const item of rejectedUnlinks) {
+          const res = await unlinkScenarioFromCaseFiles(repo, item.files.filter((path) => !prunedSet.has(path)), item.id);
+          unlinkErrors.push(...res.errors);
+        }
+        if (unlinkErrors.length) deps.logWarn?.('拒绝场景解除共享用例绑定失败', { repo, errors: unlinkErrors });
         const suite = scanManagedSuite(repo);
         const stats = scenarioStats(current, suite.cases);
         const cases = caseStats(current);
         const verdicts = governanceVerdicts(current, suite.cases);
-        deps.log('测试方案治理：记录', { repo, added: added.length, updated: updated.length, dropped: dropped.length, pruned: pruned.removed.length, ...(measured ? measured : {}) });
+        deps.log('测试方案治理：记录', {
+          repo,
+          added: added.length,
+          updated: updated.length,
+          dropped: dropped.length,
+          pruned: pruned.removed.length,
+          retained: keptShared.length,
+          ...(measured ? measured : {}),
+        });
         return JSON.stringify(
           {
             repo,
@@ -233,6 +267,8 @@ export function coverageTool(deps: ToolDeps) {
               e2e: suite.e2e,
               unit: suite.unit,
               missingHeaders: suite.missingHeaders,
+              missingScenarios: suite.missingScenarios ?? 0,
+              invalidScenarios: suite.invalidScenarios ?? 0,
               zeroAsserts: suite.zeroAsserts,
               fragments: suite.fragments,
               overlaps: suite.overlaps.length,
@@ -241,7 +277,9 @@ export function coverageTool(deps: ToolDeps) {
             ...(dropped.length ? { droppedCases: dropped } : {}),
             // 第 4 条：被淘汰的受管用例文件被清掉了——删了什么必须说出来。
             ...(pruned.removed.length ? { prunedCases: pruned.removed } : {}),
+            ...(keptShared.length ? { retainedCases: keptShared } : {}),
             ...(pruned.errors.length ? { pruneErrors: pruned.errors } : {}),
+            ...(unlinkErrors.length ? { unlinkErrors } : {}),
             ...(measured ? { coverage: { e2e: `${Math.round(measured.e2e * 100)}%`, total: `${Math.round(measured.total * 100)}%` } } : {}),
             summary: governanceSummary(current, suite.cases),
             verdicts: { scenario: verdicts.scenario.text, e2e: verdicts.e2e.text, total: verdicts.total.text },

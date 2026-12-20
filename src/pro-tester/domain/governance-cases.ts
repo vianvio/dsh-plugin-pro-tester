@@ -18,8 +18,10 @@ export interface CaseItem {
   kind: 'e2e' | 'unit';
   /** **这条用例是干什么的**（单测卡片上要写清楚的那句话）。 */
   purpose: string;
-  /** 覆盖哪条场景（e2e 应该都有；单测可以没有）。 */
+  /** 覆盖哪条场景（e2e 应该都有；单测可以没有；兼容旧单值，多场景完整列表见 `scenarioIds`）。 */
   scenarioId?: string;
+  /** 共享模块绑定的多条场景 id（去重保序，各自独占一行 `// @scenario <id>`）。 */
+  scenarioIds?: string[];
   /** 用例代码（**规范保留**：同时写到项目目录里，见 `persistence/governance-store.ts`）。 */
   code: string;
   /** 落点（相对仓库根；默认治理目录下的规范路径）。 */
@@ -66,24 +68,70 @@ export function caseCommandOf(item: { kind: CaseItem['kind']; id: string; target
   return defaultCaseCommand(item.target ?? caseTargetOf(item), testRunner);
 }
 
-/** 标准化用例文件头：按扩展名选注释前缀（`.py`/`.sh` 用 `#`，其余用 `//`），让磁盘文件自带元信息。 */
+const HEADER_LINE_LIMIT = 20;
+const SCENARIO_ID_RE = /^[a-zA-Z0-9._-]+$/;
+
+/** 读取一条用例绑定的全部场景 id（去重保序；兼容旧单值 `scenarioId` 与新多值 `scenarioIds`）。 */
+export function caseScenarioIds(item: { scenarioId?: string; scenarioIds?: readonly string[] }): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const push = (raw?: string): void => {
+    const id = raw?.trim();
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    out.push(id);
+  };
+  if (item.scenarioId) push(item.scenarioId);
+  if (Array.isArray(item.scenarioIds)) for (const id of item.scenarioIds) push(id);
+  return out;
+}
+
+/** 从文件头前 20 行移除指定的 `// @scenario <id>`（或 `# @scenario <id>`）指令行，保留其余内容与换行。 */
+export function stripScenarioHeaderLine(text: string, scenarioId: string): string {
+  const target = scenarioId.trim();
+  if (!target) return text;
+  const lines = text.split('\n');
+  const next: string[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const raw = lines[i]!;
+    if (i < HEADER_LINE_LIMIT) {
+      const line = raw.replace(/\r$/, '').trim();
+      if (line.startsWith('//') || line.startsWith('#')) {
+        const body = line.replace(/^(?:\/\/|#)\s*/, '');
+        const m = /^@scenario\s+([^\s]+)$/.exec(body);
+        if (m?.[1] === target) continue;
+      }
+    }
+    next.push(raw);
+  }
+  return next.join('\n');
+}
+
+/** 标准化用例文件头：按扩展名选注释前缀（`.py`/`.sh` 用 `#`，其余用 `//`），支持多行 `@scenario` 绑定。 */
 export function formatCaseHeader(
-  item: Pick<CaseItem, 'purpose' | 'scenarioId' | 'command' | 'kind' | 'id' | 'target'>,
+  item: Pick<CaseItem, 'purpose' | 'scenarioId' | 'scenarioIds' | 'command' | 'kind' | 'id' | 'target'>,
   testRunner?: string,
 ): string {
   const target = item.target ?? caseTargetOf(item);
   const prefix = /\.(?:py|sh|bash|zsh|rb|ya?ml)$/i.test(target) ? '#' : '//';
   const lines = [`${prefix} @purpose ${item.purpose.trim()}`];
-  if (item.scenarioId?.trim()) lines.push(`${prefix} @scenario ${item.scenarioId.trim()}`);
+  for (const id of caseScenarioIds(item)) lines.push(`${prefix} @scenario ${id}`);
   lines.push(`${prefix} @command ${item.command?.trim() || caseCommandOf(item, testRunner)}`);
   return `${lines.join('\n')}\n\n`;
 }
 
-/** 解析用例文件顶部的标准化元信息（兼容旧格式 `// 由 dsh-plugin-pro-tester 治理：` 与 `// 跑法：`）。 */
-export function parseCaseHeader(text: string): { purpose?: string; scenarioId?: string; command?: string } {
-  const head = text.split('\n').slice(0, 20);
+/** 解析用例文件顶部的标准化元信息（支持多行 `// @scenario <id>`，兼容旧注释格式）。 */
+export function parseCaseHeader(text: string): {
+  purpose?: string;
+  scenarioId?: string;
+  scenarioIds?: string[];
+  invalidScenarios?: string[];
+  command?: string;
+} {
+  const head = text.split('\n').slice(0, HEADER_LINE_LIMIT);
   let purpose: string | undefined;
-  let scenarioId: string | undefined;
+  const scenarioIds: string[] = [];
+  const invalidScenarios: string[] = [];
   let command: string | undefined;
   for (const raw of head) {
     const line = raw.trim();
@@ -93,9 +141,16 @@ export function parseCaseHeader(text: string): { purpose?: string; scenarioId?: 
       const m = /^(?:@purpose\s+|由 dsh-plugin-pro-tester 治理：)(.+)$/.exec(body);
       if (m?.[1]?.trim()) purpose = m[1].trim();
     }
-    if (!scenarioId) {
-      const m = /^@scenario\s+([^\s]+)$/.exec(body);
-      if (m?.[1]?.trim()) scenarioId = m[1].trim();
+    const sc = /^@scenario(?:\s+(.*))?$/.exec(body);
+    if (sc) {
+      const value = sc[1]?.trim() ?? '';
+      if (!value) {
+        if (!invalidScenarios.includes('（空）')) invalidScenarios.push('（空）');
+      } else if (!SCENARIO_ID_RE.test(value)) {
+        if (!invalidScenarios.includes(value)) invalidScenarios.push(value);
+      } else if (!scenarioIds.includes(value)) {
+        scenarioIds.push(value);
+      }
     }
     if (!command) {
       const m = /^(?:@command\s+|跑法：)(.+)$/.exec(body);
@@ -104,7 +159,9 @@ export function parseCaseHeader(text: string): { purpose?: string; scenarioId?: 
   }
   return {
     ...(purpose ? { purpose } : {}),
-    ...(scenarioId ? { scenarioId } : {}),
+    ...(scenarioIds[0] ? { scenarioId: scenarioIds[0] } : {}),
+    ...(scenarioIds.length ? { scenarioIds } : {}),
+    ...(invalidScenarios.length ? { invalidScenarios } : {}),
     ...(command ? { command } : {}),
   };
 }
@@ -117,7 +174,14 @@ export interface SuiteCaseInfo {
   purpose: string;
   /** 文件头是否缺失 `@purpose` 规范注释。 */
   missingHeader: boolean;
+  /** 首个场景 id（向后兼容旧消费方；多场景完整列表见 `scenarioIds`）。 */
   scenarioId?: string;
+  /** 文件头声明的全部场景 id（按出现顺序去重）。 */
+  scenarioIds?: string[];
+  /** 端到端用例是否缺失有效的 `@scenario` 绑定（仅 `kind === 'e2e'` 为 true）。 */
+  missingScenario?: boolean;
+  /** 语法无效或未在 `governance.json` 中登记的 `@scenario` 声明。 */
+  invalidScenarios?: string[];
   command: string;
   lines: number;
   tests: number;
@@ -148,6 +212,10 @@ export interface SuiteScan {
   e2e: number;
   unit: number;
   missingHeaders: number;
+  /** 端到端用例缺失有效 `@scenario` 绑定的文件数。 */
+  missingScenarios?: number;
+  /** 含无效或未登记 `@scenario` 声明的文件数。 */
+  invalidScenarios?: number;
   zeroAsserts: number;
   fragments: number;
   misplaced?: number;
@@ -185,6 +253,10 @@ export function normalizeCaseItem(raw: unknown, fallbackId: string): CaseItem | 
   const status: CaseStatus = item.status === 'kept' || item.status === 'dropped' ? item.status : 'new';
   const id = typeof item.id === 'string' && item.id ? item.id : fallbackId;
   const target = typeof item.target === 'string' && item.target.trim() ? item.target.trim() : caseTargetOf({ kind, id });
+  const normalizedIds = caseScenarioIds({
+    scenarioId: typeof item.scenarioId === 'string' ? item.scenarioId : undefined,
+    scenarioIds: Array.isArray(item.scenarioIds) ? item.scenarioIds.filter((entry): entry is string => typeof entry === 'string') : undefined,
+  });
   return {
     id,
     kind,
@@ -194,10 +266,113 @@ export function normalizeCaseItem(raw: unknown, fallbackId: string): CaseItem | 
     status,
     ...(owned ? {} : { note: [item.note?.trim(), '仓库里既有'].filter(Boolean).join('；') }),
     at: typeof item.at === 'number' ? item.at : 0,
-    ...(typeof item.scenarioId === 'string' && item.scenarioId ? { scenarioId: item.scenarioId } : {}),
+    ...(normalizedIds[0] ? { scenarioId: normalizedIds[0] } : {}),
+    ...(normalizedIds.length > 1 ? { scenarioIds: normalizedIds } : {}),
     ...(typeof item.command === 'string' && item.command.trim() ? { command: item.command.trim() } : {}),
     ...(typeof item.note === 'string' && item.note.trim() ? { note: item.note.trim() } : {}),
   };
+}
+
+const normRelTarget = (target?: string): string => (target ?? '').trim().replaceAll('\\', '/').replace(/^\.\//, '');
+
+/**
+ * 拒绝场景的共享判据（纯函数，面板与 `tester_coverage` 共用）：
+ * - 单场景用例照旧标记 `dropped`（由 `saveGovernance` / `pruneCases` 清理磁盘文件）；
+ * - 共享多场景用例绝不误删：保留文件与其他场景，仅解除被拒绝场景的绑定并登记待更新文件头。
+ */
+export function applyScenarioRejection(
+  state: GovernanceState,
+  scenarioId: string,
+  diskCases: readonly Pick<SuiteCaseInfo, 'path' | 'kind' | 'purpose' | 'scenarioId' | 'scenarioIds'>[],
+  nextCaseId: () => string,
+  now = Date.now(),
+): { unlinkFiles: string[]; retainedCases: string[] } {
+  state.scenarios = state.scenarios.filter((item) => item.id !== scenarioId);
+  const diskByPath = new Map<string, Pick<SuiteCaseInfo, 'path' | 'kind' | 'purpose' | 'scenarioId' | 'scenarioIds'>>();
+  for (const disk of diskCases) diskByPath.set(normRelTarget(disk.path), disk);
+
+  const unlinkFiles = new Set<string>();
+  const retainedCases = new Set<string>();
+
+  for (const item of state.cases) {
+    const ids = caseScenarioIds(item);
+    const target = normRelTarget(item.target ?? caseTargetOf(item));
+    const disk = diskByPath.get(target);
+    const diskIds = disk ? caseScenarioIds(disk) : [];
+    const hasRejectedBinding = ids.includes(scenarioId);
+    if (!hasRejectedBinding) continue;
+
+    const otherItemIds = ids.filter((id) => id !== scenarioId);
+    const otherDiskIds = diskIds.filter((id) => id !== scenarioId);
+    const hasOtherActiveAtPath = state.cases.some((other) => {
+      if (other === item || other.status === 'dropped') return false;
+      if (normRelTarget(other.target ?? caseTargetOf(other)) !== target) return false;
+      const otherIds = caseScenarioIds(other);
+      return otherIds.length === 0 || otherIds.some((id) => id !== scenarioId);
+    });
+
+    if (otherItemIds.length > 0) {
+      item.scenarioId = otherItemIds[0];
+      if (otherItemIds.length > 1) item.scenarioIds = otherItemIds;
+      else delete item.scenarioIds;
+      if (item.code.trim()) item.code = stripScenarioHeaderLine(item.code, scenarioId);
+      item.at = now;
+      if (disk && diskIds.includes(scenarioId)) unlinkFiles.add(disk.path);
+      retainedCases.add(disk?.path ?? target);
+    } else if (hasOtherActiveAtPath) {
+      item.status = 'dropped';
+      item.at = now;
+      if (disk && diskIds.includes(scenarioId)) unlinkFiles.add(disk.path);
+      retainedCases.add(disk?.path ?? target);
+    } else if (otherDiskIds.length > 0) {
+      item.scenarioId = otherDiskIds[0];
+      if (otherDiskIds.length > 1) item.scenarioIds = otherDiskIds;
+      else delete item.scenarioIds;
+      if (item.code.trim()) item.code = stripScenarioHeaderLine(item.code, scenarioId);
+      item.at = now;
+      if (disk) unlinkFiles.add(disk.path);
+      retainedCases.add(disk?.path ?? target);
+    } else {
+      item.status = 'dropped';
+      item.at = now;
+    }
+  }
+
+  for (const disk of diskCases) {
+    const diskIds = caseScenarioIds(disk);
+    if (!diskIds.includes(scenarioId)) continue;
+    const rel = normRelTarget(disk.path);
+    const otherDiskIds = diskIds.filter((id) => id !== scenarioId);
+    const activeEntries = state.cases.filter(
+      (item) => item.status !== 'dropped' && normRelTarget(item.target ?? caseTargetOf(item)) === rel,
+    );
+    if (otherDiskIds.length > 0 || activeEntries.length > 0) {
+      for (const entry of activeEntries) {
+        if (entry.code.trim()) entry.code = stripScenarioHeaderLine(entry.code, scenarioId);
+      }
+      unlinkFiles.add(disk.path);
+      retainedCases.add(disk.path);
+      continue;
+    }
+    const already = state.cases.find((item) => normRelTarget(item.target ?? caseTargetOf(item)) === rel);
+    if (already) {
+      already.status = 'dropped';
+      already.at = now;
+    } else {
+      state.cases.push({
+        id: nextCaseId(),
+        kind: disk.kind,
+        purpose: disk.purpose,
+        code: '',
+        target: disk.path,
+        scenarioId,
+        status: 'dropped',
+        at: now,
+      });
+    }
+  }
+
+  return { unlinkFiles: [...unlinkFiles], retainedCases: [...retainedCases] };
 }
 
 /**

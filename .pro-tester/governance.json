@@ -102,9 +102,9 @@
         "用户发消息/中断或全部写回归宿后自动收尾并撤段"
       ],
       "status": "confirmed",
-      "at": 1795879697100,
+      "at": 1797741089920,
       "expected": "状态条段/兜底芯片与菜单实时反映待处理条数，停机未决不误报完成，卸载与切换容器干净回收",
-      "note": "新增候选场景（对应 f_1e16df60），待用户逐条拍板确认"
+      "note": "监督催办、菜单与状态栏、停止及容器回收。正式用例见 .pro-tester/cases/e2e/client-container-branch.test.ts。"
     },
     {
       "id": "sc_mx0ik7p1_2",
@@ -116,9 +116,9 @@
         "输出归档为证据并按四档判词回填发现状态"
       ],
       "status": "confirmed",
-      "at": 1795879708916,
+      "at": 1797741089920,
       "expected": "用例在 .pro-tester/tmp/<runId>/ 安全落盘并以 --test-timeout=30000 隔离执行，断言失败升级为已验证，越界/注入被拦截",
-      "note": "新增候选场景（对应 f_1e16df60），待用户逐条拍板确认"
+      "note": "四种执行结果、证据归档与回填。正式用例见 .pro-tester/cases/e2e/verify-lifecycle.test.ts。"
     },
     {
       "id": "sc_mx0ik7p1_3",
@@ -130,9 +130,9 @@
         "复核批次作业随之取消不继续后台续派"
       ],
       "status": "confirmed",
-      "at": 1795879714749,
+      "at": 1797741089920,
       "expected": "点停止立刻取消全部探针与复核任务；复用名册按 TTL/上限自动 drain 释放，失败自动淘汰回落新起",
-      "note": "新增候选场景（对应 f_1e16df60），待用户逐条拍板确认"
+      "note": "常驻复用、停止、延迟回收及取消续派。正式用例见 .pro-tester/cases/e2e/probe-pipeline.test.ts。"
     },
     {
       "id": "sc_mx0ik7p1_4",
@@ -144,9 +144,22 @@
         "宿主持久 JSONL 脱敏日志在重启后可追溯"
       ],
       "status": "confirmed",
-      "at": 1795879719583,
+      "at": 1797741089920,
       "expected": "配置开关原子串行写盘且损坏时拒绝覆写；设置页展示环境变量来源与脱敏宿主诊断日志",
-      "note": "新增候选场景（对应 f_1e16df60），待用户逐条拍板确认"
+      "note": "串行保存、损坏拒写、设置来源与跨进程日志脱敏。正式用例见 .pro-tester/cases/e2e/install-and-load.test.ts。"
+    },
+    {
+      "id": "sc_mxvbpugh_3",
+      "name": "DSH 0.3 通道注册失败后的工作区读取与卸载",
+      "steps": [
+        "模拟 connection.rpc.handle 注册抛错并回退到宿主前缀路由",
+        "按会话读取活动工作树，再模拟空目录和服务异常",
+        "卸载并检查路由与回调释放"
+      ],
+      "status": "confirmed",
+      "at": 1797747100762,
+      "expected": "每个作用域只尝试一次官方注册并记一次注册告警，按会话正确选取目录及回退，卸载后不再分发请求且路由无残留。",
+      "note": "按 f_64b16a8a 的人工裁决纳入。与 sc_cwd 共用 .pro-tester/cases/e2e/session-cwd-repos.test.ts，检查注册异常、单次告警与备用路由挂载、会话目录回退和卸载后旧回调失效。"
     }
   ],
   "cases": [
@@ -1085,11 +1098,11 @@
     }
   ],
   "coverage": {
-    "e2e": 0.7785,
-    "total": 0.9457,
-    "command": "node --import tsx --test --experimental-test-coverage --test-coverage-include='src/**' --test-coverage-exclude='src/**/*.d.ts' --test-coverage-include-all --test-timeout=30000 test/*.test.ts .pro-tester/cases/e2e/*.test.ts .pro-tester/cases/unit/*.test.ts",
-    "output": "E2E (node --import tsx --test --experimental-test-coverage --test-coverage-include='src/**' --test-coverage-exclude='src/**/*.d.ts' --test-coverage-include-all --test-timeout=30000 test/e2e-*.test.ts .pro-tester/cases/e2e/*.test.ts): tests 42, pass 42, fail 0 | all files | 77.85% lines | 71.69% branches | 83.44% funcs\nTotal: tests 604, pass 604, fail 0 | all files | 94.57% lines | 88.27% branches | 88.34% funcs",
-    "at": 1795876603381
+    "e2e": 0.7916,
+    "total": 0.9538,
+    "command": "node --import tsx --test --experimental-test-coverage --test-coverage-include='src/**' --test-coverage-exclude='src/**/*.d.ts' --test-coverage-include-all --test-reporter=./scripts/coverage-reporter.mjs --test-concurrency=4 --test-timeout=30000 test/e2e-*.test.ts .pro-tester/cases/e2e/*.test.ts\nnode --import tsx --test --experimental-test-coverage --test-coverage-include='src/**' --test-coverage-exclude='src/**/*.d.ts' --test-coverage-include-all --test-reporter=./scripts/coverage-reporter.mjs --test-concurrency=4 --test-timeout=30000 test/*.test.ts .pro-tester/cases/e2e/*.test.ts .pro-tester/cases/unit/*.test.ts",
+    "output": "E2E\nℹ tests 52\nℹ pass 52\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ duration_ms 8919.999166\nℹ all files                      |  79.16 |    69.04 |   75.43 | \n源码清单共 192 个文件，覆盖率统计 192 个，漏计 0 个，多计 0 个\nTotal\nℹ tests 637\nℹ pass 637\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ duration_ms 33296.345333\nℹ all files                      |  95.38 |    88.76 |   88.81 | \n源码清单共 192 个文件，覆盖率统计 192 个，漏计 0 个，多计 0 个",
+    "at": 1797747278454
   },
-  "updatedAt": 1795879719583
+  "updatedAt": 1797747278454
 }

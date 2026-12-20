@@ -14,22 +14,15 @@
  *    后面的通道注册根本执行不到（现在每一步都各自 try/catch，见两个宿主半的 apply）；
  *  * 注册成功了但被更早的前缀路由抢先 → POST 落到 SPA 兜底处理器上，回 405。
  *
- * 所以这里不再把命运交给那一条路径：
- *
- *  1. 在**一个声明了 `connection` + `webServer` 的作用域**里（隔离要求，绕不过去：实测
- *     `ctx.get('webServer')` 在真 DSH 里读到的是 `undefined`）**自己往 `webServer` 上挂前缀路由**，
- *     信任检查直接用 DSH 自己的 `connection.requestRejection`——不另造一套、也不放宽；
- *  2. 自己挂失败才退回 `ctx.connection.rpc.handle()`；
- *  3. 两条都不行、或作用域**迟迟没建立**（服务没到，回调根本不会跑）→ 20 秒看门狗明确报出来，
- *     而不是让日志一片空白。
- *
- * 线上协议与 DSH 的 `rpcFetchHandler` 对齐（照 `dsh-client-connection/lib/index.js` 写）：
- * 请求 `{type:'client-request', rpcId, method, payload}`，响应 `{type:'server-response', rpcId, result}`，
- * `result` 是 `{ok:true,value}` 或 `{ok:false,error:{code,message,details}}`。客户端那一半用的还是
- * `connection.rpc.call(channel, …)`，不需要知道这条路由是谁挂上去的。
+ * 按连接版本选择顺序。0.3 优先官方 rpc.handle，保留宿主鉴权和 bridge。
+ * 旧连接优先注册自有前缀路由，信任判据来自宿主。每个作用域每条路径最多尝试一次。
+ * 服务可能延迟就绪，20 秒仍未注册时由看门狗报告。
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { Readable } from 'node:stream';
+import { redactSecrets } from './diag.js';
 
-/** 与 DSH 的 `DEFAULT_MAX_REQUEST_BODY_BYTES` 同一量级：我们的载荷都很小。 */
+/** 面板通道的字节预算。官方 bridge 的共享默认值为 300 MiB。 */
 const MAX_BODY_BYTES = 1024 * 1024;
 /**
  * 多久还没注册成功就报一声：够慢到不误报，够快到不用等人来问。
@@ -46,19 +39,21 @@ export interface RpcLog {
   warn(scope: string, message: string, data?: Record<string, unknown>): void;
   error(scope: string, message: string, data?: Record<string, unknown>): void;
 }
-/**
- * 注册是**可能延后**完成的：`ctx.inject(...)` 的回调在服务到齐之后才跑（真 DSH 上实测就是异步的）。
- * 所以这里不返回"成没成"——那会在延后的情况下**误报失败**（第一版就误报了，还顺带触发一次没必要的
- * 上报）。改用回调：只有到看门狗那一刻还没成功，才叫失败。
- */
 
 interface NodeishRequest {
   method?: string;
   url?: string;
   headers: Record<string, string | string[] | undefined>;
-  on(event: 'data' | 'end' | 'error', listener: (chunk?: unknown) => void): void;
+  aborted?: boolean;
+  socket?: { destroyed?: boolean };
+  on(event: 'data' | 'end' | 'error' | 'aborted', listener: (chunk?: unknown) => void): void;
 }
-interface NodeishResponse { writeHead(status: number, headers?: Record<string, string>): void; end(body?: string): void }
+interface NodeishResponse {
+  destroyed?: boolean;
+  writableEnded?: boolean;
+  writeHead(status: number, headers?: Record<string, string>): void;
+  end(body?: string): void;
+}
 type TrustFence = (request: unknown) => number | undefined;
 interface ConnectionLike {
   /** DSH 0.2.x 的信任检查方法；0.3.0 移除，改由 `admit()` 与 `webServer` 路由级鉴权取代。 */
@@ -68,6 +63,8 @@ interface ConnectionLike {
   rpc?: {handle: (channel: string, handler: RpcDispatch) => unknown};
 }
 interface Scope {
+  extend?(meta: object): Scope;
+  get?(key: string, ...args: unknown[]): unknown;
   webServer?: {register?: (route: unknown) => unknown};
   connection?: ConnectionLike;
 }
@@ -93,6 +90,74 @@ function isV03Connection(connection: ConnectionLike | undefined): boolean {
   return typeof connection?.requestRejection !== 'function' && typeof connection?.admit === 'function';
 }
 
+type Cleanup = () => void | Promise<void>;
+interface EffectOwner {
+  effect?: (body: () => Cleanup, label: string) => unknown;
+}
+
+function failure(error: unknown) {
+  return {
+    name: error instanceof Error ? error.name : 'Error',
+    error: redactSecrets(error instanceof Error ? error.message : String(error)),
+  };
+}
+
+interface NativeRoute {
+  path: string;
+  auth?: string;
+  handler(request: NodeishRequest, response: NodeishResponse, peer?: unknown): Promise<void>;
+}
+
+// 标记当前 HTTP 请求是否到达插件，避免正常请求被二次解析，也不在异步上下文中保留正文。
+const nativeCall = new AsyncLocalStorage<{dispatched: boolean}>();
+
+/**
+ * DSH 0.3 的 rpc.handle 在读取 connection 的上下文取 webServer 并注册带鉴权的路由。
+ * 用 Cordis 子上下文只装饰本通道的 register。保留原始路由属性、peer、bridge 和注销句柄，
+ * 不修改共享服务，也不触碰 /api 或其他插件。旧宿主没有 extend 时沿用其接口。
+ */
+function channelConnection(owner: Scope, connection: ConnectionLike, channel: string, log: RpcLog) {
+  if (!owner.extend || !owner.get) return connection;
+  const local = owner.extend({
+    get(key: string, ...args: unknown[]) {
+      const value = owner.get!(key, ...args);
+      if (key !== 'webServer') return value;
+      const server = value as Scope['webServer'];
+      if (!server?.register) return value;
+      return {register(route: NativeRoute) {
+        if (route.path !== channel || route.auth !== 'required') return server.register!(route);
+        return server.register!({
+          ...route,
+          async handler(request: NodeishRequest, response: NodeishResponse, peer?: unknown) {
+            if (peer === undefined || response.destroyed || request.method !== 'POST') {
+              return route.handler(request, response, peer);
+            }
+            const started = Date.now();
+            const endpoint = endpointOf(request, channel);
+            const body = await boundedBody(request, response, channel, endpoint, log);
+            if (!body) return;
+            // 原始流只读一次。将有界分块交给 bridge，仍由官方 schema 校验、封装响应。
+            const input = Object.assign(Readable.from(body.chunks), {
+              url: request.url, method: request.method, headers: request.headers, socket: request.socket,
+            });
+            const call = {dispatched: false};
+            await nativeCall.run(call, () => route.handler(input, response, peer));
+            if (call.dispatched) return;
+            const envelope = parseEnvelope(body.chunks);
+            if (envelope?.type !== 'client-request' || typeof envelope.method !== 'string'
+                || typeof envelope.rpcId !== 'string' || envelope.method === endpoint) return;
+            log.warn('rpc', `${channel} 端点与方法对不上`, {
+              channel, stage: 'validate', rpcId: envelope.rpcId, endpoint, method: envelope.method,
+              code: 'gateway/bad-request', ms: Date.now() - started,
+            });
+          },
+        });
+      }};
+    },
+  });
+  return local.connection ?? connection;
+}
+
 export function installRpcChannel(input: {
   ctx: unknown;
   channel: string;
@@ -101,195 +166,265 @@ export function installRpcChannel(input: {
   log: RpcLog;
   scopedToServices: (ctx: unknown, services: readonly string[], run: (scoped: unknown) => void) => void;
   onFailure?: (reason: string) => void;
-}): void {
+}): Cleanup {
   const {ctx, channel, dispatch, label, log} = input;
+  const direct = ctx as Scope & EffectOwner;
   let live = false;
-  let via: 'own' | 'connection' | 'none' = 'none';
+  let disposed = false;
   let watchdog: ReturnType<typeof setTimeout> | undefined;
-  const clearWatchdog = (): void => {
-    if (!watchdog) return;
-    clearTimeout(watchdog);
+  let unregister: Cleanup | undefined;
+  const clearWatchdog = () => {
+    if (watchdog) clearTimeout(watchdog);
     watchdog = undefined;
   };
-  const registerEffect = (scope: unknown, cleanup: () => void, desc: string): void => {
-    const target = typeof (scope as {effect?: unknown})?.effect === 'function'
-      ? (scope as {effect: (fn: () => () => void, label?: string) => unknown})
-      : (ctx as {effect?: (fn: () => () => void, label?: string) => unknown});
+  const close = () => {
+    disposed = true;
+    clearWatchdog();
+    return unregister?.();
+  };
+  const registerEffect = (owner: EffectOwner, cleanup: Cleanup, desc: string) => {
+    const target = typeof owner.effect === 'function' ? owner : direct;
     target.effect?.(() => cleanup, desc);
   };
 
-  /**
-   * 先直接读插件自己的 ctx。
-   *
-   * 为什么不是 `ctx.inject(...)` 的子 context：实测（真 DSH，见 `.local` 里的探针）子 context 上
-   * `webServer` 读不到——DSH 的 host-webserver 把服务隔离了，**只有插件顶层 `inject` 声明过的 fiber
-   * 才看得见**。DSH 自己的 `dsh-host-frontend-static` 就是这么写的：`inject = ["webServer","connection"]`
-   * 然后直接用 `ctx.webServer.registerFallback(...)`。读取本身可能抛（cordis 对未声明的服务抛
-   * `cannot get property … without inject`），所以这里逐项 try。
-   */
-  const direct = ctx as {webServer?: Scope['webServer']; connection?: Scope['connection']};
-  const readDirect = <T>(read: () => T): T | undefined => { try { return read(); } catch { return undefined; } };
-  const directScope: Scope = {
-    webServer: readDirect(() => direct.webServer),
-    connection: readDirect(() => direct.connection),
-  };
-  const tryConnectionRpc = (scope: Scope, owner: unknown): boolean => {
-    const rpc = scope.connection?.rpc;
-    if (typeof rpc?.handle !== 'function') return false;
-    try {
-      const disposeHandle = rpc.handle(channel, dispatch);
-      if (typeof disposeHandle === 'function') {
-        registerEffect(owner, () => {
-          try {
-            const pending = (disposeHandle as () => unknown)();
-            if (pending && typeof (pending as PromiseLike<unknown>).then === 'function') {
-              void Promise.resolve(pending).catch(() => {});
-            }
-          } catch { /* 卸载清理不向外抛 */ }
-        }, `${label}: unregister ${channel} rpc`);
+  // 同一回调也可能已被 HTTP bridge 捕获。先封闭该次注册，再等待注销完成。
+  function attempt(owner: EffectOwner, method: 'rpc' | 'route', register: (guarded: RpcDispatch) => unknown) {
+    let closed = false;
+    let pending: Promise<void> | undefined;
+    const guarded: RpcDispatch = async (endpoint, payload) => {
+      const call = nativeCall.getStore();
+      if (call) call.dispatched = true;
+      if (closed || disposed) {
+        return {ok: false, error: {code: 'gateway/unavailable', message: 'RPC channel closed', details: {}}};
       }
-      log.info('rpc', `${channel} 已注册（DSH connection）`);
-      live = true; via = 'connection';
+      return dispatch(endpoint, payload);
+    };
+    try {
+      const release = register(guarded);
+      const cleanup = () => {
+        if (closed) return pending;
+        closed = true;
+        live = false;
+        if (typeof release !== 'function') return;
+        const started = Date.now();
+        const warn = (error: unknown, mode: string) => log.warn('rpc', `${channel} 注销失败`, {
+          channel, stage: 'unregister', method, mode, ms: Date.now() - started, ...failure(error),
+        });
+        try {
+          const result = release();
+          if (result && typeof result.then === 'function') {
+            pending = Promise.resolve(result).then(() => {}, (error) => warn(error, 'async'));
+          }
+        } catch (error) { warn(error, 'sync'); }
+        return pending;
+      };
+      try { registerEffect(owner, cleanup, `${label}: unregister ${channel} ${method}`); }
+      catch (error) { void cleanup(); throw error; }
+      unregister = cleanup;
+      live = true;
       clearWatchdog();
+      log.info('rpc', method === 'rpc' ? `${channel} 已注册（DSH connection）` : `${channel} 已注册（插件自己的路由）`);
       return true;
     } catch (error) {
-      log.warn('rpc', `${channel} 通过 DSH connection 注册失败`, {error: error instanceof Error ? error.message : String(error)});
-      return false;
-    }
-  };
-  const tryRegister = (scope: Scope, owner: unknown): boolean => {
-    // DSH 0.3.0+ 的 `connection.rpc.handle` 已修复隔离读取并统一走 `auth: 'required'` + `bridge`，优先走官方路径。
-    if (isV03Connection(scope.connection) && tryConnectionRpc(scope, owner)) return true;
-
-    // **不要把方法拆出来单独调用**：`register` 内部要读 `this.prefixes`，拆出来 `this` 就丢了
-    // （第一版就是这么错的，真 DSH 上回 `Cannot read properties of undefined (reading 'prefixes')`）。
-    const webServer = scope.webServer;
-    const connection = scope.connection;
-    const fence = resolveFence(connection);
-
-    // 自己挂：只借 DSH 的 webServer 与它自己的信任检查。
-    if (typeof webServer?.register !== 'function' || !fence) {
-      log.warn('rpc', `${channel} 这条 context 上看不到 webServer/信任检查`, {
-        webServer: typeof webServer?.register === 'function',
-        requestRejection: typeof connection?.requestRejection === 'function',
-        admit: typeof connection?.admit === 'function',
-      });
-      return false;
-    }
-    try {
-      const disposeRoute = webServer.register({kind: 'prefix', path: channel, handler: makeOwnHandler({channel, dispatch, label, fence, log})});
-      if (typeof disposeRoute === 'function') {
-        registerEffect(owner, () => { (disposeRoute as () => void)(); }, `${label}: unregister ${channel} route`);
+      closed = true;
+      const data = {channel, stage: 'register', method, ...failure(error)};
+      if (method === 'route' && /duplicate/i.test(data.error)) {
+        log.error('rpc', `${channel} 路由重复注册（旧实例未卸载，当前实例不可用）`, data);
+      } else {
+        log.warn('rpc', method === 'rpc' ? `${channel} 通过 DSH connection 注册失败` : `${channel} 自己挂路由失败`, data);
       }
-      log.info('rpc', `${channel} 已注册（插件自己的路由）`);
-      live = true; via = 'own';
-      clearWatchdog();
-      return true;
-    } catch (error) {
-      const text = error instanceof Error ? error.message : String(error);
-      if (/duplicate/i.test(text)) {
-        log.error('rpc', `${channel} 路由重复注册（旧实例未卸载，当前实例不可用）`, {detail: text});
+      return false;
+    }
+  }
+
+  const attempted = new WeakSet<object>();
+  function tryRegister(owner: Scope & EffectOwner) {
+    if (live || disposed || attempted.has(owner)) return live;
+    attempted.add(owner);
+    // 未声明注入的属性可能在读取时抛错。不要让某个可选服务的 getter 挡住另一条路。
+    const read = <T>(access: () => T): T | undefined => {
+      try { return access(); } catch { return undefined; }
+    };
+    const connection = read(() => owner.connection);
+    const modern = isV03Connection(connection);
+    const official = () => {
+      try {
+        const rpc = (modern && connection ? channelConnection(owner, connection, channel, log) : connection)?.rpc;
+        const handle = rpc?.handle;
+        if (typeof handle !== 'function') return false;
+        return attempt(owner, 'rpc', (guarded) => handle.call(rpc, channel, guarded));
+      } catch (error) {
+        log.warn('rpc', `${channel} 读取 DSH connection RPC 失败`, {channel, stage: 'register', ...failure(error)});
         return false;
       }
-      log.warn('rpc', `${channel} 自己挂路由失败`, {error: text});
-      return false;
-    }
-  };
+    };
+    const own = () => {
+      const server = read(() => owner.webServer);
+      const fence = resolveFence(connection);
+      if (!server?.register || !fence) return false;
+      return attempt(owner, 'route', (guarded) => server.register!({
+        kind: 'prefix', path: channel, ...(modern ? {auth: 'required'} : {}),
+        handler: makeOwnHandler({channel, dispatch: guarded, label, fence, log, modern}),
+      }));
+    };
+    return modern ? official() || own() : own() || official();
+  }
 
-  // 1) 插件自己的 ctx（顶层 inject 声明过，DSH 自己的前端插件也是这么读的）。
-  if (tryRegister(directScope, ctx)) { return; }
-
-  // 2) 再试声明了服务的子作用域（旧版本 cordis 上它才是可行的那条路）。
+  if (tryRegister(direct)) return close;
   input.scopedToServices(ctx, ['connection', 'webServer'], (scoped) => {
-    if (tryRegister(scoped as Scope, scoped)) return;
-    // 3) 都挂不上 → 退回 DSH 的规范路径。
-    if (!tryConnectionRpc(scoped as Scope, scoped)) {
+    if (!disposed && !tryRegister(scoped as Scope & EffectOwner)) {
       log.error('rpc', `${channel} 三种注册方式都失败`, {hint: '客户端会看到 HTTP 405'});
     }
   });
-  finish();
-
-  /** 收尾：看门狗（真正的失败判据）；同步已注册成功时不启动，插件卸载时自动清理。 */
-  function finish(): void {
-    if (live) return;
-    /** 看门狗：服务没到时回调根本不会跑，日志里什么都不会出现——那正是最难查的状态。 */
+  if (!live) {
     watchdog = setTimeout(() => {
       watchdog = undefined;
-      if (live) return;
+      if (live || disposed) return;
       const reason = '注册未完成：connection/webServer 至少缺一个，或几种注册方式都失败（详见 rpc 日志行）';
       log.error('rpc', `${channel} 超时仍未注册成功（客户端会看到 HTTP 405）`, {afterMs: watchdogMs()});
       input.onFailure?.(reason);
     }, watchdogMs());
-    (watchdog as unknown as {unref?: () => void}).unref?.();
-    registerEffect(ctx, clearWatchdog, `${label}: clear ${channel} watchdog`);
+    watchdog.unref?.();
+    registerEffect(direct, close, `${label}: clear ${channel} watchdog`);
   }
+  return close;
 }
 
-/** 我们自己那条路由：协议照 DSH 的 `rpcFetchHandler`，信任检查用它自己的（0.3.0 已由 webServer 鉴权传入 peer 时不再重复拦截）。 */
-function makeOwnHandler(input: {channel: string; dispatch: RpcDispatch; label: string; fence: TrustFence; log: RpcLog}) {
-  const {channel, dispatch, label, fence, log} = input;
+/** 0.3 的 clientRequestSchema 要求 rpcId 与 payload 存在。旧版允许省略 payload。
+ * 保持公共模块不依赖特定 DSH 版本，兼容测试以宿主导出的 schema 为对照。
+ */
+function makeOwnHandler(input: { channel: string; dispatch: RpcDispatch; label: string; fence: TrustFence; log: RpcLog; modern: boolean }) {
+  const {channel, dispatch, label, fence, log, modern} = input;
   return async (request: NodeishRequest, response: NodeishResponse, peer?: unknown) => {
-    // 与 DSH 一致：只收 POST，其余一律 404（这条路径上没有别的东西）。
-    // **每一条静默拒绝都留一行 warn**（真发现）：从前这几处什么都不记，客户端只看到 404/413/400，
-    // 而日志里一个字都没有——"面板打不开"这类问题因此完全查不到（宿主半的日志是唯一的现场）。
-    if ((request.method ?? 'GET') !== 'POST') {
-      log.warn('rpc', `${channel} 收到非 POST 请求（回 404）`, {method: request.method ?? 'GET', url: request.url});
+    const started = Date.now();
+    const endpoint = endpointOf(request, channel);
+    if (request.method !== 'POST') {
+      log.warn('rpc', `${channel} 收到非 POST 请求（回 404）`, {method: request.method ?? 'GET', endpoint});
       response.writeHead(404); response.end('not found'); return;
     }
     const rejection = peer === undefined ? fence(request) : undefined;
     if (rejection !== undefined) {
-      log.warn('rpc', `${channel} 被信任检查挡下（回 ${rejection}）`, {status: rejection, url: request.url});
+      log.warn('rpc', `${channel} 被信任检查挡下（回 ${rejection}）`, {status: rejection, endpoint});
       response.writeHead(rejection);
       response.end(rejection === 401 ? 'unauthorized' : rejection === 503 ? 'authentication unavailable' : 'forbidden');
       return;
     }
-    const endpoint = new URL(request.url ?? '/', 'http://dsh.internal').pathname.slice(channel.length).replace(/^\//, '');
-    const body = await readBody(request);
-    if (body === undefined) {
-      log.warn('rpc', `${channel} 请求体过大（回 413）`, {url: request.url});
-      response.writeHead(413, {connection: 'close'}); response.end(); return;
-    }
-    let envelope: {type?: unknown; rpcId?: unknown; method?: unknown; payload?: unknown} | undefined;
-    try { envelope = JSON.parse(body) as typeof envelope; } catch { envelope = undefined; }
+    const body = await boundedBody(request, response, channel, endpoint, log);
+    if (!body) return;
+    const envelope = parseEnvelope(body.chunks);
     const rpcId = typeof envelope?.rpcId === 'string' ? envelope.rpcId : 'invalid';
     const reply = (result: unknown) => {
+      if (!canRespond(request, response)) return;
+      const text = JSON.stringify({type: 'server-response', rpcId, result});
       response.writeHead(200, {'content-type': 'application/json'});
-      response.end(JSON.stringify({type: 'server-response', rpcId, result}));
+      response.end(text);
     };
-    if (!envelope || envelope.type !== 'client-request' || typeof envelope.method !== 'string') {
-      log.warn('rpc', `${channel} 收到的不是 client-request 信封`, {rpcId, type: envelope?.type ?? null, url: request.url});
-      reply({ok: false, error: {code: 'gateway/bad-request', message: 'invalid client-request envelope', details: {}}});
+    const badRequest = (reason: string, message: string) => {
+      const code = 'gateway/bad-request';
+      log.warn('rpc', `${channel} ${reason}`, {
+        channel, stage: 'validate', rpcId, endpoint, code, ms: Date.now() - started,
+        ...(typeof envelope?.method === 'string' ? {method: envelope.method} : {}),
+      });
+      reply({ok: false, error: {code, message, details: {}}});
+    };
+    if (!envelope || envelope.type !== 'client-request' || typeof envelope.method !== 'string'
+        || (modern && (typeof envelope.rpcId !== 'string' || !Object.hasOwn(envelope, 'payload')))) {
+      badRequest('收到的不是 client-request 信封', 'invalid client-request message');
       return;
     }
-    if (endpoint === '' || envelope.method !== endpoint) {
-      log.warn('rpc', `${channel} 端点与方法对不上（客户端拼错了？）`, {rpcId, method: envelope.method, endpoint});
-      reply({ok: false, error: {code: 'gateway/bad-request', message: `method ${JSON.stringify(String(envelope.method))} does not match endpoint ${JSON.stringify(endpoint)}`, details: {}}});
+    if (!endpoint || envelope.method !== endpoint) {
+      badRequest('端点与方法对不上', `method ${JSON.stringify(envelope.method)} does not match endpoint ${JSON.stringify(endpoint)}`);
       return;
     }
+    const {method, payload} = envelope;
+    let result: RpcEnvelope;
     try {
-      reply(await dispatch(envelope.method, envelope.payload));
+      result = await dispatch(method, payload);
     } catch (error) {
-      reply({ok: false, error: {code: `${label}/error`, message: error instanceof Error ? error.message : String(error), details: {}}});
+      const sessionId = (payload as {sessionId?: unknown} | null)?.sessionId;
+      const code = `${label}/error`;
+      const detail = failure(error);
+      log.error('rpc', `${channel} 分发失败`, {
+        channel, stage: 'dispatch', rpcId, endpoint, code, ms: Date.now() - started, ...detail,
+        ...(typeof sessionId === 'string' ? {sessionId} : {}),
+      });
+      result = {ok: false, error: {code, message: detail.error, details: {}}};
     }
+    reply(result);
   };
 }
 
-/** 读请求体；超过上限返回 undefined（调用方回 413）。 */
-function readBody(request: NodeishRequest): Promise<string | undefined> {
+function endpointOf(request: NodeishRequest, channel: string) {
+  return (request.url ?? '/').split(/[?#]/, 1)[0]!.slice(channel.length).replace(/^\//, '');
+}
+
+function canRespond(request: NodeishRequest, response: NodeishResponse) {
+  return !request.aborted && !request.socket?.destroyed && !response.destroyed && !response.writableEnded;
+}
+
+function parseEnvelope(chunks: Buffer[]) {
+  try {
+    const data = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks);
+    return JSON.parse(data.toString('utf8')) as {type?: unknown; rpcId?: unknown; method?: unknown; payload?: unknown};
+  } catch {
+    return undefined;
+  }
+}
+
+async function boundedBody(request: NodeishRequest, response: NodeishResponse, channel: string, endpoint: string, log: RpcLog) {
+  const started = Date.now();
+  const body = await readBody(request);
+  if (body.kind === 'ok') return canRespond(request, response) ? body : undefined;
+  const tooLarge = body.kind === 'limit';
+  const status = tooLarge ? 413 : 400;
+  log.warn('rpc', tooLarge ? `${channel} 请求体过大（回 413）` : `${channel} 请求体读取失败`, {
+    channel, endpoint, stage: 'readBody', status, ms: Date.now() - started,
+    received: body.received, declared: body.declared, code: body.code,
+    ...(body.kind === 'error' ? failure(body.error) : {}),
+  });
+  if (canRespond(request, response)) {
+    response.writeHead(status, {connection: 'close'});
+    response.end();
+  }
+  return undefined;
+}
+
+type BodyResult = {kind: 'ok'; chunks: Buffer[]} |
+  ({received: number; declared?: number; code: string} & ({kind: 'limit'} | {kind: 'error'; error: unknown}));
+
+/** 声明长度和实际分块分别计量。中断或超限后立即释放缓存，不再拼接、解码。 */
+function readBody(request: NodeishRequest): Promise<BodyResult> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let received = 0;
     let done = false;
-    const finish = (value: string | undefined) => { if (!done) { done = true; resolve(value); } };
-    const declared = request.headers['content-length'];
-    if (typeof declared === 'string' && Number(declared) > MAX_BODY_BYTES) { finish(undefined); return; }
+    const raw = request.headers['content-length'];
+    const declared = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : undefined;
+    const finish = (result: BodyResult) => {
+      if (done) return;
+      done = true;
+      if (result.kind !== 'ok') chunks.length = 0;
+      resolve(result);
+    };
+    const limit = () => finish({kind: 'limit', code: 'PAYLOAD_TOO_LARGE', declared, received});
+    const fail = (error: unknown) => {
+      const code = (error as {code?: unknown} | null)?.code;
+      finish({kind: 'error', error, code: typeof code === 'string' ? code : 'READ_FAILED', declared, received});
+    };
+    const aborted = () => fail(Object.assign(new Error('request aborted'), {code: 'ECONNABORTED'}));
+    if (request.aborted) { aborted(); return; }
+    if (declared !== undefined && declared > MAX_BODY_BYTES) { limit(); return; }
     request.on('data', (chunk) => {
+      if (done) return;
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
       received += buffer.byteLength;
-      if (received > MAX_BODY_BYTES) { finish(undefined); return; }
+      if (received > MAX_BODY_BYTES) { limit(); return; }
       chunks.push(buffer);
     });
-    request.on('end', () => finish(Buffer.concat(chunks).toString('utf8')));
-    request.on('error', () => finish(undefined));
+    request.on('end', () => {
+      if (!done) finish({kind: 'ok', chunks});
+    });
+    request.on('error', fail);
+    request.on('aborted', aborted);
   });
 }

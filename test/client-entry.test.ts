@@ -34,16 +34,20 @@ function loadClient(): ClientModule | null {
   if (!existsSync(BUNDLE)) return null;
   const scope = globalThis as { window?: unknown };
   let spec: { id?: string; factory?: (req: (id: string) => unknown) => ClientModule } | undefined;
-  scope.window = { __ModuleLoader__: { load: (loaded: typeof spec) => { spec = loaded; } } };
+  let loadCalls = 0;
+  scope.window = { __ModuleLoader__: { load: (loaded: typeof spec) => { loadCalls += 1; spec = loaded; } } };
   try {
     delete require_.cache[BUNDLE];
     require_(BUNDLE);
   } finally {
     delete scope.window;
   }
+  assert.equal(loadCalls, 1, 'lib/client.js 必须通过 window.__ModuleLoader__.load 注册 1 次');
   assert.ok(spec?.factory, 'lib/client.js 必须是自注册外壳（window.__ModuleLoader__.load）');
   assert.equal(spec.id, 'dsh-plugin-pro-tester', '产物 id 必须与包名逐字相同（DSH 按它认插件）');
-  return spec.factory(require_);
+  const loaded = spec.factory(require_);
+  assert.equal(typeof loaded?.apply, 'function', '客户端模块工厂必须导出可调用的 apply');
+  return loaded;
 }
 
 /** 假 ctx：接住 inject/register，并记录每一次 RPC。 */
@@ -55,19 +59,24 @@ function loadClient(): ClientModule | null {
 function fakeCtx(snapshot: unknown = { current: 'session-1', byId: { 'session-1': { cwd: '/work/ws' } } }) {
   const injects: { name: string; make: () => Config }[] = [];
   const registered: Config[] = [];
+  const components: { def: Config; component?: (props: Record<string, unknown>) => unknown }[] = [];
   const rpcCalls: unknown[][] = [];
   let reply: unknown = { ok: true, value: { hello: 1 } };
   let thrown: Error | null = null;
   const ctx = {
     slots: {
       inject: (name: string, make: () => Config) => { injects.push({ name, make }); },
-      register: (def: Config) => { registered.push(def); return def; },
+      register: (def: Config, component?: (props: Record<string, unknown>) => unknown) => {
+        registered.push(def);
+        components.push({ def, component });
+        return def;
+      },
     },
     connection: { rpc: { call: async (...args: unknown[]) => { rpcCalls.push(args); if (thrown) throw thrown; return reply; } } },
     sessions: { list: { getSnapshot: () => snapshot } },
     get: () => undefined,
   };
-  return { ctx, injects, registered, rpcCalls, select: (value: unknown) => { snapshot = value; }, reply: (value: unknown) => { reply = value; }, fail: (error: Error) => { thrown = error; } };
+  return { ctx, injects, registered, components, rpcCalls, select: (value: unknown) => { snapshot = value; }, reply: (value: unknown) => { reply = value; }, fail: (error: Error) => { thrown = error; } };
 }
 
 /**
@@ -99,6 +108,19 @@ test('客户端半入口：挂载点与组件 id 一个不许少（加载真产�
   const payload = fake.registered[0]!.inject!();
   assert.equal(typeof payload.call, 'function');
   assert.equal(payload.closeDetails, undefined);
+  const viewEntry = fake.components.find((entry) => entry.def.name === 'conversation.view' && entry.def.id === 'pro-tester');
+  assert.ok(viewEntry?.component, 'conversation.view 必须注册视图组件');
+  assert.equal(typeof viewEntry.component, 'function', 'conversation.view 注册项必须是函数组件');
+  const viewComponent = viewEntry.component;
+  const viewEl = viewComponent({ ...payload, sessionId: 'session-1' }) as {
+    props: { 'data-pro-tester-view'?: string; style?: Record<string, unknown>; children?: { key?: string | null } };
+  };
+  assert.equal(viewEl.props['data-pro-tester-view'], '', '视图根元素必须带 data-pro-tester-view 标记');
+  assert.equal(viewEl.props.style?.isolation, 'isolate', '视图根元素必须建立独立层叠上下文（isolation: isolate）');
+  assert.equal(viewEl.props.style?.overflow, 'hidden', '视图根元素必须约束滚动容器溢出');
+  assert.equal(viewEl.props.style?.minHeight, 0, '视图根元素必须允许在 flex 容器内收缩');
+  const viewFromSession = viewComponent(payload) as { props: { children?: { key?: string | null } } };
+  assert.equal(viewFromSession.props.children?.key, 'session-1', '省略 sessionId 时应从 session().id 读取面板 key');
   const session = (payload.session as () => unknown)();
   assert.deepEqual(session, { id: 'session-1', cwd: '/work/ws' }, '面板固定自己的主会话');
   const value = await (payload.call as (endpoint: string, body?: unknown) => Promise<unknown>)('pro-tester/state', { sessionId: 'session-1' });

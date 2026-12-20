@@ -16,7 +16,7 @@
  * 3. **原子写盘 + 按仓串行队列**：`governance.json` 走 `writeFileAtomic`，同一仓库并发写通过 `mutateGovernance` 排队避免丢更新；
  * 4. **写不成就是没落盘**：目录不可写、仓库不存在或路径越界都如实抛，绝不假装记上了。
  */
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write';
 import { EMPTY_GOVERNANCE, normalizeGovernance, type GovernanceState } from '../domain/governance.js';
@@ -29,6 +29,7 @@ import {
   legacyCaseTargetOf,
   managedCases,
   parseCaseHeader,
+  stripScenarioHeaderLine,
   type CaseItem,
 } from '../domain/governance-cases.js';
 
@@ -145,6 +146,31 @@ export function pruneCases(repo: string, state: GovernanceState): PruneReport {
     tryRemove(resolve(repo, legacyCaseTargetOf(item)));
   }
   return report;
+}
+
+/** 仅在 `.pro-tester/cases/` 边界内原子移除共享用例文件头的指定 `@scenario` 行（不删文件、不动其它场景与断言）。 */
+export async function unlinkScenarioFromCaseFiles(
+  repo: string,
+  relPaths: readonly string[],
+  scenarioId: string,
+): Promise<{ updated: string[]; errors: { path: string; reason: string }[] }> {
+  const updated: string[] = [];
+  const errors: { path: string; reason: string }[] = [];
+  for (const relPath of new Set(relPaths)) {
+    try {
+      const file = assertInsideCasesDir(repo, relPath);
+      if (!existsSync(file)) continue;
+      const raw = readFileSync(file, 'utf8');
+      const next = stripScenarioHeaderLine(raw, scenarioId);
+      if (next === raw) continue;
+      const mode = statSync(file).mode & 0o777;
+      await writeFileAtomic(file, next, { mode });
+      updated.push(relPath);
+    } catch (error) {
+      errors.push({ path: relPath, reason: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return { updated, errors };
 }
 
 /**

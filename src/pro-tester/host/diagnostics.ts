@@ -32,11 +32,11 @@ export const hostBuild = () =>
 
 interface HostLoggerContext {
   logger?: { warn?: (message: string) => void; error?: (message: string) => void };
-  effect?: (callback: () => () => void, label?: string) => unknown;
+  effect?: (callback: () => () => void | Promise<void>, label?: string) => unknown;
 }
 
 /** 绑定持久 JSONL 落盘与 `ctx.logger` 告警转发，并在插件卸载时经 `ctx.effect` 注销。 */
-export function attachHostDiagnostics(ctx?: HostLoggerContext): () => void {
+export function attachHostDiagnostics(ctx?: HostLoggerContext, beforeDetach?: () => void | Promise<void>): () => void {
   const fileSink = createHostLogSink({ buildMarker: BUILD_MARKER, version: PLUGIN_VERSION });
   const logger = ctx?.logger;
   const unsubscribe = diag.addSink((entry: DiagEntry) => {
@@ -47,6 +47,11 @@ export function attachHostDiagnostics(ctx?: HostLoggerContext): () => void {
       logger?.warn?.(`[pro-tester] ${entry.scope}: ${entry.message}${entry.data ? ` ${JSON.stringify(entry.data)}` : ''}`);
     }
   });
-  ctx?.effect?.(() => unsubscribe, 'pro-tester: detach host log sink');
+  // Cordis 会并发清理独立 effect。注销失败也要先落盘，随后再断开本实例的日志出口。
+  ctx?.effect?.(() => () => {
+    const pending = beforeDetach?.();
+    if (pending) return pending.finally(unsubscribe);
+    unsubscribe();
+  }, 'pro-tester: detach host log sink');
   return unsubscribe;
 }

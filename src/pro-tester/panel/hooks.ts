@@ -107,9 +107,7 @@ export interface ReposState {
  *
  * `initial` 是已知的列表：静态渲染（测试、SSR）不会跑 effect，没有它就只能测到"还没读"。
  *
- * 请求里**同时带 `cwd` 与 `sessionId`**：cwd 是面板这边读到的会话工作区，sessionId 让宿主能自己
- * 再核一遍（`cwdForPanel`）。只带 cwd 时，一旦客户端读不到会话（DSH 0.2.0 删掉了列表快照上的
- * `current`），宿主就只能回落到进程目录——那正是"读不到 git"那次故障的形状。
+ * cwd 只传显式选择。自动扫描由宿主按 sessionId 读取活动目录，绑定层补充快照作回退。
  */
 export function useRepos(call: Call, cwd: string | undefined, sessionId: string | undefined, enabled: boolean, initial: RepoScan[] | null, onError: (message: string) => void): ReposState {
   const [repos, setRepos] = useState<RepoScan[] | null>(initial);
@@ -143,7 +141,7 @@ export function useRepos(call: Call, cwd: string | undefined, sessionId: string 
 /**
  * 治理状态的取用（按仓库）：面板打开治理这一页时拉一次，动作之后由动作自己带回新的一份。
  *
- * `cwd` 是判据的一部分（治理按仓库存）：与探测那一侧同源——面板带的是**当前会话的工作区**，
+ * `cwd` 是判据的一部分（治理按仓库存），与探测一侧共用显式选择及会话回退规则，
  * 不是宿主进程目录（见 `panel-rpc/panel-deps.ts` 的 `cwdForPanel`）。
  */
 export function useGovernance(call: Call, cwd: string | undefined, sessionId: string | undefined, enabled = true) {

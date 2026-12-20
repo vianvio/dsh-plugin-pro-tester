@@ -5,7 +5,8 @@
  * "往对话塞纯文本任务书"的 `pro-tester/govern` 旁路通道；这里只保留人的拍板（确认/不需要）。
  */
 import { scanManagedSuite } from '../analysis/suite-scan.js';
-import { mutateGovernance, saveGovernance } from '../persistence/governance-store.js';
+import { applyScenarioRejection } from '../domain/governance-cases.js';
+import { mutateGovernance, saveGovernance, unlinkScenarioFromCaseFiles } from '../persistence/governance-store.js';
 import { cwdForPanel, textOf, type HandlerDeps, type PanelBody, type PanelHandler } from './panel-deps.js';
 
 export const governanceHandlers: Record<'pro-tester/scenario', PanelHandler> = {
@@ -24,32 +25,20 @@ export const governanceHandlers: Record<'pro-tester/scenario', PanelHandler> = {
       const scenario = state.scenarios.find((item) => item.id === id);
       if (!scenario) throw new Error(`这份仓库的治理里没有场景 ${id}（可能刚被清掉，刷新看看）。`);
       if (status === 'rejected') {
-        state.scenarios = state.scenarios.filter((item) => item.id !== id);
-        for (const item of state.cases) if (item.scenarioId === id) item.status = 'dropped';
         const now = Date.now();
         let seq = 0;
-        for (const disk of scanManagedSuite(cwd).cases) {
-          if (disk.scenarioId !== id) continue;
-          const already = state.cases.find((item) => item.target === disk.path);
-          if (already) already.status = 'dropped';
-          else {
-            seq += 1;
-            state.cases.push({
-              id: `c_drop_${now.toString(36)}_${seq}`,
-              kind: disk.kind,
-              purpose: disk.purpose,
-              code: '',
-              target: disk.path,
-              scenarioId: id,
-              status: 'dropped',
-              at: now,
-            });
-          }
-        }
+        const plan = applyScenarioRejection(state, id, scanManagedSuite(cwd).cases, () => `c_drop_${now.toString(36)}_${(seq += 1)}`, now);
         const pruned = await saveGovernance(state);
         if (pruned.errors.length) deps.logWarn?.('拒绝场景清理受管用例失败', { repo: cwd, scenario: id, errors: pruned.errors });
+        const unlinked = await unlinkScenarioFromCaseFiles(cwd, plan.unlinkFiles, id);
+        if (unlinked.errors.length) deps.logWarn?.('拒绝场景解除共享用例绑定失败', { repo: cwd, scenario: id, errors: unlinked.errors });
         const suite = scanManagedSuite(cwd);
-        deps.log('测试方案治理：场景标成"不需要"并删除', { repo: cwd, scenario: scenario.name, pruned: pruned.removed.length });
+        deps.log('测试方案治理：场景标成"不需要"并删除', {
+          repo: cwd,
+          scenario: scenario.name,
+          pruned: pruned.removed.length,
+          retained: plan.retainedCases.length,
+        });
         return {
           ...state,
           suite,
@@ -57,6 +46,8 @@ export const governanceHandlers: Record<'pro-tester/scenario', PanelHandler> = {
           cwdSource: source,
           removed: scenario.name,
           ...(pruned.removed.length ? { prunedCases: pruned.removed } : {}),
+          ...(plan.retainedCases.length ? { retainedCases: plan.retainedCases } : {}),
+          ...(unlinked.errors.length ? { unlinkErrors: unlinked.errors } : {}),
         };
       }
       scenario.status = status;

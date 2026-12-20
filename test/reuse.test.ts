@@ -261,6 +261,7 @@ test('分派侧：第二次派同一方向时**复用**那个子代理（不再�
 });
 
 test('reuse-run 降级路径 + TTL 过期自动 drain + stopEverything 连常驻一并释放', async (t) => {
+  const { dispatchDeps } = await import('./helpers/dispatch-deps.js');
   const { runViaReuse } = await import('../src/pro-tester/dispatch/reuse-run.js');
   const { keepChild, takeKept, REUSE_TTL_MS } = await import('../src/pro-tester/host/reuse.js');
   const { stopEverything } = await import('../src/pro-tester/host/panel-wiring.js');
@@ -270,9 +271,8 @@ test('reuse-run 降级路径 + TTL 过期自动 drain + stopEverything 连常驻
   const taskInput = { label: '重复代码', area: 'src', prompt: 'p', provider: 'spawn', strategy: 'duplication' };
   const key = { key: 'probe|run:1|duplication', kind: 'probe' as const };
   const evicted: string[] = [];
-  const baseDeps = (overrides: Record<string, unknown>) =>
-    ({
-      run,
+  const baseDeps = (overrides: Partial<NonNullable<ReturnType<typeof dispatchDeps>['reuse']>>) =>
+    dispatchDeps(run, {
       parent: { id: 'p' },
       log: () => undefined,
       reuse: {
@@ -285,7 +285,7 @@ test('reuse-run 降级路径 + TTL 过期自动 drain + stopEverything 连常驻
         startResident: async () => undefined,
         ...overrides,
       },
-    }) as never;
+    });
 
   const r1 = await runViaReuse(baseDeps({ followup: async () => ({ ok: false, error: 'gone' }) }), taskInput, key);
   assert.equal(r1, undefined);

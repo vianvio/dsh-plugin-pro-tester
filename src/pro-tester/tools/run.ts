@@ -61,7 +61,7 @@ export function runTool(deps: ToolDeps) {
       const description = (args.description ?? '').trim();
       // 默认值 = **这次调用所属会话的工作区**（`cwdOf` 里写着为什么不能是 process.cwd()）。
       // 它一路决定 scope.repo → 事实采集范围 → 探针跑命令的目录，取错了整份报告都是在别处做的。
-      const { cwd, source: cwdSource } = cwdOf(exec, args.cwd);
+      const { cwd, source: cwdSource } = cwdOf(exec, args.cwd, deps.sessionCwd);
       // 选了提交记录就**先展开**（哪些提交、哪些文件）——范围是这次测试的凭据，
       // 展开不出来就如实写进 target.error，而不是让一次没有范围的测试看起来正常。
       // 判据（哪些勾选合法 / 怎么展开）只有一份：`git/targets.ts` 的 `expandSelectionInput`，

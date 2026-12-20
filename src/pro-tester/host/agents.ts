@@ -1,120 +1,117 @@
-/**
- * 「这个会话的活代理是哪一个」——**只有这一处答案**。
- *
- * 两件事读它，而且都必须拿到**真的** Agent 对象（不是 id、不是壳）：
- *
- * 1. 面板的「派探针」：子代理要挂到父代理的 ctx 上（`parent.ctx.agents.create(...)`），
- *    驱动还会读 `parent.options` / `parent.session` 来定子代理的模型与委派深度。
- *    **传 `undefined` 会直接炸**——`Cannot read properties of undefined (reading 'options')`，
- *    而且是在子代理驱动里炸的，面板上只能看到这句天书。
- * 2. 面板的「开始修复」：把待检查清单作为一条用户消息投进主对话（`agent.inject`）。
- *
- * 读服务一律走 `ctx.get`（注入无关的安全读法，理由见 `services.ts`）。
- */
+/** 活代理的查找与工作区解析由宿主适配层统一负责。 */
 import type { Context } from '@deepseek-ai/cordis';
 import { SessionId } from '@deepseek-ai/dsh-session';
+import { diag } from './diagnostics.js';
 import { readService } from './services.js';
 
-/** 本插件用到的那一小块 agent 形状：投消息 + 当子代理的父代理 + 这个会话的工作区。 */
 export interface AgentSeam {
   inject(message: unknown): void;
-  /**
-   * 这个 agent 的会话。**工作区在 `session.header.cwd`**（DSH 0.3.0 另有 `workingDirectory.get(session)`
-   * 跟踪 worktree 等目录迁移）——工具那条路（`tools/shared.ts` 的 `cwdOf`）与面板反查共用这组契约。
-   */
   session?: {
-    header?: {
-      cwd?: unknown;
-      origin?: unknown;
-      parentSession?: unknown;
-      delegationDepth?: unknown;
-    };
+    id?: unknown;
+    header?: { cwd?: unknown; origin?: unknown };
   };
 }
 
 export interface WorkingDirectorySeam {
   get?(session: unknown): string;
+  defaultDirectory?: string;
 }
 
+interface DirectoryProjection {
+  getProjections?(session: unknown, keys: string[]): { values: { workingDirectory?: unknown }; error?: unknown };
+}
+
+type SessionOwner = Pick<AgentSeam, 'session'>;
+const pathOf = (value: unknown) => typeof value === 'string' ? value.trim() || undefined : undefined;
+
 /**
- * 某个 agent 的工作区：有 `session.header.cwd` 时优先读 0.3.0 `workingDirectory.get(session)`
- * （覆盖 worktree 迁移后的真实目录），否则回退 `session.header.cwd`。
- *
- * 拿不到就返回 `undefined`——面板那条路（`cwdForPanel`）会退到进程目录，但**来源会一起报出去**，
- * 让"取不到"变成一句看得见的话，而不是一个看起来正常的错误目录。
+ * 0.3 的会话头只记最初的项目，工作树切换由 workingDirectory 投影记录。
+ * 无初始目录时，get 也可能返回部署默认值。仅在有迁移依据时才采用该值。
  */
-export function sessionCwdOf(agent: AgentSeam | undefined, workingDirectory?: WorkingDirectorySeam): string | undefined {
+export function sessionCwdOf(
+  agent: SessionOwner | undefined,
+  workingDirectory?: WorkingDirectorySeam,
+  options: { sessionId?: string; projections?: DirectoryProjection } = {},
+): string | undefined {
   const session = agent?.session;
-  const headerCwd = typeof session?.header?.cwd === 'string' && session.header.cwd.trim()
-    ? session.header.cwd.trim()
-    : undefined;
-  if (headerCwd && session && typeof workingDirectory?.get === 'function') {
-    try {
-      const active = workingDirectory.get(session);
-      if (typeof active === 'string' && active.trim()) return active.trim();
-    } catch { /* 读不到 workingDirectory 时回退 session.header.cwd */ }
+  const header = pathOf(session?.header?.cwd);
+  if (!session || !workingDirectory) return header;
+  const started = Date.now();
+  try {
+    const active = pathOf(workingDirectory.get?.(session));
+    if (!active) return header;
+    if (header) return active;
+    const fallback = pathOf(workingDirectory.defaultDirectory);
+    if (fallback && fallback !== active) return active;
+    // 同一路径也可能是已提交的选择。只读取该投影，避免扫描历史事件。
+    const snapshot = options.projections?.getProjections?.(session, ['workingDirectory']);
+    if (snapshot?.error) throw snapshot.error;
+    if (pathOf(snapshot?.values.workingDirectory) === active) return active;
+  } catch (error) {
+    diag.warn('session', '工作区读取失败，使用后备目录', {
+      stage: 'workingDirectory.get', sessionId: options.sessionId ?? session.id,
+      fallbackSource: header ? 'header.cwd' : 'unresolved', ms: Date.now() - started,
+      name: error instanceof Error ? error.name : 'Error', error: error instanceof Error ? error.message : String(error),
+    });
   }
-  return headerCwd;
+  return header;
+}
+
+/** 工具直接传调用者，面板则按绑定的会话 id 找回同一对象。每次调用现取服务。 */
+export function workingDirectoryFor(ctx: Context, agent?: SessionOwner, sessionId?: string): string | undefined {
+  return sessionCwdOf(agent, readService<WorkingDirectorySeam>(ctx, 'workingDirectory'), {
+    sessionId, projections: readService<DirectoryProjection>(ctx, 'sessionProjections'),
+  });
 }
 
 export interface AgentsSeam {
   get(id: unknown): AgentSeam | undefined;
-  /** DSH 0.2.x 提供 `roots()`；DSH 0.3.0 移除 `roots()`，改为经 `list()` 按 session header 筛顶层会话。 */
   roots?(): AgentSeam[];
   list?(): AgentSeam[];
 }
 
-function isSubagent(agent: AgentSeam): boolean {
-  const header = agent.session?.header;
-  return header?.origin === 'subagent'
-    || (typeof header?.delegationDepth === 'number' && header.delegationDepth > 0);
-}
-
-function rootAgentsOf(agents: AgentsSeam): AgentSeam[] | undefined {
-  if (typeof agents.roots === 'function') return agents.roots();
-  if (typeof agents.list === 'function') return agents.list().filter((agent) => !isSubagent(agent));
-  return undefined;
-}
-
-/** agents 服务（没有就是 undefined：这台宿主接不上会话）。 */
 export function agentsOf(ctx: Context): AgentsSeam | undefined {
   const agents = readService<AgentsSeam>(ctx, 'agents');
   return agents?.get ? agents : undefined;
 }
 
-/**
- * 会话 id → 活的 agent。
- *
- * `guessSoleRoot` 决定"会话不在内存里"时要不要退而求其次：
- *
- * * **选父代理（派探针）时不猜**——子代理会继承父代理的工作区与作用域，猜错就是把探针派到别人的
- *   会话上，代价是一份跑错地方、还看起来很像真的的报告。拿不到就如实拒绝，让用户先打开那个会话。
- * * **未提供 id 的旧调用**可退到唯一根 agent；明确给了 id 就必须命中，不能把诊断消息投给别人。
- */
+/** 未提供 id 的旧通知只允许投给唯一根。运行时归属以对象身份为准，历史委派深度不能证明当前归属。 */
+function soleRoot(ctx: Context, agents: AgentsSeam): AgentSeam | undefined {
+  if (agents.roots) {
+    const roots = agents.roots();
+    return roots.length === 1 ? roots[0] : undefined;
+  }
+  const runtime = readService<{ rootOf?(agent: AgentSeam): AgentSeam | undefined }>(ctx, 'subagents');
+  let root: AgentSeam | undefined;
+  try {
+    for (const agent of agents.list?.() ?? []) {
+      if (typeof runtime?.rootOf === 'function') {
+        const owner = runtime.rootOf(agent);
+        if (!owner) return undefined;
+        if (owner !== agent) continue;
+      } else if (agent.session?.header?.origin === 'subagent') continue;
+      if (root) return undefined;
+      root = agent;
+    }
+  } catch {
+    return undefined;
+  }
+  return root;
+}
+
+/** 派探针必须精确命中。给出 id 后即使会话不在内存，也不能改投另一个会话。 */
 export function liveAgentFor(ctx: Context, sessionId?: string, options: { guessSoleRoot?: boolean } = {}): AgentSeam | undefined {
   const agents = agentsOf(ctx);
   if (!agents) return undefined;
-  const exact = sessionId ? agents.get(SessionId(sessionId)) : undefined;
-  if (exact || sessionId || !options.guessSoleRoot) return exact;
-  const roots = rootAgentsOf(agents);
-  return roots?.length === 1 ? roots[0] : undefined;
+  if (sessionId) return agents.get(SessionId(sessionId));
+  return options.guessSoleRoot ? soleRoot(ctx, agents) : undefined;
 }
 
-/**
- * 面板要的那两个"按会话 id 拿活 Agent"的口子，**成对给出**：
- *
- * * `resolveParent` —— 派探针的父代理（**不猜**根 agent：猜错就是把探针派到别人的会话上去跑）；
- * * `sessionCwd` —— 那个会话的工作区（`workingDirectory.get` / `session.header.cwd`）。
- *
- * 成对给的理由：两个口子必须由**同一个** `liveAgentFor` 决定"谁是这个会话的 agent"，分成两处接线
- * 迟早会出现"派探针看的是 A、工作区算的是 B"。而 `sessionCwd` 是面板那条路的第二道保险：
- * 客户端读不到会话时（DSH 0.2.0 删掉了会话列表快照上的 `current`），面板端点靠它才不会掉进
- * `process.cwd()`（宿主进程目录，一个 git 仓库都没有）。
- */
-export function panelAgentSeams(ctx: Context): { resolveParent: (sessionId?: string) => AgentSeam | undefined; sessionCwd: (sessionId?: string) => string | undefined } {
-  const agentOf = (sessionId?: string): AgentSeam | undefined => liveAgentFor(ctx, sessionId);
+/** 面板的父代理与工作区必须来自同一个会话，不能猜根代理。 */
+export function panelAgentSeams(ctx: Context) {
+  const agentOf = (sessionId?: string) => liveAgentFor(ctx, sessionId);
   return {
     resolveParent: agentOf,
-    sessionCwd: (sessionId) => sessionCwdOf(agentOf(sessionId), readService<WorkingDirectorySeam>(ctx, 'workingDirectory')),
+    sessionCwd: (sessionId?: string) => workingDirectoryFor(ctx, agentOf(sessionId), sessionId),
   };
 }

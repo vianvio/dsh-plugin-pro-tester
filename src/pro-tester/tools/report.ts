@@ -32,7 +32,7 @@ export function reportTool(deps: ToolDeps) {
       const delivery = await deliverReport({
         store,
         file: deps.reportFile,
-        cwd: cwdOf(exec).cwd,
+        cwd: cwdOf(exec, undefined, deps.sessionCwd).cwd,
         // 工具这条路是"把报告交给模型"：阶段推到完成，时间线里也留下那一笔（两者必须成对）。
         advancePhase: true,
         log: (message, data) => deps.log(message, { ...data, sessionId: sessionOf(exec) }),

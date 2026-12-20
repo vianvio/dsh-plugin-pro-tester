@@ -16,6 +16,7 @@
  *   `worker.ts` 顶部：探针自己会调 `tester_status`，而它会把 store 里的 run 换成新对象。
  */
 import { describeScope, describeTargets } from '../domain/scope.js';
+import { isTaskActive } from '../domain/run.js';
 import { defaultStrategiesForMode } from '../domain/strategy.js';
 import { collectProviderFacts, dedupeFacts, ignoreFactsOf, languageCoverageFactsOf, renderFacts } from '../analysis/collect.js';
 import { createSourceAccess } from '../analysis/imports.js';
@@ -23,13 +24,13 @@ import { strategyById } from '../analysis/registry.js';
 import { loadRepoConfig } from '../analysis/repo-config.js';
 import { scopesOfRun, visibleScopePaths } from '../analysis/scope.js';
 import { configNumber } from '../persistence/config.js';
-import { pushEvent, recordEvidence } from '../persistence/mutations.js';
+import { pushEvent, recordEvidence, settleTask } from '../persistence/mutations.js';
 import { buildCheckTasks } from './check.js';
 import { childPrompt } from './prompt.js';
 import { fillProbeSelfChecks, deliverPathFor, selfCheckText } from './self-check.js';
 import { DEFAULT_CONCURRENCY, MAX_CONCURRENCY, pickProvider } from './provider.js';
 import { cleanupAfterBatch } from './cleanup.js';
-import { createTask, runOne } from './worker.js';
+import { copyTaskState, createTask, runOne } from './worker.js';
 import type { Fact } from '../analysis/types.js';
 import type { Run, Task } from '../domain/types.js';
 import type { DispatchDeps, DispatchResult, DispatchTaskInput } from './seam.js';
@@ -237,13 +238,39 @@ export async function dispatch(
   const queue = [...created];
   const workers = Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
     while (queue.length) {
+      if (effectiveDeps.signal.aborted) break;
       const task = queue.shift();
       if (!task) return;
       await runOne(effectiveDeps, task, provider);
     }
   });
   // 一批跑完 → 收尾清理（结果已吸收进 run，中间文件与探针会话记录留在盘上只是占用）。
-  const all = Promise.all(workers).then(() => cleanupAfterBatch(deps, run, created));
+  const all = Promise.all(workers).then(async () => {
+    if (queue.length && effectiveDeps.signal.aborted) {
+      const skipped = queue.splice(0);
+      const skippedIds = new Set(skipped.map((task) => task.id));
+      try {
+        const updated = await deps.mutate((current) => {
+          if (current.id !== run.id) return [] as Task[];
+          const settledSkipped: Task[] = [];
+          for (const live of current.tasks) {
+            if (!skippedIds.has(live.id)) continue;
+            if (isTaskActive(live)) settleTask(current, live, { state: 'aborted', error: '任务已中止' });
+            settledSkipped.push(live);
+          }
+          return settledSkipped;
+        });
+        const byId = new Map(updated.map((live) => [live.id, live]));
+        for (const snapshot of skipped) {
+          const live = byId.get(snapshot.id);
+          if (live) copyTaskState(snapshot, live);
+        }
+      } catch (error) {
+        (deps.logWarn ?? deps.log)?.('中止后排队任务落态失败（run 已经不在了？）', { error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    return cleanupAfterBatch(deps, run, created);
+  });
   const uniqueUnknown = [...new Set(unknownStrategies)];
   const extras = {
     ...(uniqueUnknown.length ? { unknownStrategies: uniqueUnknown } : {}),

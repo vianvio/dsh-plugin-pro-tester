@@ -7,7 +7,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools';
 import { scanRepos } from '../git/scan.js';
 import { cwdOf, text, type ToolDeps, type ToolExec } from './shared.js';
 
-export function targetsTool(_deps: ToolDeps) {
+export function targetsTool(deps: ToolDeps) {
   return defineTool({
     name: 'tester_targets',
     description:
@@ -18,7 +18,7 @@ export function targetsTool(_deps: ToolDeps) {
     output: text,
     isConcurrencySafe: () => true,
     async execute(args, exec: ToolExec) {
-      const { cwd, source } = cwdOf(exec, args.cwd);
+      const { cwd, source } = cwdOf(exec, args.cwd, deps.sessionCwd);
       const scan = await scanRepos({ cwd });
       return JSON.stringify(
         {

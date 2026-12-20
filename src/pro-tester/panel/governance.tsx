@@ -18,7 +18,7 @@ import {
   type GovernanceSnapshot,
 } from '../domain/governance.js';
 import { governanceVerdicts } from '../domain/governance-verdicts.js';
-import { managedCases } from '../domain/governance-cases.js';
+import { caseScenarioIds, managedCases } from '../domain/governance-cases.js';
 import { CaseCard } from './governance-cases.js';
 import { useGovernance } from './hooks.js';
 import { section } from './parts.js';
@@ -94,9 +94,18 @@ export function GovernancePanel(props: GovernancePanelProps) {
 
   const decide = async (id: string, status: 'confirmed' | 'rejected') => {
     try {
-      const next = (await act('pro-tester/scenario', { id, status, sessionId, cwd })) as GovernanceSnapshot;
+      const next = (await act('pro-tester/scenario', { id, status, sessionId, cwd })) as GovernanceSnapshot & {
+        retainedCases?: string[];
+        unlinkErrors?: { path: string; reason: string }[];
+      };
       updateState(next);
-      setNote(status === 'confirmed' ? '已确认：这条要做，缺口里会盯住它。' : '已记下"不需要"并移除该场景。');
+      if (status === 'confirmed') setNote('已确认场景，后续将追踪用例覆盖情况。');
+      else if (next.unlinkErrors?.length) {
+        const detail = next.unlinkErrors.map(item => `${item.path}（${item.reason}）`).join('、');
+        setNote(`已移除场景，以下共享用例的文件头更新失败。请核对 ${detail}`);
+      } else if (next.retainedCases?.length) {
+        setNote(`已移除场景，保留共享用例并解除绑定。涉及 ${next.retainedCases.join('、')}`);
+      } else setNote('已移除场景。');
     } catch (failure) {
       setNote(failure instanceof Error ? failure.message : String(failure));
     }
@@ -112,8 +121,24 @@ export function GovernancePanel(props: GovernancePanelProps) {
   };
 
   const scenarioNameOf = (id?: string): string | undefined => (id ? state.scenarios.find((entry) => entry.id === id)?.name : undefined);
-  const hasCaseIssue = (c: { missingHeader: boolean; zeroAsserts: boolean; fragment: boolean; weakAsserts?: boolean; misplaced?: boolean }) =>
-    c.missingHeader || c.zeroAsserts || c.fragment || Boolean(c.weakAsserts) || Boolean(c.misplaced);
+  const scenarioNamesOf = (item: { scenarioId?: string; scenarioIds?: readonly string[] }): string[] =>
+    caseScenarioIds(item).map((id) => scenarioNameOf(id) ?? id);
+  const hasCaseIssue = (c: {
+    missingHeader: boolean;
+    missingScenario?: boolean;
+    invalidScenarios?: string[];
+    zeroAsserts: boolean;
+    fragment: boolean;
+    weakAsserts?: boolean;
+    misplaced?: boolean;
+  }) =>
+    c.missingHeader ||
+    Boolean(c.missingScenario) ||
+    Boolean(c.invalidScenarios?.length) ||
+    c.zeroAsserts ||
+    c.fragment ||
+    Boolean(c.weakAsserts) ||
+    Boolean(c.misplaced);
   const filteredDiskCases = (diskCases ?? []).filter((item) => {
     if (caseFilter === 'e2e') return item.kind === 'e2e';
     if (caseFilter === 'unit') return item.kind === 'unit';
@@ -164,6 +189,8 @@ export function GovernancePanel(props: GovernancePanelProps) {
             <code>.pro-tester/cases/</code>：{suite.cases.length} 个文件（e2e {suite.e2e} / unit {suite.unit}）
             {suite.overlaps.length ? ` · 重复/碎片 ${suite.overlaps.length} 组` : ''}
             {suite.missingHeaders ? ` · 缺 @purpose ${suite.missingHeaders}` : ''}
+            {suite.missingScenarios ? ` · 缺 @scenario ${suite.missingScenarios}` : ''}
+            {suite.invalidScenarios ? ` · 无效 @scenario ${suite.invalidScenarios}` : ''}
             {strayCount ? ` · 野生残留 ${strayCount}` : ''}
           </span>
         ) : (
@@ -229,18 +256,20 @@ export function GovernancePanel(props: GovernancePanelProps) {
                   : '当前筛选下没有用例文件。'}
               </div>
             ) : (
-              filteredDiskCases.map((item) => (
-                <CaseCard key={item.path} item={item} {...(scenarioNameOf(item.scenarioId) ? { scenarioName: scenarioNameOf(item.scenarioId) } : {})} />
-              ))
+              filteredDiskCases.map((item) => {
+                const names = scenarioNamesOf(item);
+                return <CaseCard key={item.path} item={item} {...(names.length ? { scenarioNames: names } : {})} />;
+              })
             )
           ) : managedCases(state).length === 0 ? (
             <div style={{ fontSize: 12, color: COLORS.muted, lineHeight: 1.7 }}>
               还没有登记用例。发起「治理测试套件」盘点 <code>.pro-tester/cases/</code> 并统一整合规范。
             </div>
           ) : (
-            managedCases(state).map((item) => (
-              <CaseCard key={item.id} item={item} {...(scenarioNameOf(item.scenarioId) ? { scenarioName: scenarioNameOf(item.scenarioId) } : {})} />
-            ))
+            managedCases(state).map((item) => {
+              const names = scenarioNamesOf(item);
+              return <CaseCard key={item.id} item={item} {...(names.length ? { scenarioNames: names } : {})} />;
+            })
           )}
         </div>
       ) : (

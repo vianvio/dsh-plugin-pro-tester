@@ -22,7 +22,8 @@ import { mkdir, readFile } from 'node:fs/promises';
  *
  * 一个例外写在下面 `BUNDLED` 里：`@deepseek-ai/dsh-atomic-write` **不在** profile 的依赖里
  * （实测 `require.resolve` 从已安装插件的位置找不到它），留在 external 就是加载时
- * MODULE_NOT_FOUND——而"只有一个 app"的机器上没人去补装它。它零依赖、147 行，自带一份没有负担。
+ * MODULE_NOT_FOUND——而"只有一个 app"的机器上没人去补装它。0.3.0-rc.1 起它在运行期导入
+ * 同伴依赖 `@deepseek-ai/dsh-error`（后者无其他运行期依赖），因此一并内联进产物没有负担。
  * 判据是**运行期解析**：解析不到就必须打进产物。
  */
 const watch = process.argv.includes('--watch');

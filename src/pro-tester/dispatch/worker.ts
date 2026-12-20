@@ -22,6 +22,7 @@
  * ——绝不把结果写进一份没人管的副本。
  */
 import { reuseKeyOf, turnDraftPath } from '../domain/reuse.js';
+import { isTaskActive } from '../domain/run.js';
 import { taskDisplayName } from '../domain/task-name.js';
 import { runViaReuse } from './reuse-run.js';
 import { pushEvent, settleTask, startTask } from '../persistence/mutations.js';
@@ -110,7 +111,20 @@ function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
 export async function runOne(deps: DispatchDeps, task: Task, provider: string): Promise<void> {
   const { subagents } = deps;
   if (!subagents) return;
-  if (!(await edit(deps, task.id, (_run, live) => void (live.state = 'running')))) return;
+  let entered = false;
+  const beforeStart = await edit(deps, task.id, (run, live) => {
+    if (!isTaskActive(live)) return;
+    if (deps.signal.aborted) {
+      settleTask(run, live, { state: 'aborted', error: '任务已中止' });
+      return;
+    }
+    live.state = 'running';
+    entered = true;
+  });
+  if (!beforeStart || !entered) {
+    if (beforeStart) copyTaskState(task, beforeStart);
+    return;
+  }
   let child: Awaited<ReturnType<NonNullable<DispatchDeps['subagents']>['start']>> | undefined;
   let untrack: (() => void) | undefined;
   let stopWatch: (() => void) | undefined;
@@ -123,7 +137,7 @@ export async function runOne(deps: DispatchDeps, task: Task, provider: string): 
       ...(task.checkOf ? { checkOf: task.checkOf } : {}),
       ...(task.checkOf ? { where: deps.run.findings.find((finding) => finding.id === task.checkOf)?.where } : {}),
     });
-    if (reuseKey) {
+    if (reuseKey && !deps.signal.aborted) {
       const reused = await runViaReuse(deps, task, reuseKey);
       if (reused) {
         await edit(deps, task.id, (run, live) => {
@@ -142,7 +156,7 @@ export async function runOne(deps: DispatchDeps, task: Task, provider: string): 
     }
     // 走复用这条路时，新起也要起成**常驻可续话**的（否则下一次没东西可复用）。
     // 结果文件路径直接拼进首轮提示词里，避免起完再追发一整份重复 prompt（2× token）。
-    if (deps.reuse?.enabled && reuseKey && deps.reuse.startResident) {
+    if (!deps.signal.aborted && deps.reuse?.enabled && reuseKey && deps.reuse.startResident) {
       const draftPath = turnDraftPath(deps.run.id, `first-${task.label.slice(0, 24).replace(/[^\w\u4e00-\u9fff-]/g, '_')}-${Date.now().toString(36)}`);
       const since = Date.now();
       const firstPrompt = `${task.prompt}\n\n## 交回方式（这一版走常驻子代理）\n把最终 JSON **写到这个文件**：\`${draftPath}\`。**不要用 send_message 向父会话回话。**`;
@@ -150,15 +164,17 @@ export async function runOne(deps: DispatchDeps, task: Task, provider: string): 
       if (resident) {
         const residentTimeoutMs = deps.probeTimeoutMs && deps.probeTimeoutMs > 0 ? deps.probeTimeoutMs : DEFAULT_PROBE_TIMEOUT_MS;
         await edit(deps, task.id, (_run, live) => void (live.childId = resident.childId));
-        const draft = await deps.reuse.awaitDraft(draftPath, since, residentTimeoutMs, deps.run);
+        // 停止会更换会话信号。迟到的句柄直接释放，不能用新信号等待旧任务。
+        const draft = deps.signal.aborted ? undefined : await deps.reuse.awaitDraft(draftPath, since, residentTimeoutMs, deps.run);
         const parsed = draft?.trim() ? parseContractFile(draft, task.checkOf ? 'check' : 'probe') : undefined;
-        if (parsed !== undefined) {
+        if (parsed !== undefined && !deps.signal.aborted) {
           deps.reuse.keep(reuseKey.key, resident.childId, deps.parent);
         } else {
           await deps.reuse.drain?.(resident.childId, deps.parent);
         }
         await edit(deps, task.id, (run, live) => {
           const absorbed = parsed !== undefined ? (live.checkOf ? absorbCheckResult(run, live, parsed) : absorbChildResult(run, live, parsed)) : { findingIds: [] };
+          if (parsed === undefined && !isTaskActive(live)) return;
           settleTask(run, live, {
             state: parsed !== undefined ? 'ok' : deps.signal.aborted ? 'aborted' : 'failed',
             ...absorbed,
@@ -179,6 +195,12 @@ export async function runOne(deps: DispatchDeps, task: Task, provider: string): 
     const retryBaseMs = deps.transientRetryDelayMs !== undefined && deps.transientRetryDelayMs >= 0 ? deps.transientRetryDelayMs : DEFAULT_TRANSIENT_RETRY_DELAY_MS;
 
     for (let attempt = 0; ; attempt += 1) {
+      if (deps.signal.aborted) {
+        await edit(deps, task.id, (run, live) => {
+          if (isTaskActive(live)) settleTask(run, live, { state: 'aborted', error: '任务已中止' });
+        });
+        return;
+      }
       // 复核任务走封闭契约（没有 findings 字段）；探针走发现契约。
       child = await subagents.start(provider, {
         // 名字由 domain 的判据给（`未命名的一次测试` 这类占位符不进名字，见 domain/task-name.ts）。
@@ -282,10 +304,6 @@ export async function runOne(deps: DispatchDeps, task: Task, provider: string): 
           }),
         );
         await sleepAbortable(delayMs, deps.signal);
-        if (deps.signal.aborted) {
-          await edit(deps, task.id, (run, live) => settleTask(run, live, { state: 'aborted', error: '任务已中止' }));
-          return;
-        }
         continue;
       }
 
@@ -309,7 +327,7 @@ export async function runOne(deps: DispatchDeps, task: Task, provider: string): 
         }
         // 用户点击停止 / 父中止：DSH 正常 resolve 为 stopReason=aborted，应如实记为 aborted 而非 failed。
         if (deps.signal.aborted || result.stopReason === 'aborted') {
-          settleTask(run, live, { state: 'aborted', error: '任务已中止' });
+          if (isTaskActive(live)) settleTask(run, live, { state: 'aborted', error: '任务已中止' });
           return;
         }
         // 捕获到子会话底层错误（如座席离线、额度不足、请求拒收）：直接亮出真因，不再误导成"没按契约交回"。
@@ -336,9 +354,10 @@ export async function runOne(deps: DispatchDeps, task: Task, provider: string): 
       return;
     }
   } catch (error) {
-    await edit(deps, task.id, (_run, live) =>
-      settleTask(_run, live, { state: deps.signal.aborted ? 'aborted' : 'failed', error: error instanceof Error ? error.message : String(error) }),
-    );
+    await edit(deps, task.id, (_run, live) => {
+      if (deps.signal.aborted && !isTaskActive(live)) return;
+      settleTask(_run, live, { state: deps.signal.aborted ? 'aborted' : 'failed', error: error instanceof Error ? error.message : String(error) });
+    });
   } finally {
     try {
       stopWatch?.();
@@ -373,7 +392,7 @@ export async function runOne(deps: DispatchDeps, task: Task, provider: string): 
 }
 
 /** 抄最终状态（只抄会变的那几项）：回执给的是结局，不是分派当时的快照。 */
-function copyTaskState(target: Task, from: Task): void {
+export function copyTaskState(target: Task, from: Task): void {
   target.state = from.state;
   target.findingIds = [...from.findingIds];
   target.commandsRun = from.commandsRun;
@@ -432,4 +451,3 @@ async function raceTimeout<T>(
     cleanup();
   }
 }
-

@@ -18,7 +18,7 @@ import {
   scenarioStats,
 } from '../../domain/governance.js';
 import { governanceVerdicts } from '../../domain/governance-verdicts.js';
-import { GOVERNANCE_FILE } from '../../domain/governance-cases.js';
+import { GOVERNANCE_FILE, caseScenarioIds } from '../../domain/governance-cases.js';
 import { createSourceAccess, type SourceAccess } from '../imports.js';
 import { loadRepoConfig } from '../repo-config.js';
 import { scanManagedSuite } from '../suite-scan.js';
@@ -50,14 +50,18 @@ export const suiteFacts: FactProvider = {
       ? scan.cases.slice(0, 80).map((c) => {
           const flags = [
             c.missingHeader ? '缺@purpose' : '',
+            c.missingScenario ? '缺@scenario' : '',
+            c.invalidScenarios?.length ? '无效@scenario' : '',
             c.zeroAsserts ? '零断言' : '',
             c.weakAsserts ? '疑似弱断言' : '',
             c.misplaced ? '未分区' : '',
             c.fragment ? '碎片' : '',
           ].filter(Boolean);
-          const sc = c.scenarioId ? ` [场景:${c.scenarioId}]` : '';
+          const scIds = caseScenarioIds(c);
+          const sc = scIds.length ? ` [场景:${scIds.join('、')}]` : '';
+          const badSc = c.invalidScenarios?.length ? ` [无效场景:${c.invalidScenarios.join('、')}]` : '';
           const mods = c.modules.length ? ` → 盯 ${c.modules.slice(0, 3).join('、')}` : '';
-          return `${c.path} (${c.kind}, ${c.tests}用例/${c.asserts}断言/${c.lines}行${flags.length ? `, ${flags.join('/')}` : ''})${sc}：${c.purpose}${mods}`;
+          return `${c.path} (${c.kind}, ${c.tests}用例/${c.asserts}断言/${c.lines}行${flags.length ? `, ${flags.join('/')}` : ''})${sc}${badSc}：${c.purpose}${mods}`;
         })
       : ['（.pro-tester/cases/ 下还没有正式用例文件）'];
     if (scan.cases.length > 80) inventoryLines.push(`… 共 ${scan.cases.length} 个文件，仅列前 80 个`);
@@ -96,14 +100,24 @@ export const suiteFacts: FactProvider = {
       : ['机械扫描未发现同模块多文件分散覆盖或标题撞车（仍请结合语义核对）。'];
 
     const strayTotal = scan.strayTotal ?? scan.strayFiles.length;
+    const missingScenarioCount = scan.missingScenarios ?? 0;
+    const invalidScenarioCount = scan.invalidScenarios ?? 0;
     const misplacedCount = scan.misplaced ?? 0;
     const weakCount = scan.weakAsserts ?? 0;
     const staleTmp = scan.staleTmp ?? [];
     const hygieneLines: string[] = [
-      `汇总：正式用例 ${scan.cases.length} 个（e2e ${scan.e2e} / unit ${scan.unit}）· 缺规范头 ${scan.missingHeaders} · 零断言 ${scan.zeroAsserts} · 疑似弱断言 ${weakCount} · 未分区 ${misplacedCount} · 碎片 ${scan.fragments} · 野生残留 ${strayTotal} · tmp 散落 ${staleTmp.length}`,
+      `汇总：正式用例 ${scan.cases.length} 个（e2e ${scan.e2e} / unit ${scan.unit}）· 缺规范头 ${scan.missingHeaders} · 缺 @scenario ${missingScenarioCount} · 无效 @scenario ${invalidScenarioCount} · 零断言 ${scan.zeroAsserts} · 疑似弱断言 ${weakCount} · 未分区 ${misplacedCount} · 碎片 ${scan.fragments} · 野生残留 ${strayTotal} · tmp 散落 ${staleTmp.length}`,
     ];
     const missingHdr = scan.cases.filter((c) => c.missingHeader);
     if (missingHdr.length) hygieneLines.push(`缺 @purpose 规范头（${missingHdr.length}）：${missingHdr.slice(0, 20).map((c) => c.path).join('、')}`);
+    const missingSc = scan.cases.filter((c) => c.missingScenario);
+    if (missingSc.length) hygieneLines.push(`端到端缺 @scenario 绑定（${missingSc.length}）：${missingSc.slice(0, 20).map((c) => c.path).join('、')}`);
+    const invalidSc = scan.cases.filter((c) => c.invalidScenarios?.length);
+    if (invalidSc.length) {
+      hygieneLines.push(
+        `无效或未登记 @scenario（${invalidSc.length}）：${invalidSc.slice(0, 20).map((c) => `${c.path}（${c.invalidScenarios!.join('、')}）`).join('、')}`,
+      );
+    }
     const zeros = scan.cases.filter((c) => c.zeroAsserts);
     if (zeros.length) hygieneLines.push(`零断言或空测试（${zeros.length}）：${zeros.slice(0, 20).map((c) => c.path).join('、')}`);
     const weaks = scan.cases.filter((c) => c.weakAsserts);

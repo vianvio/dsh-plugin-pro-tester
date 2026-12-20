@@ -151,7 +151,7 @@ export interface SessionCwdSeam {
 
 /**
  * 面板这条路上「从哪个目录找 / 把范围根记成什么」的**唯一**判据：
- * `body.cwd`（面板现读的会话工作区）→ 按会话 id 反查那个会话的工作区 → 最后才 `process.cwd()`。
+ * 显式 `body.cwd` → 按会话 id 读取当前工作区 → 客户端快照 → `process.cwd()`。
  *
  * 为什么不能只认 `body.cwd`：客户端半一旦读不到会话（DSH 0.2.0 把列表快照上的 `current` 删了，
  * 见 `client.tsx` / `panel/current-session.ts`），cwd 就是 `undefined`，而兜底 `process.cwd()` 是
@@ -159,7 +159,7 @@ export interface SessionCwdSeam {
  * 一个 git 仓库都没有）。症状就是用户报的那两件事：「读不到 git」（仓库列表空得看起来很正常）
  * 与「按描述写入后识别出的路径不对」（run 的范围根成了那个目录）。
  *
- * 按会话 id 反查走的是**工具那条路的同一个契约**（`exec.agent.session.header.cwd`），所以它不依赖
+ * 按会话 id 反查与工具共用宿主工作区解析器，所以它不依赖
  * 客户端能不能读会话——两道保险合起来才叫"取不到才回落"。
  */
 export function cwdForPanel(deps: SessionCwdSeam, body: PanelBody): PanelCwd {
@@ -167,6 +167,8 @@ export function cwdForPanel(deps: SessionCwdSeam, body: PanelBody): PanelCwd {
   if (asked) return { cwd: asked, source: 'body' };
   const fromSession = deps.sessionCwd?.(textOf(body, 'sessionId'));
   if (typeof fromSession === 'string' && fromSession.trim()) return { cwd: fromSession.trim(), source: 'session' };
+  const snapshot = textOf(body, 'snapshotCwd');
+  if (snapshot) return { cwd: snapshot, source: 'body' };
   return { cwd: process.cwd(), source: 'process' };
 }
 

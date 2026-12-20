@@ -15,7 +15,6 @@
  * 面板本体在 `pro-tester/panel/`（按页签与小件分开）；这里只负责把挂载点接上，
  * 并把 RPC 失败翻译成人能看懂的话。
  */
-import React from 'react';
 import { ProTesterPanel, type PanelProps } from './pro-tester/panel/index.js';
 import { SettingsForm } from './pro-tester/panel/settings-form.js';
 import { NewConversationEntry } from './pro-tester/panel/new-conversation-entry.js';
@@ -123,7 +122,10 @@ export function apply(ctx: any) {
 
   const panelBinding = (sessionId?: string) => {
     const owner = currentSession(sessionId);
-    return bindPanelSession(sessionCall, owner);
+    return bindPanelSession(sessionCall, owner, (id) => {
+      try { return currentSession(id).cwd; }
+      catch { return undefined; } // currentSession 已记录告警，宿主仍可按 id 解析。
+    });
   };
 
   /**

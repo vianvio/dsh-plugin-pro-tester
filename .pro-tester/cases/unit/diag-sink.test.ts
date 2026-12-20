@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHostLogSink } from '../../../src/pro-tester/persistence/log-sink.js';
 import { DiagLog } from '../../../src/utils/diag.js';
+import { attachHostDiagnostics, diag } from '../../../src/pro-tester/host/diagnostics.js';
+import { installRpcChannel } from '../../../src/utils/rpc-channel.js';
 
 test('createHostLogSink 将脱敏后的诊断日志持久化为按日 JSONL 文件', () => {
   const prevHome = process.env.MESH_PRO_TESTER_HOME;
@@ -58,4 +60,40 @@ test('DiagLog 在入缓冲前即抹除敏感凭据（含单引号键与前缀密
   assert.ok(!text.includes('my_secret_value_123'));
   assert.ok(!text.includes('ghp_abcdefghijklmnopqrstuvwxyz123456'));
   assert.match(text, /<redacted>/);
+});
+
+test('同步和异步注销失败均在日志出口关闭前落盘，每次注册仅清理一次', async (t) => {
+  const prev = process.env.MESH_PRO_TESTER_HOME;
+  const home = mkdtempSync(join(tmpdir(), 'pt-off-'));
+  process.env.MESH_PRO_TESTER_HOME = home;
+  t.after(() => {
+    if (prev === undefined) delete process.env.MESH_PRO_TESTER_HOME;
+    else process.env.MESH_PRO_TESTER_HOME = prev;
+  });
+  for (const mode of ['sync', 'async']) {
+    const cleanups: (() => unknown)[] = [];
+    const ctx = {
+      effect(fn: () => () => unknown) { cleanups.push(fn()); },
+      connection: { admit() {}, rpc: { handle: () => () => {
+        const error = new Error(`off-${mode} token=private-value`);
+        if (mode === 'sync') throw error;
+        return new Promise((_, reject) => setImmediate(() => reject(error)));
+      } } },
+    };
+    attachHostDiagnostics(ctx, () => close());
+    const close = installRpcChannel({
+      ctx, channel: '/test', label: 'test', log: diag, scopedToServices() {}, dispatch: async () => ({ok: true}),
+    });
+    await Promise.all(cleanups.map(off => off()));
+  }
+  const dir = join(home, 'logs');
+  const entries = readdirSync(dir).flatMap(file => readFileSync(join(dir, file), 'utf8').trim().split('\n').map(line => JSON.parse(line)));
+  const warnings = entries.filter(entry => entry.level === 'warn' && entry.data?.stage === 'unregister');
+  assert.deepEqual(warnings.map(row => row.data.mode), ['sync', 'async']);
+  for (const row of warnings) {
+    assert.equal(row.pid, process.pid);
+    assert.equal(row.data.channel, '/test');
+    assert.ok(row.data.ms >= 0);
+    assert.doesNotMatch(JSON.stringify(row), /private-value/);
+  }
 });

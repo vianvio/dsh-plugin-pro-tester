@@ -1,6 +1,6 @@
 /**
  * DSH 0.3.0 兼容性守卫：
- * 1. 清单（`engines.dsh` 与 `@deepseek-ai/dsh-*` peerDependencies）必须同时接住 0.1.5-rc.2 / 0.2.x / 0.3.0（含 rc/alpha）并拒绝 0.4.0；
+ * 1. 分别按宿主和 npm 规则核对清单，覆盖已支持的 RC 及 0.4.0 排除边界。
  * 2. 构建产物 `lib/index.js` 必须把 `@deepseek-ai/dsh-atomic-write` 及其 0.3.0 新增的 `@deepseek-ai/dsh-error` 依赖一并内联；
  * 3. 构建产物在真实 DSH 0.3.0 宿主形态下（无 `requestRejection`、无 `agents.roots`、无 `subagents.list`）可干净装配并走通 RPC。
  */
@@ -8,8 +8,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import './helpers/scratch.js';
 import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { loadBuiltHost } from './helpers/built-host.js';
+import { fakeHost, loadBuiltHost } from './helpers/built-host.js';
+
+const require = createRequire(import.meta.url);
+const semver = require('semver') as {
+  satisfies(version: string, range: string, options?: { includePrerelease?: boolean }): boolean;
+};
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const pkg = JSON.parse(readFileSync(`${ROOT}/package.json`, 'utf8')) as {
@@ -19,14 +26,74 @@ const pkg = JSON.parse(readFileSync(`${ROOT}/package.json`, 'utf8')) as {
   peerDependencies?: Record<string, string>;
 };
 
+const REQUIRED_DSH_PEERS = [
+  '@deepseek-ai/dsh-agent',
+  '@deepseek-ai/dsh-client-connection',
+  '@deepseek-ai/dsh-llm',
+  '@deepseek-ai/dsh-session',
+  '@deepseek-ai/dsh-skill',
+  '@deepseek-ai/dsh-subagent',
+  '@deepseek-ai/dsh-tools',
+] as const;
+
+const NPM_ACCEPTED_DSH = [
+  '0.1.5-rc.2',
+  '0.1.5-rc.3',
+  '0.1.5',
+  '0.1.6',
+  '0.2.0-rc.1',
+  '0.2.0-rc.2',
+  '0.2.0',
+  '0.2.1-rc.2',
+  '0.2.1-rc.5',
+  '0.2.1',
+  '0.2.2-rc.5',
+  '0.2.2',
+  '0.3.0-alpha.1',
+  '0.3.0-rc.1',
+  '0.3.0-rc.4',
+  '0.3.0',
+  '0.3.1',
+] as const;
+
+const NPM_REJECTED_DSH = [
+  '0.1.5-rc.1',
+  '0.1.7-rc.1',
+  '0.2.1-alpha.1',
+  '0.2.1-rc.1',
+  '0.2.2-alpha.2',
+  '0.2.2-rc.4',
+  '0.2.3-alpha.1',
+  '0.3.1-rc.1',
+  '0.4.0-0',
+  '0.4.0-alpha.1',
+  '0.4.0-rc.1',
+  '0.4.0',
+] as const;
+
 test('package.json：engines.dsh 与 peerDependencies 声明兼容 DSH 0.3.0 且版本号一致', () => {
   assert.equal(pkg.dsh?.version, pkg.version, 'dsh.version 必须与 package.json version 一致');
-  assert.equal(pkg.engines?.dsh, '>=0.1.5-rc.2 <0.4.0-0');
-  const dshPeers = Object.entries(pkg.peerDependencies ?? {}).filter(([name]) => name.startsWith('@deepseek-ai/dsh-'));
-  assert.ok(dshPeers.length >= 6);
-  for (const [name, range] of dshPeers) {
-    assert.match(range, />=0\.3\.0-0 <0\.4\.0-0/, `${name} 必须声明兼容 0.3.0（含预发布版本）`);
-    assert.doesNotMatch(range, /<0\.3\.0-0/, `${name} 不能再把上限卡死在 <0.3.0-0`);
+  const engineRange = pkg.engines?.dsh;
+  assert.equal(engineRange, '>=0.1.5-rc.2 <0.4.0-0');
+  // 宿主 dsh-app-boot 开启 includePrerelease 校验 engines.dsh
+  for (const version of ['0.1.5-rc.2', '0.1.7-rc.1', '0.2.0-rc.2', '0.2.1-rc.2', '0.2.2-rc.5', '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0']) {
+    assert.equal(semver.satisfies(version, engineRange, { includePrerelease: true }), true, `engines.dsh 应放行宿主版本 ${version}`);
+  }
+  for (const version of ['0.1.5-rc.1', '0.4.0-0', '0.4.0-alpha.1', '0.4.0-rc.1', '0.4.0']) {
+    assert.equal(semver.satisfies(version, engineRange, { includePrerelease: true }), false, `engines.dsh 应拒绝宿主版本 ${version}`);
+  }
+
+  const peers = pkg.peerDependencies ?? {};
+  for (const name of REQUIRED_DSH_PEERS) {
+    assert.ok(Object.hasOwn(peers, name), `peerDependencies 缺少 ${name}`);
+    const range = peers[name]!;
+    // npm peer 解析默认关闭 includePrerelease
+    for (const version of NPM_ACCEPTED_DSH) {
+      assert.equal(semver.satisfies(version, range), true, `${name} (${range}) 应满足 npm peer 版本 ${version}`);
+    }
+    for (const version of NPM_REJECTED_DSH) {
+      assert.equal(semver.satisfies(version, range), false, `${name} (${range}) 应拒绝 npm peer 版本 ${version}`);
+    }
   }
 });
 
@@ -46,7 +113,7 @@ test('构建产物：在 DSH 0.3.0 宿主形态下无警告装配，经 connecti
   let rpcHandler: RpcHandler | undefined;
   let rpcDisposed = false;
   const tools: string[] = [];
-  const disposers: (() => void)[] = [];
+  const disposers: (() => unknown)[] = [];
   const rootAgent = {
     id: 'session-030',
     session: { id: 'session-030', header: { cwd: '/tmp/ws-030' } },
@@ -74,31 +141,48 @@ test('构建产物：在 DSH 0.3.0 宿主形态下无警告装配，经 connecti
           startActivation: async () => ({ childId: 'c-030', name: 'agent-1', result: Promise.resolve({}), dispose: async () => undefined }),
         };
       }
-      if (name === 'agents') return { get: (id: unknown) => (String(id) === 'session-030' ? rootAgent : undefined), list: () => [rootAgent] };
-      if (name === 'workingDirectory') return { get: () => '/tmp/ws-030-wt' };
+      if (name === 'agents') return { get: (id: unknown) => (String(id) === 'session-030' ? rootAgent : undefined) };
+      if (name === 'skills') return { register: () => () => undefined };
       return undefined;
     },
     effect: (fn: () => unknown) => {
       const cleanup = fn();
-      const off = () => { if (typeof cleanup === 'function') cleanup(); };
+      const off = () => typeof cleanup === 'function' ? cleanup() : undefined;
       disposers.push(off);
       return off;
     },
     logger: { error: () => undefined, warn: () => undefined },
   };
-  host.apply(ctx as never);
-  assert.equal(tools.length, 9);
-  assert.equal(rpcChannel, '/pro-tester');
-  assert.ok(rpcHandler);
-
-  const reply = await rpcHandler!('pro-tester/state', { sessionId: 'session-030' });
-  assert.equal(reply.ok, true, reply.error?.message ?? '');
-  assert.equal(reply.value.parallelism.available, true);
-  assert.deepEqual(reply.value.parallelism.providers, ['spawn']);
-
-  for (const off of disposers.splice(0).reverse()) off();
-  await Promise.resolve();
+  host.diag.clear();
+  try {
+    host.apply(ctx as never);
+    assert.equal(tools.length, 9);
+    assert.equal(rpcChannel, '/pro-tester');
+    assert.ok(rpcHandler);
+    const reply = await rpcHandler('pro-tester/state', { sessionId: 'session-030' });
+    assert.equal(reply.ok, true, reply.error?.message ?? '');
+    assert.equal(reply.value.parallelism.available, true);
+    assert.deepEqual(reply.value.parallelism.providers, ['spawn']);
+  } finally {
+    for (const off of disposers.splice(0).reverse()) await off();
+  }
   assert.equal(rpcDisposed, true);
+  assert.deepEqual(host.diag.list().filter((e: { level: string }) => ['warn', 'error'].includes(e.level)), []);
+});
+
+test('可选 skills 缺失时保留明确降级告警', async () => {
+  const host = await loadBuiltHost();
+  assert.ok(host);
+  const fake = fakeHost();
+  host.diag.clear();
+  try {
+    host.apply({ ...fake.ctx, get: (key: string) => key === 'skills' ? undefined : fake.ctx.get(key) });
+    assert.equal(fake.registered.length, 1);
+  } finally { fake.dispose(); }
+  const failures = host.diag.list().filter((e: { level: string }) => ['warn', 'error'].includes(e.level));
+  assert.equal(failures.length, 1);
+  assert.equal(failures[0].level, 'warn');
+  assert.match(failures[0].message, /没有 skills 服务/);
 });
 
 test('构建产物：接入真实 Cordis 4.2 + 真实 DSH 0.3.0 HostConnectionService / SkillRegistry / AgentRegistry 走通完整 RPC 与卸载', async (t) => {
@@ -126,14 +210,15 @@ test('构建产物：接入真实 Cordis 4.2 + 真实 DSH 0.3.0 HostConnectionSe
     constructor(c: InstanceType<typeof Context>) { super(c, 'tools'); }
     register(tool: { name: string }) { tools.push(tool.name); return () => undefined; }
   }
-  ctx.plugin(FakeWebServer);
-  ctx.plugin(FakeTools);
-  ctx.plugin(SkillRegistry);
-  ctx.plugin(AgentRegistry);
-  ctx.plugin(connectionPlugin as never, undefined as never);
+  t.after(() => ctx.fiber.dispose());
+  await ctx.plugin(FakeWebServer).await();
+  await ctx.plugin(FakeTools).await();
+  await ctx.plugin(SkillRegistry).await();
+  await ctx.plugin(AgentRegistry).await();
+  await ctx.plugin(connectionPlugin as never, undefined as never).await();
   host.diag.clear();
   const fork = ctx.plugin(host as never, undefined as never);
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await fork.await();
 
   assert.equal(tools.length, 9);
   const proRoute = routes.find((route) => route.path === '/pro-tester');
@@ -171,10 +256,36 @@ test('构建产物：接入真实 Cordis 4.2 + 真实 DSH 0.3.0 HostConnectionSe
   assert.ok(Array.isArray(parsed.result.value?.flags));
   assert.match(parsed.result.value?.panelHint?.hostBuild?.marker ?? '', /^pro-tester-host /);
 
-  const badLogs = host.diag.list().filter((entry: { level: string }) => entry.level === 'warn' || entry.level === 'error');
-  assert.deepEqual(badLogs, [], `真实 DSH 0.3.0 装配与 RPC 不得产生 warn/error：${JSON.stringify(badLogs)}`);
-
   await fork.dispose();
   assert.equal(routes.some((route) => route.path === '/pro-tester'), false, '卸载必须移除 /pro-tester 路由');
   assert.equal(await (ctx as unknown as { skills: { get(name: string, opts: object): Promise<unknown> } }).skills.get('pro-tester', {}), undefined, '卸载必须注销 skill');
+  const badLogs = host.diag.list().filter((entry: { level: string }) => entry.level === 'warn' || entry.level === 'error');
+  assert.deepEqual(badLogs, [], `真实 DSH 0.3.0 装配与 RPC 不得产生 warn/error：${JSON.stringify(badLogs)}`);
+});
+
+test('构建产物卸载后不应由启动定时器保活，子进程须自然退出', () => {
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { Context } from '@deepseek-ai/cordis';
+    import * as connection from '@deepseek-ai/dsh-client-connection';
+    import * as host from './lib/index.js';
+    const root = new Context(), routes = new Set();
+    root.provide('webServer', {
+      host: '127.0.0.1', protocol: 'http:',
+      register(route) { routes.add(route.path); return () => { routes.delete(route.path); }; }
+    });
+    root.provide('tools', { register: () => () => {} });
+    root.provide('skills', { register: () => () => {} });
+    await root.plugin(connection).await();
+    const fork = root.plugin(host);
+    await fork.await();
+    assert.ok(routes.has('/pro-tester'));
+    await fork.dispose();
+    assert.ok(!routes.has('/pro-tester'));
+    await root.fiber.dispose();
+    console.log('disposed');
+  `], { cwd: ROOT, encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL' });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, child.stderr);
+  assert.match(child.stdout, /disposed/);
 });
