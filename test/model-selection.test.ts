@@ -152,3 +152,39 @@ test('capProbeEffort 开关：默认透传原思考档位，开启后将 high/xh
     else process.env.DSH_PRO_TESTER_CAP_PROBE_EFFORT = prevEnv;
   }
 });
+
+test('DSH 0.4.0：优先读取 sessionProjections.getProjections(modelSelection)，不触发已弃用的 stateOf', () => {
+  const live = parent();
+  const forbidStateOf = () => { throw new Error('有 getProjections 时不应调用已弃用的 stateOf'); };
+  assert.deepEqual(
+    currentModelOptions(live, {
+      getProjections: (session, keys) => {
+        assert.equal(session, live.session);
+        assert.deepEqual(keys, ['modelSelection']);
+        return { values: { modelSelection: { next: selected, lastUsed: previous } } };
+      },
+      stateOf: forbidStateOf,
+    }),
+    selected,
+  );
+  // 投影尚无选择（next/lastUsed 为 null）时回落到 requestHeader（剥离 adapterDefaults）与默认模型
+  assert.deepEqual(
+    currentModelOptions(
+      { session: { requestHeader: () => ({ config: previous, adapterDefaults: { reasoningEffort: true } }) } },
+      {
+        getProjections: () => ({ values: { modelSelection: { next: null, lastUsed: null } } }),
+        stateOf: forbidStateOf,
+      },
+    ),
+    { provider: previous.provider, model: previous.model },
+  );
+  // 投影出错时安全降级到默认模型，不阻断派发
+  assert.deepEqual(
+    currentModelOptions(
+      { session: {} },
+      { getProjections: () => ({ values: {}, error: new Error('projection error') }), stateOf: forbidStateOf },
+      { currentSelection: () => selected },
+    ),
+    selected,
+  );
+});

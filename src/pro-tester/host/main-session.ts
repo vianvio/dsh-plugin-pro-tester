@@ -7,7 +7,22 @@ import { notifyMainSession } from './notify.js';
 import { readService } from './services.js';
 
 interface MetadataReader {
-  stateOf(session: unknown, key: 'sessionListMetadata'): { blank: boolean } | undefined;
+  /** DSH 0.3+/0.4+ 官方只读投影快照（0.4 起 `stateOf` 会触发弃用警告）。 */
+  getProjections?(session: unknown, keys: string[]): {
+    values?: { sessionListMetadata?: { blank?: boolean } | null };
+    error?: unknown;
+  };
+  /** 兼容旧宿主/测试替身的直接投影读取。 */
+  stateOf?(session: unknown, key: 'sessionListMetadata'): { blank?: boolean } | undefined;
+}
+
+function isBlankSession(projections: MetadataReader | undefined, session: unknown): boolean {
+  if (!projections) return false;
+  if (typeof projections.getProjections === 'function') {
+    const snapshot = projections.getProjections(session, ['sessionListMetadata']);
+    return !snapshot?.error && snapshot?.values?.sessionListMetadata?.blank === true;
+  }
+  return projections.stateOf?.(session, 'sessionListMetadata')?.blank === true;
 }
 
 const preparing = new WeakMap<object, Promise<void>>();
@@ -18,7 +33,7 @@ export async function prepareMainSession(ctx: Context, run: Run): Promise<void> 
   if (!parent?.session) throw new Error(`诊断的主会话 ${run.sessionId} 当前不可用，请重新打开它后再试。`);
   const projections = readService<MetadataReader>(ctx, 'sessionProjections');
   // 已有真实回合无需再发启动消息；旧宿主没有此投影时保持原本的会话行为。
-  if (projections?.stateOf(parent.session, 'sessionListMetadata')?.blank !== true) return;
+  if (!isBlankSession(projections, parent.session)) return;
   const pending = preparing.get(parent);
   if (pending) return pending;
   const operation = beginMainTurn(ctx, parent.session, run);

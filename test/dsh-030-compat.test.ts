@@ -1,8 +1,8 @@
 /**
- * DSH 0.3.0 兼容性守卫：
- * 1. 分别按宿主和 npm 规则核对清单，覆盖已支持的 RC 及 0.4.0 排除边界。
- * 2. 构建产物 `lib/index.js` 必须把 `@deepseek-ai/dsh-atomic-write` 及其 0.3.0 新增的 `@deepseek-ai/dsh-error` 依赖一并内联；
- * 3. 构建产物在真实 DSH 0.3.0 宿主形态下（无 `requestRejection`、无 `agents.roots`、无 `subagents.list`）可干净装配并走通 RPC。
+ * DSH 0.3.0 / 0.4.0 兼容性守卫：
+ * 1. 分别按宿主和 npm 规则核对清单，覆盖已支持的 RC 及 0.5.0 排除边界；
+ * 2. 构建产物 `lib/index.js` 必须把 `@deepseek-ai/dsh-atomic-write` 及其 `@deepseek-ai/dsh-error` 依赖一并内联；
+ * 3. 构建产物在真实 DSH 0.3.0 / 0.4.0 宿主形态下（无 `requestRejection`、无 `agents.roots`、无 `subagents.list`）可干净装配并走通 RPC。
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -54,6 +54,11 @@ const NPM_ACCEPTED_DSH = [
   '0.3.0-rc.4',
   '0.3.0',
   '0.3.1',
+  '0.4.0-alpha.1',
+  '0.4.0-alpha.3',
+  '0.4.0-rc.1',
+  '0.4.0',
+  '0.4.1',
 ] as const;
 
 const NPM_REJECTED_DSH = [
@@ -65,25 +70,31 @@ const NPM_REJECTED_DSH = [
   '0.2.2-rc.4',
   '0.2.3-alpha.1',
   '0.3.1-rc.1',
-  '0.4.0-0',
-  '0.4.0-alpha.1',
-  '0.4.0-rc.1',
-  '0.4.0',
+  '0.4.1-rc.1',
+  '0.5.0-0',
+  '0.5.0-alpha.1',
+  '0.5.0-rc.1',
+  '0.5.0',
 ] as const;
 
-test('package.json：engines.dsh 与 peerDependencies 声明兼容 DSH 0.3.0 且版本号一致', () => {
+test('package.json：engines.dsh 与 peerDependencies 声明兼容 DSH 0.3.0 / 0.4.0 且版本号一致', () => {
   assert.equal(pkg.dsh?.version, pkg.version, 'dsh.version 必须与 package.json version 一致');
   const engineRange = pkg.engines?.dsh;
-  assert.equal(engineRange, '>=0.1.5-rc.2 <0.4.0-0');
+  assert.equal(engineRange, '>=0.1.5-rc.2 <0.5.0-0');
   // 宿主 dsh-app-boot 开启 includePrerelease 校验 engines.dsh
-  for (const version of ['0.1.5-rc.2', '0.1.7-rc.1', '0.2.0-rc.2', '0.2.1-rc.2', '0.2.2-rc.5', '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0']) {
+  for (const version of ['0.1.5-rc.2', '0.1.7-rc.1', '0.2.0-rc.2', '0.2.1-rc.2', '0.2.2-rc.5', '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0', '0.4.0-alpha.3', '0.4.0-rc.1', '0.4.0', '0.4.1']) {
     assert.equal(semver.satisfies(version, engineRange, { includePrerelease: true }), true, `engines.dsh 应放行宿主版本 ${version}`);
   }
-  for (const version of ['0.1.5-rc.1', '0.4.0-0', '0.4.0-alpha.1', '0.4.0-rc.1', '0.4.0']) {
+  for (const version of ['0.1.5-rc.1', '0.5.0-0', '0.5.0-alpha.1', '0.5.0-rc.1', '0.5.0']) {
     assert.equal(semver.satisfies(version, engineRange, { includePrerelease: true }), false, `engines.dsh 应拒绝宿主版本 ${version}`);
   }
 
   const peers = pkg.peerDependencies ?? {};
+  const cordisRange = peers['@deepseek-ai/cordis'] ?? '';
+  for (const version of ['4.0.2', '4.2.0', '4.3.0']) {
+    assert.equal(semver.satisfies(version, cordisRange), true, `@deepseek-ai/cordis (${cordisRange}) 应满足 ${version}`);
+  }
+  assert.equal(semver.satisfies('5.0.0', cordisRange), false, `@deepseek-ai/cordis (${cordisRange}) 应拒绝 5.0.0`);
   for (const name of REQUIRED_DSH_PEERS) {
     assert.ok(Object.hasOwn(peers, name), `peerDependencies 缺少 ${name}`);
     const range = peers[name]!;
@@ -185,7 +196,7 @@ test('可选 skills 缺失时保留明确降级告警', async () => {
   assert.match(failures[0].message, /没有 skills 服务/);
 });
 
-test('构建产物：接入真实 Cordis 4.2 + 真实 DSH 0.3.0 HostConnectionService / SkillRegistry / AgentRegistry 走通完整 RPC 与卸载', async (t) => {
+test('构建产物：接入真实 Cordis 4.3 + 真实 DSH 0.4.0 HostConnectionService / SkillRegistry / AgentRegistry 走通完整 RPC 与卸载', async (t) => {
   const host = await loadBuiltHost();
   if (!host) return t.skip('还没跑 npm run build');
   const { Readable } = await import('node:stream');

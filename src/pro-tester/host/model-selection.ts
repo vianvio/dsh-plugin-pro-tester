@@ -17,7 +17,13 @@ function applyEffortCap(route: SubagentModelOptions | undefined): SubagentModelO
 }
 
 export interface ModelSelectionProjection {
-  stateOf(session: unknown, key: 'modelSelection'): { pending?: unknown; lastUsed?: unknown } | undefined;
+  /** DSH 0.3+/0.4+ 官方只读投影快照（0.4 起 `stateOf` 会触发弃用警告）。 */
+  getProjections?(session: unknown, keys: string[]): {
+    values?: { modelSelection?: { next?: unknown; lastUsed?: unknown } | null };
+    error?: unknown;
+  };
+  /** 兼容旧宿主/测试替身的直接投影读取。 */
+  stateOf?(session: unknown, key: 'modelSelection'): { pending?: unknown; lastUsed?: unknown } | undefined;
 }
 
 interface ParentRoute {
@@ -37,6 +43,25 @@ function routeOf(value: unknown): SubagentModelOptions | undefined {
   };
 }
 
+function readModelProjection(
+  projections: ModelSelectionProjection | undefined,
+  session: unknown,
+): { next?: unknown; lastUsed?: unknown } | undefined {
+  if (!projections || !session) return undefined;
+  try {
+    if (typeof projections.getProjections === 'function') {
+      const snapshot = projections.getProjections(session, ['modelSelection']);
+      if (snapshot?.error) return undefined;
+      const view = snapshot?.values?.modelSelection;
+      return view ? { next: view.next, lastUsed: view.lastUsed } : undefined;
+    }
+    const state = projections.stateOf?.(session, 'modelSelection');
+    return state ? { next: state.pending, lastUsed: state.lastUsed } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function currentModelOptions(
   parent: unknown,
   projections?: ModelSelectionProjection,
@@ -44,9 +69,9 @@ export function currentModelOptions(
 ): SubagentModelOptions | undefined {
   const agent = parent as ParentRoute | undefined;
   const session = agent?.session;
-  const state = session ? projections?.stateOf(session, 'modelSelection') : undefined;
-  const pending = routeOf(state?.pending);
-  if (pending) return applyEffortCap(pending);
+  const state = readModelProjection(projections, session);
+  const next = routeOf(state?.next);
+  if (next) return applyEffortCap(next);
   const header = session?.requestHeader?.();
   const used = routeOf(header?.config) ?? routeOf(state?.lastUsed);
   if (used) {

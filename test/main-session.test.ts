@@ -141,3 +141,46 @@ test('固定会话的 RPC：操作、轮询和不带 id 的详情请求都绑定
   const absent = bindPanelSession(async () => { throw new Error('不该调用'); }, {});
   await assert.rejects(absent.call('pro-tester/new'), /尚未关联主会话/);
 });
+
+test('DSH 0.4.0：优先用 sessionProjections.getProjections(sessionListMetadata) 判定空白会话，不调用已弃用 stateOf', async () => {
+  const session = { id: 'session-040', header: { cwd: '/repo' } };
+  const sent: unknown[] = [];
+  const listeners = new Set<(source: unknown, event: { type: string }) => void>();
+  let blank = true;
+  let projectionError: Error | undefined;
+  const parent = { ...fakeParent(), session, followup: (msg: unknown) => { sent.push(msg); } };
+  const ctx = {
+    get: (name: string) => {
+      if (name === 'agents') return { get: (id: unknown) => String(id) === session.id ? parent : undefined };
+      if (name === 'sessionProjections') {
+        return {
+          getProjections: (target: unknown, keys: string[]) => {
+            assert.equal(target, session);
+            assert.deepEqual(keys, ['sessionListMetadata']);
+            return projectionError
+              ? { values: {}, error: projectionError }
+              : { values: { sessionListMetadata: { blank } } };
+          },
+          stateOf: () => { throw new Error('有 getProjections 时不应调用已弃用的 stateOf'); },
+        };
+      }
+      return undefined;
+    },
+    on: (_name: string, listener: (source: unknown, event: { type: string }) => void) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  };
+  const run = createRun('0.4.0 空白会话测试', { paths: [], repo: '/repo' });
+  run.sessionId = session.id;
+  const pending = prepareMainSession(ctx as never, run);
+  assert.equal(sent.length, 1);
+  blank = false;
+  for (const listener of listeners) listener(session, { type: 'turn/start' });
+  await pending;
+  await prepareMainSession(ctx as never, run);
+  assert.equal(sent.length, 1, '已非空白会话不应重复触发启动回合');
+  projectionError = new Error('metadata failed');
+  await prepareMainSession(ctx as never, run);
+  assert.equal(sent.length, 1, '投影报错时不误判为空白会话');
+});
